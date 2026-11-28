@@ -50,12 +50,12 @@ fallback: it is read only when no `.env` is found in the working directory or on
 
 ### Path Placeholders
 
-| Placeholder  | Linux                      | macOS / Windows            |
-|--------------|----------------------------|----------------------------|
-| `{slug}`     | `sysdelta` | -                          |
-| `{vendor}`   | -                          | `bitranox`                 |
-| `{app}`      | -                          | `sysdelta` |
-| `{hostname}` | System hostname            | System hostname            |
+| Placeholder  | Linux           | macOS / Windows |
+|--------------|-----------------|-----------------|
+| `{slug}`     | `sysdelta`      | -               |
+| `{vendor}`   | -               | `bitranox`      |
+| `{app}`      | -               | `sysdelta`      |
+| `{hostname}` | System hostname | System hostname |
 
 ### Concrete Examples
 
