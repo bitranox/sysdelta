@@ -17,16 +17,11 @@ import pytest
 from lib_layered_config import Config
 
 from sysdelta.adapters.cli.main import main
-from sysdelta.adapters.memory.email import EmailSpy
 from sysdelta.composition import AppServices, build_testing
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
-
-EMAIL = {"email": {"smtp_hosts": ["smtp.test.com:587"], "from_address": "sender@test.com"}}
-SEND_EMAIL = ["send-email", "--to", "recipient@test.com", "--subject", "Test", "--body", "Hello"]
-SEND_NOTIFICATION = ["send-notification", "--to", "admin@test.com", "--subject", "Alert", "--message", "m"]
 
 
 def _services(data: dict[str, Any], **overrides: Any) -> Callable[[], AppServices]:
@@ -39,12 +34,6 @@ def _services(data: dict[str, Any], **overrides: Any) -> Callable[[], AppService
         return dataclasses.replace(build_testing(), get_config=get_config, **overrides)
 
     return build
-
-
-def _failing_spy() -> EmailSpy:
-    spy = EmailSpy()
-    spy.should_fail = True
-    return spy
 
 
 def _raising(error: Exception) -> Callable[..., Any]:
@@ -61,48 +50,6 @@ def _crashing_loader(error: Exception) -> Callable[[], AppServices]:
         return dataclasses.replace(build_testing(), get_config=_raising(error))
 
     return build
-
-
-@pytest.mark.os_agnostic
-def test_send_email_without_smtp_hosts_exits_78_without_printing_systemexit(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    exit_code = main(SEND_EMAIL, services_factory=_services({}))
-
-    err = capsys.readouterr().err
-    assert exit_code == 78
-    assert "No SMTP hosts configured" in err
-    assert "SystemExit" not in err
-
-
-@pytest.mark.os_agnostic
-@pytest.mark.parametrize("args", [SEND_EMAIL, SEND_NOTIFICATION], ids=["send-email", "send-notification"])
-def test_a_failed_send_exits_69_and_reports_it_once(capsys: pytest.CaptureFixture[str], args: list[str]) -> None:
-    """click's Exit is a RuntimeError; the delivery handler must not re-handle it as a second failure."""
-    spy = _failing_spy()
-    exit_code = main(
-        args,
-        services_factory=_services(EMAIL, send_email=spy.send_email, send_notification=spy.send_notification),
-    )
-
-    err = capsys.readouterr().err
-    assert exit_code == 69
-    assert "sending failed" in err
-    assert "SMTP delivery failed" not in err
-    assert "Failed to send email" not in err
-    assert "SystemExit" not in err
-
-
-@pytest.mark.os_agnostic
-def test_a_delivery_error_exits_69_without_printing_systemexit(capsys: pytest.CaptureFixture[str]) -> None:
-    spy = EmailSpy()
-    spy.raise_exception = RuntimeError("connection refused")
-    exit_code = main(SEND_EMAIL, services_factory=_services(EMAIL, send_email=spy.send_email))
-
-    err = capsys.readouterr().err
-    assert exit_code == 69
-    assert "connection refused" in err
-    assert "SystemExit" not in err
 
 
 @pytest.mark.os_agnostic

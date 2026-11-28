@@ -95,11 +95,11 @@ sysdelta --profile production config
 
 # Override settings at runtime (repeatable)
 sysdelta --set lib_log_rich.console_level=DEBUG config
-sysdelta --set email.from_address=test@example.com --set email.smtp_hosts='["smtp.example.com:587"]' send-email ...
+sysdelta --set example.owner=ops-team --set example.hosts='["a.example.com:8080"]' config --format json
 
 # Load configuration from an explicit .env file
 sysdelta --env-file /etc/myapp/.env config
-sysdelta --env-file ./environments/production.env send-notification ...
+sysdelta --env-file ./environments/production.env config --format json
 
 # Show full traceback for debugging
 sysdelta --traceback config-deploy --target user
@@ -113,11 +113,11 @@ Display the merged configuration from all sources (defaults -> app -> host -> us
 
 #### Options Reference
 
-| Option           | Required | Description                                                   |
-|------------------|:--------:|---------------------------------------------------------------|
-| `--format`       | No       | Output format: `human` (default) or `json`.                   |
-| `--section NAME` | No       | Show only a specific section (e.g., `lib_log_rich`, `email`). |
-| `--profile NAME` | No       | Load configuration for a specific profile.                    |
+| Option           | Required | Description                                          |
+|------------------|:--------:|------------------------------------------------------|
+| `--format`       | No       | Output format: `human` (default) or `json`.          |
+| `--section NAME` | No       | Show only a specific section (e.g., `lib_log_rich`). |
+| `--profile NAME` | No       | Load configuration for a specific profile.           |
 
 #### Examples
 
@@ -135,7 +135,7 @@ sysdelta config --section lib_log_rich
 sysdelta config --profile production
 
 # Combine options
-sysdelta config --profile staging --format json --section email
+sysdelta config --profile staging --format json --section lib_log_rich
 ```
 
 ### Deploy Configuration Files
@@ -179,8 +179,8 @@ sysdelta config-deploy --target user --profile production
 sysdelta config-deploy --target user --profile production --force
 ```
 
-Every target receives `config.toml` plus `config.d/40-layered-config.toml`, `config.d/50-mail.toml`
-and `config.d/90-logging.toml` (the host target writes `hosts/{hostname}.toml` and
+Every target receives `config.toml` plus `config.d/40-layered-config.toml` and
+`config.d/90-logging.toml` (the host target writes `hosts/{hostname}.toml` and
 `hosts/{hostname}.d/`). With `--force`, a file whose content differs from the bundled one is
 replaced and the old file is kept as `<name>.bak` (numbered, `<name>.bak.1` and so on, when a
 backup already exists); a file whose content is already identical is left as it is, mode
@@ -368,11 +368,11 @@ sysdelta --set lib_log_rich.console_level=DEBUG config
 sysdelta --set lib_log_rich.console_level=DEBUG --set lib_log_rich.console_format_preset=short config
 
 # Override nested values
-sysdelta --set email.attachments.max_size_bytes=10485760 config
+sysdelta --set lib_log_rich.payload_limits.context_max_keys=30 config
 
 # Override with JSON arrays/objects (use single quotes around the value)
-sysdelta --set email.smtp_hosts='["smtp.example.com:587"]' config
-sysdelta --set email.recipients='["admin@example.com", "ops@example.com"]' config
+sysdelta --set example.hosts='["a.example.com:8080"]' config
+sysdelta --set example.owners='["admin", "ops"]' config
 
 # Combine with profile
 sysdelta --profile production --set lib_log_rich.console_level=DEBUG config
@@ -468,7 +468,7 @@ For any configuration section, use the format: `<PREFIX>___<SECTION>__<KEY>=valu
 
 ```bash
 SYSDELTA___LIB_LOG_RICH__CONSOLE_LEVEL=DEBUG sysdelta hello
-SYSDELTA___EMAIL__SMTP_HOSTS='["smtp.example.com:587"]' sysdelta hello
+SYSDELTA___EXAMPLE__HOSTS='["a.example.com:8080"]' sysdelta config --section example
 ```
 
 **Separator reference:**
@@ -503,7 +503,7 @@ To load a specific `.env` file instead, use `--env-file`:
 ```bash
 # Load from an explicit path (skips upward directory search)
 sysdelta --env-file /opt/myapp/config/.env config
-sysdelta --env-file ./environments/staging.env send-notification ...
+sysdelta --env-file ./environments/staging.env config --format json
 ```
 
 The file must exist and be readable; Click validates this before the command runs.
@@ -547,7 +547,7 @@ only `config.toml` plus its `config.d/` files.
 **Why this works:**
 - Files in each layer's `config.d/` directory are loaded in lexical order after `config.toml`
 - Higher-numbered files (e.g., `999-`) load last and override earlier values, including the
-  deployed `40-`, `50-` and `90-` files
+  deployed `40-` and `90-` files
 - `config-deploy` never writes a `999-myconfig.toml`, so a redeploy leaves your file alone
 
 **Example `999-myconfig.toml`:**
@@ -558,8 +558,8 @@ only `config.toml` plus its `config.d/` files.
 [lib_log_rich]
 console_level = "DEBUG"
 
-[email]
-smtp_hosts = ["smtp.mycompany.com:587"]
+[example]
+hosts = ["a.mycompany.com:8080"]
 ```
 
 This approach keeps your customizations separate and safe from updates while still benefiting from new default values added in future versions.
@@ -579,5 +579,5 @@ print(config.as_dict())
 
 # Access specific sections
 log_config = config.get("lib_log_rich", default={})
-email_config = config.get("email", default={})
+layered_config = config.get("lib_layered_config", default={})
 ```
