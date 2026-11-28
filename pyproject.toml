@@ -1,9 +1,9 @@
 [project]
 name = "sysdelta"
-version = "2.4.5"
-description = "Template CLI application with configuration management and structured logging"
+version = "0.1.0"
+description = "Snapshot files and the Windows registry, diff two snapshots, and attribute changes to processes"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.15"
 dependencies = [
     "rich-click>=1.9.9",
     # Imported directly (adapters/cli/main.py, commands/config.py), not only through rich-click.
@@ -24,21 +24,15 @@ dependencies = [
 ]
 license = { text = "MIT" }
 authors = [{ name = "bitranox", email = "bitranox@gmail.com" }]
-keywords = ["cli", "template", "config", "logging", "layered-config", "rich-click"]
+keywords = ["forensics", "snapshot", "diff", "registry", "filesystem", "procmon", "cli"]
 classifiers = [
-  "Programming Language :: Python :: 3",
-  "Programming Language :: Python :: 3 :: Only",
-  "Programming Language :: Python :: 3.10",
-  "Programming Language :: Python :: 3.11",
-  "Programming Language :: Python :: 3.12",
-  "Programming Language :: Python :: 3.13",
-  "Programming Language :: Python :: 3.14",
-  "Programming Language :: Python :: 3.15",
-  "Programming Language :: Python :: Free Threading :: 2 - Beta",
-  "License :: OSI Approved :: MIT License",
-  "Environment :: Console",
-  "Operating System :: OS Independent",
-  "Typing :: Typed",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.15",
+    "License :: OSI Approved :: MIT License",
+    "Environment :: Console",
+    "Operating System :: OS Independent",
+    "Typing :: Typed"
 ]
 
 # System packages required for CI runners (read by GitHub Actions workflow template)
@@ -53,7 +47,7 @@ os = ["ubuntu-latest", "windows-latest", "macos-latest"]
 # bandit) publish no cp315t wheel, so that cell builds them from source and needs Rust and a C
 # compiler on the runner. A derived project opts in on its own: its dependencies need
 # free-threaded wheels, or a runner that can build them.
-free-threaded = ["3.14", "3.15"]
+free-threaded = []
 
 [project.urls]
 Homepage = "https://github.com/bitranox/sysdelta"
@@ -67,7 +61,7 @@ dev = [
   "pytest>=9.2.0",
   "pytest-cov>=7.1.0",
   "pytest-xdist>=3.8.0",
-  "hypothesis>=6.168.5",
+  "hypothesis>=6.170.17",
   "ruff>=0.17.6",
   "pyright[nodejs]>=1.1.414",
   "bandit>=1.9.4",
@@ -85,10 +79,10 @@ dev = [
   # "codecov-cli>=11.2.8",
   "pip-audit>=2.10.1",
   "textual>=8.2.8",
-  "import-linter>=2.15",
+  "import-linter>=2.17",
   # No free-threaded build; the tests read TOML with tomllib from 3.11 and need rtoml only on 3.10.
   "rtoml>=0.14.0; python_version < \"3.14\"",
-  "httpx2>=2.14.0",
+  "httpx2>=2.16.2",
   # Transitive CVE pins: each raises the floor of a package another dependency pulls in.
   "click>=8.5.1",                # CVE-2026-7246
   "jaraco-context>=6.1.2",       # CVE-2025-23949

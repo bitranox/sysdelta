@@ -38,9 +38,9 @@ __all__ = [
 #: Distribution name declared in ``pyproject.toml``.
 name = "sysdelta"
 #: Human-readable summary shown in CLI help output.
-title = "Template CLI application with configuration management and structured logging"
+title = "Snapshot files and the Windows registry, diff two snapshots, and attribute changes to processes"
 #: Current release version pulled from ``pyproject.toml`` by automation.
-version = "2.4.5"
+version = "0.1.0"
 #: Repository homepage presented to users.
 homepage = "https://github.com/bitranox/sysdelta"
 #: Author attribution surfaced in CLI output.
