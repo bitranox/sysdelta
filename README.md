@@ -29,6 +29,9 @@ Typical uses:
 With a Process Monitor log recorded at the same time, sysdelta can also tell you which process
 made each change.
 
+sysdelta runs on Windows, Linux and macOS. The live registry can only be read on Windows, but the
+registry files of a Windows disk can be read on all three.
+
 ## What changes compared to fingerprint
 
 The old `fingerprint` (2018) worked only on Windows, and several of its parts never worked well.
@@ -41,9 +44,9 @@ sysdelta keeps the ideas and starts the code from scratch:
 | Snapshots as CSV, everything held in memory    | Snapshots in a SQLite file, memory stays flat on large disks |
 | Paths compared case-sensitively                | Case-insensitive where the filesystem is                     |
 | Hashing crashed on non-empty files             | SHA-256 by default, xxh3 or BLAKE3 as options                |
-| Hashing restored file times (changing them)    | Files are only read, never modified                          |
+| Hashing restored file times (changing them)    | Files are only read, their content and times left alone      |
 | Registry diff and Procmon filter unfinished    | Both are part of the core                                    |
-| `.exe` files built by hand with PyInstaller    | `sysdelta.exe` built with Nuitka, with icon and version info |
+| `.exe` files built by hand with PyInstaller    | A Windows build made with Nuitka, no Python needed           |
 
 CSV and JSON Lines remain available as export formats, so you can still sort and filter the
 results in Excel or compare them with your own tools.
@@ -52,23 +55,32 @@ results in Excel or compare them with your own tools.
 
 **First release**
 
-- `sysdelta snap`: take a snapshot of one or more directories, and of the registry on Windows.
+- `sysdelta snap`: take a snapshot of one or more directories (or the whole system with
+  `--system`), and of the registry on Windows. Besides a hash of each file's content, it records
+  the owner, the permissions and the file type, and with `--signatures` whether a program is
+  signed.
 - `sysdelta diff`: compare two snapshots. Every change gets a category: added, deleted, modified,
   metadata only, changed kind (file became directory), and "silent" (content changed while the
-  modification time did not, a classic sign of tampering).
+  modification time did not, a classic sign of tampering). Changes sysdelta causes itself, such
+  as the earlier snapshot file now lying on the disk, are recognised and kept out of the results.
+  A snapshot can be saved on the disk it examines; saving it to a USB stick or a network share
+  keeps the snapshot files off that disk.
 - `sysdelta show` and `sysdelta export`: browse a snapshot or a diff, or export it as CSV or
   JSON Lines.
 - Offline registry: read the hive files of a Windows installation that is not running, for example
   a Windows disk mounted on Linux or macOS.
 - `sysdelta procmon`: match a Process Monitor log (PML or CSV) against a diff and list which
   process caused which change.
-- `sysdelta.exe`: a single Windows executable that runs without installing Python.
+- Stopped virtual machines on Proxmox VE: snapshot a VM's disk directly on the host, without
+  starting the VM, on ZFS, LVM, NFS and Ceph storage. BitLocker-encrypted Windows disks work too
+  if you have the recovery key. Compare a VM snapshot with the VM's current state to see what
+  changed in between.
+- A Windows build that needs no Python: `sysdelta.exe` and its libraries in one folder, shipped as
+  a zip. It is a folder rather than a single self-extracting file so that starting it does not
+  unpack copies of itself into a temp folder on the machine you are examining.
 
 **After that**
 
-- Stopped virtual machines on Proxmox VE: snapshot a VM's disk directly on the host, without
-  starting the VM, for ZFS, LVM, NFS and Ceph storage. Compare a VM snapshot with the current
-  state of the VM to see what changed in between.
 - A terminal user interface for browsing a diff, filtering it and jumping to the Procmon events
   behind each change.
 - A Claude Code skill that runs the snapshot and diff workflow and explains the differences.
