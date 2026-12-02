@@ -71,16 +71,16 @@ results in Excel or compare them with your own tools.
   a Windows disk mounted on Linux or macOS.
 - `sysdelta procmon`: match a Process Monitor log (PML or CSV) against a diff and list which
   process caused which change.
-- Stopped virtual machines on Proxmox VE: snapshot a VM's disk directly on the host, without
-  starting the VM, on ZFS, LVM, NFS and Ceph storage. BitLocker-encrypted Windows disks work too
-  if you have the recovery key. Compare a VM snapshot with the VM's current state to see what
-  changed in between.
 - A Windows build that needs no Python: `sysdelta.exe` and its libraries in one folder, shipped as
   a zip. It is a folder rather than a single self-extracting file so that starting it does not
   unpack copies of itself into a temp folder on the machine you are examining.
 
 **After that**
 
+- Stopped virtual machines on Proxmox VE: snapshot a VM's disk directly on the host, without
+  starting the VM, on ZFS, LVM, NFS and Ceph storage. BitLocker-encrypted Windows disks work too
+  if you have the recovery key. Compare a VM snapshot with the VM's current state to see what
+  changed in between.
 - A terminal user interface for browsing a diff, filtering it and jumping to the Procmon events
   behind each change.
 - A Claude Code skill that runs the snapshot and diff workflow and explains the differences.
