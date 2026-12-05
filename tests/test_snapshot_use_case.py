@@ -9,8 +9,15 @@ from typing import TYPE_CHECKING, cast
 
 import pytest
 
-from sysdelta.application.models import ContentPlan, RootRequest, SnapshotRequest, WalkPlan
-from sysdelta.application.snapshot import BATCH_TEXT_MAX_BYTES, RecordBatch, SnapshotPorts, take_snapshot
+from sysdelta.application.models import KEEP_TEXT_MAX_BYTES, ContentPlan, RootRequest, SnapshotRequest, WalkPlan
+from sysdelta.application.snapshot import (
+    BATCH_TEXT_MAX_BYTES,
+    IN_FLIGHT_TEXT_MAX_BYTES,
+    ReadWindow,
+    RecordBatch,
+    SnapshotPorts,
+    take_snapshot,
+)
 from sysdelta.domain.enums import EntryKind, HashAlgorithm, NoticeCode, SourceKind
 from sysdelta.domain.errors import DuplicateRootLabelError, OutputExistsError
 from sysdelta.domain.records import FileRecord, RootInfo, SnapshotMeta
@@ -65,6 +72,7 @@ class Harness:
     create_error: Exception | None = None
     text: str | None = None
     errors_every: int = 0
+    size: int = 1
     produced: list[int] = field(default_factory=lambda: [0])
     created: list[tuple[Path, bool]] = field(default_factory=list[tuple[Path, bool]])
     walked: list[WalkPlan] = field(default_factory=list[WalkPlan])
@@ -91,7 +99,7 @@ class Harness:
                 raise KeyboardInterrupt
             self.produced[0] += 1
             error = "PermissionError" if self.errors_every and index % self.errors_every == 0 else None
-            record = FileRecord(rel_path=f"f{index}", kind=EntryKind.FILE, size=1, error=error)
+            record = FileRecord(rel_path=f"f{index}", kind=EntryKind.FILE, size=self.size, error=error)
             yield f"{root.os_path}/f{index}", record
 
     def read_content(self, path: str, record: FileRecord, *, plan: ContentPlan) -> FileRecord:
@@ -384,3 +392,59 @@ def test_large_kept_text_is_written_before_the_row_count_is_reached() -> None:
     take_snapshot(_request(hash_workers=1, batch_rows=1000), ports=harness.ports())
 
     assert _sink(harness).batches == [4, 4, 2]
+
+
+@pytest.mark.os_agnostic
+def test_kept_text_in_flight_is_bounded_by_bytes_not_only_by_worker_count() -> None:
+    """Files that may keep text are not read ahead past the in-flight text budget."""
+    keep_under = KEEP_TEXT_MAX_BYTES
+    harness = Harness(records_per_root=200, size=keep_under - 1)
+
+    take_snapshot(_request(hash_workers=8, batch_rows=1, keep_text_under=keep_under), ports=harness.ports())
+
+    sink = _sink(harness)
+    assert sink.written == 200
+    fitting = IN_FLIGHT_TEXT_MAX_BYTES // (keep_under - 1)
+    assert sink.max_gap <= fitting + 1, (sink.max_gap, fitting)
+
+
+@pytest.mark.os_agnostic
+def test_files_too_large_to_keep_text_still_use_the_whole_window() -> None:
+    harness = Harness(records_per_root=200, size=KEEP_TEXT_MAX_BYTES)
+
+    take_snapshot(_request(hash_workers=8, batch_rows=1, keep_text_under=KEEP_TEXT_MAX_BYTES), ports=harness.ports())
+
+    assert _sink(harness).max_gap > IN_FLIGHT_TEXT_MAX_BYTES // KEEP_TEXT_MAX_BYTES + 1
+
+
+@pytest.mark.os_agnostic
+def test_a_read_window_makes_room_on_its_text_budget_before_its_entry_count() -> None:
+    window: ReadWindow[str] = ReadWindow(max_entries=100, max_text_bytes=10)
+    window.add("a", text_bytes=4)
+    window.add("b", text_bytes=6)
+    assert not window.needs_room(text_bytes=0)
+    assert window.needs_room(text_bytes=1)
+    assert window.collect() == "a"
+    assert not window.needs_room(text_bytes=4)
+    assert window.needs_room(text_bytes=5)
+
+
+@pytest.mark.os_agnostic
+def test_a_read_window_makes_room_on_its_entry_count_without_text() -> None:
+    window: ReadWindow[int] = ReadWindow(max_entries=2, max_text_bytes=10)
+    window.add(1, text_bytes=0)
+    assert not window.needs_room(text_bytes=0)
+    window.add(2, text_bytes=0)
+    assert window.needs_room(text_bytes=0)
+    assert [window.collect(), window.collect()] == [1, 2]
+
+
+@pytest.mark.os_agnostic
+def test_an_empty_read_window_takes_an_entry_larger_than_its_budget() -> None:
+    window: ReadWindow[str] = ReadWindow(max_entries=2, max_text_bytes=10)
+    assert not window.needs_room(text_bytes=11)
+
+
+@pytest.mark.os_agnostic
+def test_the_in_flight_text_budget_is_64_mib() -> None:
+    assert IN_FLIGHT_TEXT_MAX_BYTES == 64 * 1024 * 1024

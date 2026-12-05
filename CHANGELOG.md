@@ -26,6 +26,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 - `sysdelta export FILE --format csv|jsonl -o OUT` writes every row of a snapshot or a diff to
   CSV (UTF-8 with a byte order mark, formula-like text prefixed with `'`) or JSON Lines; kept
   text content is never exported. Options: `--force`, `--json`.
+- The text `snap` keeps in memory does not grow with `hash_workers`: no more files are read
+  ahead than may keep 64 MiB of text together, beside the 64 MiB a batch holds.
 - Configuration sections `[snapshot]` (`hash_workers`, `batch_rows`, `read_chunk_bytes`) and
   `[diff]` (`batch_rows`), deployed as `config.d/50-snapshot.toml`; an invalid value stops `snap`
   or `diff` with exit 78.

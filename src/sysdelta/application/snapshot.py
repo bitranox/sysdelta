@@ -1,11 +1,12 @@
 """The ``take_snapshot`` use case: describe the roots, walk them, read their content, store it.
 
 The walk is consumed lazily. File content is read on a thread pool, with at most
-``2 * hash_workers`` entries submitted and not yet collected, and collected entries are written
-in batches that end at ``batch_rows`` entries or :data:`BATCH_TEXT_MAX_BYTES` of kept text,
-whichever comes first. Memory therefore stays bounded whatever the size of the tree: a batch
-holds at most ``batch_rows`` records and their kept text, each kept text below
-``keep_text_under``.
+``2 * hash_workers`` entries submitted and not yet collected, and no more of them than may keep
+:data:`IN_FLIGHT_TEXT_MAX_BYTES` of text together (see :class:`ReadWindow`). Collected entries
+are written in batches that end at ``batch_rows`` entries or :data:`BATCH_TEXT_MAX_BYTES` of
+kept text, whichever comes first. Memory therefore stays bounded whatever the size of the tree
+and the number of workers: the reads in flight and a batch each hold at most 64 MiB of kept
+text, each kept text below ``keep_text_under``.
 
 Any exception, ``KeyboardInterrupt`` included, stops the workers from taking another file,
 cancels what is queued, discards the partial store and propagates. A file a worker is already
@@ -49,6 +50,11 @@ if TYPE_CHECKING:
 #: The most kept text, in UTF-8 bytes, one batch collects before it is written. With
 #: ``keep_text_under`` up to 16 MiB, ``batch_rows`` such files would otherwise sit in memory.
 BATCH_TEXT_MAX_BYTES: Final = 64 * 1024 * 1024
+
+#: The most kept text, in bytes, the files submitted for reading and not yet collected may hold
+#: together. Each worker's file may keep up to ``keep_text_under`` bytes, so without this bound
+#: the text held in flight would grow with ``hash_workers``.
+IN_FLIGHT_TEXT_MAX_BYTES: Final = BATCH_TEXT_MAX_BYTES
 
 _LINUX_ATIME_POLICY: Final = "o_noatime_where_permitted"
 _OTHER_ATIME_POLICY: Final = "not_guaranteed"
@@ -135,6 +141,72 @@ class RecordBatch:
         return records
 
 
+class ReadWindow[T]:
+    """The reads submitted and not yet collected, bounded by count and by keepable text.
+
+    Each entry carries the text it may keep: its size when the run keeps text of files that
+    small, else 0. A new entry waits until the window has room for it on both bounds; an empty
+    window always takes one entry.
+
+    Example:
+        >>> window = ReadWindow(max_entries=4, max_text_bytes=10)
+        >>> window.add("a", text_bytes=6)
+        >>> window.needs_room(text_bytes=6), window.needs_room(text_bytes=4)
+        (True, False)
+        >>> window.collect(), len(window)
+        ('a', 0)
+    """
+
+    def __init__(self, *, max_entries: int, max_text_bytes: int = IN_FLIGHT_TEXT_MAX_BYTES) -> None:
+        """Start an empty window.
+
+        Args:
+            max_entries: The most entries the window holds.
+            max_text_bytes: The most keepable text its entries may hold together.
+        """
+        self._max_entries = max_entries
+        self._max_text_bytes = max_text_bytes
+        self._entries: deque[tuple[T, int]] = deque()
+        self._text_bytes = 0
+
+    def __len__(self) -> int:
+        """How many entries the window holds."""
+        return len(self._entries)
+
+    def needs_room(self, *, text_bytes: int) -> bool:
+        """Whether the oldest entry must be collected before one of ``text_bytes`` is added.
+
+        Args:
+            text_bytes: The keepable text of the entry about to be added.
+
+        Returns:
+            True when the window is not empty and is full on either bound.
+        """
+        if not self._entries:
+            return False
+        return len(self._entries) >= self._max_entries or self._text_bytes + text_bytes > self._max_text_bytes
+
+    def add(self, entry: T, *, text_bytes: int) -> None:
+        """Add ``entry`` holding up to ``text_bytes`` of keepable text.
+
+        Args:
+            entry: What to collect later, in order.
+            text_bytes: The keepable text it may hold.
+        """
+        self._entries.append((entry, text_bytes))
+        self._text_bytes += text_bytes
+
+    def collect(self) -> T:
+        """Remove and return the oldest entry.
+
+        Returns:
+            The entry added first among those still held.
+        """
+        entry, text_bytes = self._entries.popleft()
+        self._text_bytes -= text_bytes
+        return entry
+
+
 def _utc_now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
@@ -176,6 +248,7 @@ class _RootWalker:
         self._sink = sink
         self._stop = threading.Event()
         self._window = 2 * request.hash_workers
+        self._keep_text_under = request.keep_text_under
         self._content_plan = ContentPlan(
             algorithm=request.hash_algorithm,
             max_hash_size=request.max_hash_size,
@@ -192,6 +265,17 @@ class _RootWalker:
             return record
         return self._ports.read_content(os_path, record, plan=self._content_plan)
 
+    def _keepable_text(self, record: FileRecord) -> int:
+        """The text ``record`` may keep once read: its size when below ``keep_text_under``, else 0.
+
+        A file the reader will skip (over ``max_hash_size``) is still counted: reserving too much
+        only reads fewer files ahead, reserving too little would break the bound.
+        """
+        size = record.size
+        if self._keep_text_under is None or size is None or size >= self._keep_text_under:
+            return 0
+        return size
+
     def _walk_plan(self, info: RootInfo) -> WalkPlan:
         skip_keys = frozenset(
             absolute_key(path, case_insensitive=info.case_insensitive)
@@ -205,15 +289,21 @@ class _RootWalker:
         """Store ``info`` and every entry of its walk; return its counters."""
         root_id = self._sink.add_root(info)
         writer = _BatchWriter(self._sink, root_id=root_id, max_rows=self._request.batch_rows)
-        pending: deque[Future[FileRecord]] = deque()
+        pending: ReadWindow[Future[FileRecord]] = ReadWindow(max_entries=self._window)
         for os_path, record in self._ports.walk_files(info, plan=self._walk_plan(info)):
-            pending.append(executor.submit(self._read, os_path, record))
-            if len(pending) >= self._window:
-                writer.add(pending.popleft().result())
-        while pending:
-            writer.add(pending.popleft().result())
+            text_bytes = self._keepable_text(record)
+            while pending.needs_room(text_bytes=text_bytes):
+                writer.add(_collect(pending))
+            pending.add(executor.submit(self._read, os_path, record), text_bytes=text_bytes)
+        while len(pending):
+            writer.add(_collect(pending))
         writer.flush()
         return RootSummary(info=info, entries=writer.entries, errors=writer.errors)
+
+
+def _collect(window: ReadWindow[Future[FileRecord]]) -> FileRecord:
+    """Wait for the oldest read in ``window`` and return its record."""
+    return window.collect().result()
 
 
 class _BatchWriter:
@@ -372,4 +462,4 @@ def take_snapshot(request: SnapshotRequest, *, ports: SnapshotPorts) -> Snapshot
     )
 
 
-__all__ = ["BATCH_TEXT_MAX_BYTES", "RecordBatch", "SnapshotPorts", "take_snapshot"]
+__all__ = ["BATCH_TEXT_MAX_BYTES", "IN_FLIGHT_TEXT_MAX_BYTES", "ReadWindow", "RecordBatch", "SnapshotPorts", "take_snapshot"]

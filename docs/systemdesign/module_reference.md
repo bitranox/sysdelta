@@ -367,7 +367,9 @@ case-folded on a case-insensitive root. On Windows an exclude rule always matche
 to case, even on a root taken with `--no-ignore-case`: igittigitt matches through wcmatch, which
 ignores case there and has no switch for it.
 
-Content is read by `[snapshot] hash_workers` threads; on Linux a file is opened with
+Content is read by `[snapshot] hash_workers` threads, with at most twice that many files read
+ahead, and fewer when the files read ahead could keep more than 64 MiB of text together; on
+Linux a file is opened with
 `O_NOATIME` where the kernel allows it, so reading it does not change its access time. Entries
 are written in batches of `[snapshot] batch_rows`, and a batch is also written once its kept
 text reaches 64 MiB, whichever comes first.
