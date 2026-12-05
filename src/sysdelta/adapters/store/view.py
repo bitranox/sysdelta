@@ -26,9 +26,8 @@ import sqlite3
 from itertools import product
 from typing import TYPE_CHECKING, Final, cast
 
-from ...application.models import DIFF_COLUMNS
 from ...domain.classify import summarise
-from ...domain.enums import DiffCategory, StoreKind
+from ...domain.enums import DiffCategory, EntryKind, StoreKind
 from ...domain.errors import SchemaVersionError, StoreFormatError
 from ...domain.paths import display_path
 from .connection import open_reader, read_identity, store_error
@@ -174,6 +173,28 @@ def _text(value: object, column: str, path: Path) -> str:
     return value
 
 
+def _optional_text(value: object, column: str, path: Path) -> str | None:
+    return None if value is None else _text(value, column, path)
+
+
+def _optional_int(value: object, column: str, path: Path) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise StoreFormatError(f"{path}: invalid change row: {column} is not an integer")
+    return value
+
+
+def _optional_kind(value: object, column: str, path: Path) -> str | None:
+    """The stored entry kind, checked against :class:`EntryKind`, as its stored text."""
+    if value is None:
+        return None
+    try:
+        return EntryKind(_text(value, column, path)).value
+    except ValueError as exc:
+        raise StoreFormatError(f"{path}: invalid change row: {column} holds unknown kind {value!r}") from exc
+
+
 def _changed(value: object, path: Path) -> list[str]:
     """The stored ``changed`` JSON as a list of field names."""
     try:
@@ -237,12 +258,26 @@ class _DiffView:
         return stream
 
     def _decode(self, stored: sqlite3.Row) -> tuple[_Row, DiffCategory]:
-        row: _Row = {column: stored[column] for column in DIFF_COLUMNS}
-        category = _category(row["category"], self._path)
-        row["path"] = _text(row["path"], "path", self._path)
-        row["changed"] = _changed(row["changed"], self._path)
-        row["noise"] = _flag(row["noise"], "noise", self._path)
-        row["volatile"] = _flag(row["volatile"], "volatile", self._path)
+        """Check every column of one change row; ``StoreFormatError`` names the first bad one."""
+        path = self._path
+        category = _category(stored["category"], path)
+        row: _Row = {
+            "root": _text(stored["root"], "root", path),
+            "path": _text(stored["path"], "path", path),
+            "rel_path": _text(stored["rel_path"], "rel_path", path),
+            "category": category.value,
+            "noise": _flag(stored["noise"], "noise", path),
+            "volatile": _flag(stored["volatile"], "volatile", path),
+            "changed": _changed(stored["changed"], path),
+            "old_kind": _optional_kind(stored["old_kind"], "old_kind", path),
+            "new_kind": _optional_kind(stored["new_kind"], "new_kind", path),
+            "old_size": _optional_int(stored["old_size"], "old_size", path),
+            "new_size": _optional_int(stored["new_size"], "new_size", path),
+            "old_mtime_ns": _optional_int(stored["old_mtime_ns"], "old_mtime_ns", path),
+            "new_mtime_ns": _optional_int(stored["new_mtime_ns"], "new_mtime_ns", path),
+            "old_hash": _optional_text(stored["old_hash"], "old_hash", path),
+            "new_hash": _optional_text(stored["new_hash"], "new_hash", path),
+        }
         return row, category
 
     def _stream(self, query: RowQuery) -> Generator[_Row]:

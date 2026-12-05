@@ -284,3 +284,46 @@ def test_a_corrupt_changed_value_is_a_format_error(tmp_path: Path) -> None:
             list(view.rows(RowQuery(all_rows=True)))
     finally:
         view.close()
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("column", "damage"),
+    [
+        ("rel_path", "x'01'"),
+        ("path", "x'01'"),
+        ("old_kind", "'bogus'"),
+        ("new_kind", "'bogus'"),
+        ("old_kind", "x'01'"),
+        ("old_size", "'x'"),
+        ("new_size", "'x'"),
+        ("new_size", "1.5"),
+        ("old_mtime_ns", "'x'"),
+        ("new_mtime_ns", "'x'"),
+        ("old_hash", "x'01'"),
+        ("new_hash", "x'01'"),
+    ],
+)
+def test_every_change_column_is_validated(tmp_path: Path, column: str, damage: str) -> None:
+    """A damaged .sddiff is refused like a damaged .sdsnap, naming the column."""
+    diff = _diff(tmp_path)
+    connection = sqlite3.connect(diff)
+    connection.execute(f"UPDATE changes SET {column} = {damage} WHERE rel_path = 'mod.txt'")  # noqa: S608 - fixed test literals
+    connection.commit()
+    connection.close()
+
+    view = open_store(diff)
+    try:
+        with pytest.raises(StoreFormatError, match=f"invalid change row: {column}"):
+            list(view.rows(RowQuery(all_rows=True)))
+    finally:
+        view.close()
+
+
+@pytest.mark.os_agnostic
+def test_valid_change_rows_keep_their_values(tmp_path: Path) -> None:
+    rows = {row["rel_path"]: row for row in _rows(_diff(tmp_path), RowQuery(all_rows=True))}
+    added = rows["added.txt"]
+    modified = rows["mod.txt"]
+    assert (added["old_kind"], added["new_kind"], added["old_size"], added["new_size"]) == (None, "file", None, 1)
+    assert (modified["old_size"], modified["new_size"], modified["new_mtime_ns"]) == (1, 2, 10)

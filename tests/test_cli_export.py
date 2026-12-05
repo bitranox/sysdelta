@@ -430,6 +430,25 @@ def test_a_failure_mid_stream_leaves_no_output_and_no_partial(
     assert list(output.parent.glob(output.name + ".*" + PARTIAL_SUFFIX)) == []
 
 
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("fmt", ["csv", "jsonl"])
+def test_a_damaged_diff_column_exits_1_naming_the_column(
+    cli_runner: CliRunner, diff: Path, tmp_path: Path, fmt: str
+) -> None:
+    connection = sqlite3.connect(diff)
+    connection.execute("UPDATE changes SET new_kind = 'bogus', new_size = 'x' WHERE rel_path = 'mod.txt'")
+    connection.commit()
+    connection.close()
+    output = tmp_path / f"out.{fmt}"
+
+    result = _export(cli_runner, str(diff), "--format", fmt, "-o", str(output))
+
+    assert result.exit_code == 1, result.output
+    assert "invalid change row: new_kind" in result.stderr
+    assert not output.exists()
+
+
 # The store function itself: the output refusals the CLI cannot reach through click.
 
 

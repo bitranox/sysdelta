@@ -28,6 +28,9 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   text content is never exported. Options: `--force`, `--json`.
 - The text `snap` keeps in memory does not grow with `hash_workers`: no more files are read
   ahead than may keep 64 MiB of text together, beside the 64 MiB a batch holds.
+- `show` and `export` check every column of a diff row as they do for a snapshot row: a damaged
+  `.sddiff` (an unknown kind, a non-integer size) stops them with exit 1 and an error naming the
+  column.
 - Configuration sections `[snapshot]` (`hash_workers`, `batch_rows`, `read_chunk_bytes`) and
   `[diff]` (`batch_rows`), deployed as `config.d/50-snapshot.toml`; an invalid value stops `snap`
   or `diff` with exit 78.

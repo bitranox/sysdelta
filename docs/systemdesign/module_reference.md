@@ -493,7 +493,10 @@ data: `output`, `format`, `kind`, `rows` (the count).
 
 Both are SQLite databases (ADR 0002), told apart by `PRAGMA application_id`. A reader refuses a
 file whose application id is not the expected one (`StoreFormatError`) or whose
-`PRAGMA user_version` it does not know (`SchemaVersionError`).
+`PRAGMA user_version` it does not know (`SchemaVersionError`). Every column of every row read
+from either kind is checked against its type and vocabulary; a row holding a value its column
+cannot hold stops `show`, `diff` or `export` with `StoreFormatError` naming the row kind and
+column (`invalid entry row: ...`, `invalid change row: <column> ...`).
 
 ### Snapshot (`.sdsnap`)
 
