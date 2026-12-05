@@ -73,8 +73,10 @@ class WalkPlan:
 
     Attributes:
         excludes: The user's exclude rules in ``.gitignore`` syntax, applied after the defaults.
-        skip_keys: ``absolute_key`` forms (folded with the root's case sensitivity) of paths
-            that must produce no row: the snapshot's own output and partial file.
+        skip_paths: Absolute paths that must produce no row: the snapshot's own output and
+            partial file. The walker matches an entry to one by identity, not by spelling: the
+            same name (case-folded on a case-insensitive root) in the same directory (same
+            device and inode), so a path spelled through a symlink still matches.
         one_file_system: Do not descend into a directory on another device than the root.
 
     Example:
@@ -83,7 +85,7 @@ class WalkPlan:
     """
 
     excludes: tuple[str, ...] = ()
-    skip_keys: frozenset[str] = frozenset()
+    skip_paths: tuple[str, ...] = ()
     one_file_system: bool = False
 
 

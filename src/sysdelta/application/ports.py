@@ -85,6 +85,16 @@ class WalkFiles(Protocol):
     ) -> Iterator[tuple[str, FileRecord]]: ...
 
 
+class IsInsideRoot(Protocol):
+    """Whether the real location of ``path`` (symlinks resolved) lies inside the real location of ``root``.
+
+    Both sides are compared with the root's case sensitivity; every path lies inside a
+    filesystem root.
+    """
+
+    def __call__(self, path: str, root: RootInfo) -> bool: ...
+
+
 class ReadContent(Protocol):
     """Return ``record`` with its content fields set from the regular file at ``path``.
 
@@ -218,6 +228,7 @@ __all__ = [
     "GetConfig",
     "GetDefaultConfigPath",
     "InitLogging",
+    "IsInsideRoot",
     "ListSystemRoots",
     "OpenStore",
     "ReadContent",

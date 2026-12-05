@@ -19,7 +19,6 @@ from fs_walk_helpers import make_files, root_of, set_far_future_times, walk_item
 from sysdelta.adapters.fs.walker import make_walker, walk_files
 from sysdelta.application.models import WalkPlan
 from sysdelta.domain.enums import EntryKind, HashState
-from sysdelta.domain.paths import absolute_key
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
@@ -277,16 +276,41 @@ def test_one_file_system_reports_each_directory_it_does_not_descend_into(tmp_pat
 
 
 @pytest.mark.os_agnostic
-def test_skip_keys_remove_an_entry(tmp_path: Path) -> None:
-    make_files(tmp_path, "out.sdsnap", "keep.txt", "skipdir/inner.txt")
-    root = root_of(tmp_path)
-    keys = frozenset(
-        absolute_key(str(tmp_path / name), case_insensitive=root.case_insensitive) for name in ("out.sdsnap", "skipdir")
-    )
-    records = walk_records(tmp_path, plan=WalkPlan(skip_keys=keys))
+def test_skip_paths_remove_an_entry(tmp_path: Path) -> None:
+    make_files(tmp_path, "out.sdsnap", "keep.txt", "skipdir/inner.txt", "other/out.sdsnap")
+    skip = (str(tmp_path / "out.sdsnap"), str(tmp_path / "skipdir"))
+
+    records = walk_records(tmp_path, plan=WalkPlan(skip_paths=skip))
+
     assert "out.sdsnap" not in records
     assert "skipdir" not in records
     assert "skipdir/inner.txt" not in records
+    assert "keep.txt" in records
+    assert "other/out.sdsnap" in records
+
+
+@pytest.mark.os_agnostic
+def test_a_skip_path_matches_without_case_on_a_case_insensitive_root(tmp_path: Path) -> None:
+    make_files(tmp_path, "Out.SDSNAP", "keep.txt")
+
+    records = walk_records(tmp_path, plan=WalkPlan(skip_paths=(str(tmp_path / "out.sdsnap"),)), ignore_case=True)
+
+    assert "Out.SDSNAP" not in records
+    assert "keep.txt" in records
+
+
+@pytest.mark.os_posix
+def test_a_skip_path_spelled_through_a_symlink_still_removes_the_entry(tmp_path: Path) -> None:
+    # Creating a symlink on Windows needs a privilege a test cannot assume.
+    real = tmp_path / "real"
+    make_files(real, "out.sdsnap", "out.sdsnap.1a2b.partial", "keep.txt")
+    (tmp_path / "link").symlink_to(real, target_is_directory=True)
+    skip = (str(tmp_path / "link" / "out.sdsnap"), str(tmp_path / "link" / "out.sdsnap.1a2b.partial"))
+
+    records = walk_records(real, plan=WalkPlan(skip_paths=skip))
+
+    assert "out.sdsnap" not in records
+    assert "out.sdsnap.1a2b.partial" not in records
     assert "keep.txt" in records
 
 

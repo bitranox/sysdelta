@@ -17,7 +17,7 @@ import sys
 from typing import TYPE_CHECKING, Final, NamedTuple
 
 from ...domain.enums import Capability
-from ...domain.paths import default_label
+from ...domain.paths import absolute_key, default_label
 from ...domain.records import RootInfo
 
 if TYPE_CHECKING:
@@ -64,6 +64,33 @@ def absolute_path(path: str) -> str:
         True
     """
     return os.path.abspath(path)
+
+
+def is_inside_root(path: str, root: RootInfo) -> bool:
+    """Tell whether the real location of *path* lies inside the real location of *root*.
+
+    Both are resolved with :func:`os.path.realpath`, so an output spelled through a symlink
+    into the root is inside it, and one spelled through a symlink inside the root that leads
+    out of it is not. The comparison is by whole path components, with the root's case
+    sensitivity; every path lies inside a filesystem root.
+
+    Args:
+        path: An absolute path; it need not exist yet.
+        root: The root to test against.
+
+    Returns:
+        True when the resolved *path* lies below the resolved root.
+
+    Example:
+        >>> from sysdelta.domain.enums import SourceKind
+        >>> anchor = os.path.abspath(os.sep)
+        >>> root = describe_root(anchor, label=None, source_kind=SourceKind.PATH, ignore_case=None)
+        >>> is_inside_root(os.path.join(anchor, "opt", "x.sdsnap"), root)
+        True
+    """
+    root_key = absolute_key(os.path.realpath(root.os_path), case_insensitive=root.case_insensitive)
+    path_key = absolute_key(os.path.realpath(path), case_insensitive=root.case_insensitive)
+    return root_key == "/" or path_key.startswith(root_key + "/")
 
 
 def describe_root(path: str, *, label: str | None, source_kind: SourceKind, ignore_case: bool | None) -> RootInfo:
@@ -217,5 +244,6 @@ __all__ = [
     "absolute_path",
     "describe_root",
     "host_facts",
+    "is_inside_root",
     "list_system_roots",
 ]

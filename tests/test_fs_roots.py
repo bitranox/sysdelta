@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import platform
 import re
 import socket
@@ -10,7 +11,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from sysdelta.adapters.fs.roots import absolute_path, describe_root, host_facts, list_system_roots
+from sysdelta.adapters.fs.roots import absolute_path, describe_root, host_facts, is_inside_root, list_system_roots
 from sysdelta.domain.enums import Capability, SourceKind
 from sysdelta.domain.paths import default_label
 
@@ -114,3 +115,42 @@ def test_windows_system_roots_are_drive_roots() -> None:
 @pytest.mark.os_agnostic
 def test_host_facts_name_the_host_platform_and_release() -> None:
     assert host_facts() == (socket.gethostname(), sys.platform, platform.platform())
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("root", "output", "inside"),
+    [
+        ("tree", "treehouse/x.sdsnap", False),
+        ("tree", "tree/x.sdsnap", True),
+        ("tree", "tree/sub/x.sdsnap", True),
+        ("tree", "x.sdsnap", False),
+    ],
+)
+def test_output_inside_root_is_judged_on_path_components(tmp_path: Path, root: str, output: str, inside: bool) -> None:
+    (tmp_path / "tree").mkdir()
+
+    info = describe_root(str(tmp_path / root), label=None, source_kind=SourceKind.PATH, ignore_case=None)
+
+    assert is_inside_root(str(tmp_path / output), info) is inside
+
+
+@pytest.mark.os_agnostic
+def test_every_path_is_inside_a_filesystem_root(tmp_path: Path) -> None:
+    anchor = os.path.splitdrive(str(tmp_path))[0] + os.sep
+    info = describe_root(anchor, label=None, source_kind=SourceKind.PATH, ignore_case=None)
+
+    assert is_inside_root(str(tmp_path / "x.sdsnap"), info)
+
+
+@pytest.mark.os_posix
+def test_an_output_reached_through_a_symlink_is_inside_the_root_it_resolves_into(tmp_path: Path) -> None:
+    # Creating a symlink on Windows needs a privilege a test cannot assume.
+    real = tmp_path / "real"
+    real.mkdir()
+    (tmp_path / "link").symlink_to(real, target_is_directory=True)
+    (real / "away").symlink_to(tmp_path, target_is_directory=True)
+    info = describe_root(str(real), label=None, source_kind=SourceKind.PATH, ignore_case=None)
+
+    assert is_inside_root(str(tmp_path / "link" / "out.sdsnap"), info)
+    assert not is_inside_root(str(real / "away" / "out.sdsnap"), info)

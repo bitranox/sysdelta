@@ -34,7 +34,7 @@ from igittigitt import IgnoreParser
 
 from ...domain.acl import format_posix_acl
 from ...domain.enums import Capability, EntryKind
-from ...domain.paths import absolute_key, safe_text
+from ...domain.paths import safe_text
 from ...domain.records import FileRecord, stored_time_ns
 from ...domain.volatile import DEFAULT_EXCLUDE_PATTERNS, PSEUDO_FS_PATTERNS
 
@@ -67,6 +67,14 @@ class _Pending:
     os_path: str
     raw_rel: str
     record: FileRecord
+
+
+@dataclass(frozen=True, slots=True)
+class _SelfFile:
+    """A file the walk must leave out: its name and the identity of the directory holding it."""
+
+    name: str
+    directory: tuple[int, int]
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,11 +129,25 @@ class _Walk:
     root_device: int | None
     names: _NameCache
     on_boundary: Callable[[str], None]
+    self_files: tuple[_SelfFile, ...]
+
+    def fold(self, name: str) -> str:
+        """*name* as the root compares it: case-folded on a case-insensitive root."""
+        return name.casefold() if self.root.case_insensitive else name
+
+    def is_self_file(self, os_path: str) -> bool:
+        """Whether the entry at *os_path* is one of the plan's skip paths, by identity.
+
+        The directory is looked up only when the name matches, which is rare, so a walk pays
+        one ``stat`` per same-named entry and nothing for the others.
+        """
+        parent, name = os.path.split(os_path)
+        folded = self.fold(name)
+        candidates = {item.directory for item in self.self_files if item.name == folded}
+        return bool(candidates) and _directory_identity(parent) in candidates
 
     def is_excluded(self, os_path: str, raw_rel: str, *, is_dir: bool) -> bool:
-        if self.plan.skip_keys and (
-            absolute_key(os_path, case_insensitive=self.root.case_insensitive) in self.plan.skip_keys
-        ):
+        if self.self_files and self.is_self_file(os_path):
             return True
         # The root's own path is the base of every rule and is never folded; only the part
         # below it is, so a folded candidate still lies under the base.
@@ -209,6 +231,7 @@ def _walk_root(
         root_device=device_of(root.os_path, result) if plan.one_file_system else None,
         names=_NameCache(),
         on_boundary=on_boundary,
+        self_files=_self_files(plan.skip_paths, case_insensitive=root.case_insensitive),
     )
     record = _describe(walk, root.os_path, "", result)
     if record.kind is not EntryKind.DIR:
@@ -264,6 +287,26 @@ def _visit(
         stack.append(_Pending(entry.path, raw_rel, record))
         return None
     return entry.path, record
+
+
+def _directory_identity(path: str) -> tuple[int, int] | None:
+    """``(st_dev, st_ino)`` of the directory at *path* with symlinks followed; None when unreadable."""
+    try:
+        result = os.stat(path)
+    except OSError:
+        return None
+    return (result.st_dev, result.st_ino)
+
+
+def _self_files(paths: tuple[str, ...], *, case_insensitive: bool) -> tuple[_SelfFile, ...]:
+    """The skip paths whose directory exists, each as its name and its directory's identity."""
+    files: list[_SelfFile] = []
+    for path in paths:
+        parent, name = os.path.split(path)
+        directory = _directory_identity(parent)
+        if directory is not None:
+            files.append(_SelfFile(name=name.casefold() if case_insensitive else name, directory=directory))
+    return tuple(files)
 
 
 def _exclude_parser(root: RootInfo, plan: WalkPlan) -> IgnoreParser:

@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING, Final, Generic, TypeVar
 
 from ..domain.enums import NoticeCode
 from ..domain.errors import DuplicateRootLabelError
-from ..domain.paths import absolute_key, safe_text
+from ..domain.paths import safe_text
 from ..domain.records import SnapshotMeta, SnapshotOptions
 from .models import ContentPlan, Notice, RootSummary, SnapshotResult, WalkPlan
 
@@ -45,7 +45,7 @@ if TYPE_CHECKING:
 
     from ..domain.records import FileRecord, RootInfo
     from .models import SnapshotRequest
-    from .ports import CreateSnapshot, DescribeRoot, ReadContent, SnapshotSink, WalkFiles
+    from .ports import CreateSnapshot, DescribeRoot, IsInsideRoot, ReadContent, SnapshotSink, WalkFiles
 
 #: The most kept text, in UTF-8 bytes, one batch collects before it is written. With
 #: ``keep_text_under`` up to 16 MiB, ``batch_rows`` such files would otherwise sit in memory.
@@ -73,6 +73,7 @@ class SnapshotPorts:
         read_content: Reads the content fields of one regular file.
         create_snapshot: Starts the snapshot store.
         host_facts: Returns ``(host, os, os_release)`` of the machine taking the snapshot.
+        is_inside_root: Tells whether the output's real location lies inside a root.
     """
 
     describe_root: DescribeRoot
@@ -80,6 +81,7 @@ class SnapshotPorts:
     read_content: ReadContent
     create_snapshot: CreateSnapshot
     host_facts: Callable[[], tuple[str, str, str]]
+    is_inside_root: IsInsideRoot
 
 
 def _text_bytes(text: str | None) -> int:
@@ -287,13 +289,6 @@ def _self_paths(request: SnapshotRequest, sink: SnapshotSink) -> tuple[str, str]
     return (str(request.output), str(sink.partial_path))
 
 
-def _is_inside(path: str, root: RootInfo) -> bool:
-    """Whether ``path`` lies below ``root``, compared with the root's case sensitivity."""
-    root_key = absolute_key(root.os_path, case_insensitive=root.case_insensitive)
-    path_key = absolute_key(path, case_insensitive=root.case_insensitive)
-    return root_key == "/" or path_key.startswith(root_key + "/")
-
-
 class _RootWalker:
     """Walks the roots of one run into the sink, reading content on the executor."""
 
@@ -332,13 +327,11 @@ class _RootWalker:
             return 0
         return size
 
-    def _walk_plan(self, info: RootInfo) -> WalkPlan:
-        skip_keys = frozenset(
-            absolute_key(path, case_insensitive=info.case_insensitive)
-            for path in _self_paths(self._request, self._sink)
-        )
+    def _walk_plan(self) -> WalkPlan:
         return WalkPlan(
-            excludes=self._request.excludes, skip_keys=skip_keys, one_file_system=self._request.one_file_system
+            excludes=self._request.excludes,
+            skip_paths=_self_paths(self._request, self._sink),
+            one_file_system=self._request.one_file_system,
         )
 
     def walk(self, info: RootInfo, *, executor: ThreadPoolExecutor) -> RootSummary:
@@ -346,9 +339,7 @@ class _RootWalker:
         root_id = self._sink.add_root(info)
         writer = _BatchWriter(self._sink, root_id=root_id, max_rows=self._request.batch_rows)
         pending: ReadWindow[Future[FileRecord]] = ReadWindow(max_entries=self._window)
-        for os_path, record in self._ports.walk_files(
-            info, plan=self._walk_plan(info), on_boundary=self.boundaries.add
-        ):
+        for os_path, record in self._ports.walk_files(info, plan=self._walk_plan(), on_boundary=self.boundaries.add):
             text_bytes = self._keepable_text(record)
             while pending.needs_room(text_bytes=text_bytes):
                 writer.add(_collect(pending))
@@ -387,12 +378,16 @@ class _BatchWriter:
 
 
 def _notices(
-    request: SnapshotRequest, summaries: Sequence[RootSummary], *, boundaries: BoundaryTally
+    request: SnapshotRequest,
+    summaries: Sequence[RootSummary],
+    *,
+    boundaries: BoundaryTally,
+    is_inside_root: IsInsideRoot,
 ) -> tuple[Notice, ...]:
     """The run's warnings, in the pinned order."""
     notices: list[Notice] = []
     output = str(request.output)
-    container = next((summary.info for summary in summaries if _is_inside(output, summary.info)), None)
+    container = next((summary.info for summary in summaries if is_inside_root(output, summary.info)), None)
     if container is not None:
         notices.append(
             Notice(
@@ -494,7 +489,7 @@ def take_snapshot(request: SnapshotRequest, *, ports: SnapshotPorts) -> Snapshot
         ...     return RootInfo(label=label, source_kind=source_kind, os_path=path, fs_type=None,
         ...                     case_insensitive=False, capabilities=frozenset())
         >>> ports = SnapshotPorts(describe_root=describe, walk_files=None, read_content=None,
-        ...                       create_snapshot=None, host_facts=None)
+        ...                       create_snapshot=None, host_facts=None, is_inside_root=None)
         >>> try:
         ...     take_snapshot(request, ports=ports)
         ... except DuplicateRootLabelError as exc:
@@ -508,7 +503,7 @@ def take_snapshot(request: SnapshotRequest, *, ports: SnapshotPorts) -> Snapshot
     try:
         walker = _RootWalker(request, ports, sink=sink)
         summaries = _walk_all(walker, infos, workers=request.hash_workers)
-        notices = _notices(request, summaries, boundaries=walker.boundaries)
+        notices = _notices(request, summaries, boundaries=walker.boundaries, is_inside_root=ports.is_inside_root)
         finished_utc = _utc_now()
         sink.finish(_meta(request, facts, sink=sink, finished_utc=finished_utc))
     except BaseException:

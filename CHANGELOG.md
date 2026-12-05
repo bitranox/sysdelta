@@ -44,6 +44,11 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   not descend into because they lie on another filesystem (a separate `/home` partition, a
   btrfs subvolume, the macOS Data volume) in one `mounts_skipped` warning naming their count and
   the first three, instead of leaving them out silently.
+- `snap` recognises its own output and partial file by identity (same name in the same
+  directory, compared by device and inode) instead of by spelling, and judges
+  `output_inside_root` on the real locations of output and root: an output spelled through a
+  symlink into a scanned root is no longer walked and hashed while it is written, and it is
+  warned about.
 
 ### Changed
 

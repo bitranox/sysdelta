@@ -324,7 +324,10 @@ exclusively in the output's directory, and rename it onto the output only when c
 failure only that partial file is removed and an earlier output stays as it was. Two runs on one
 output each write their own partial file, and the last rename wins. A partial file left by a
 crashed run is never removed by another run. The written file is
-mode 0600 on POSIX. Before writing, the output is refused (exit 1):
+mode 0600 on POSIX. `snap` never records its own output or partial file: the walker leaves out
+an entry with the same name (case-folded on a case-insensitive root) in the same directory, the
+directory compared by device and inode, so an output spelled through a symlink into a root is
+left out too. Before writing, the output is refused (exit 1):
 
 - when it is a directory, or exists and is not a regular file (a FIFO, a device node, a socket),
   with or without `--force`;
@@ -374,8 +377,8 @@ Linux a file is opened with
 are written in batches of `[snapshot] batch_rows`, and a batch is also written once its kept
 text reaches 64 MiB, whichever comes first.
 
-Warnings: `output_inside_root` (the output lies below a scanned root, so writing it changes what
-is examined), `signatures_unavailable`, `mounts_skipped` (with `--one-file-system`, or `--system`
+Warnings: `output_inside_root` (the output's real location, symlinks resolved, lies below the
+real location of a scanned root, so writing it changes what is examined), `signatures_unavailable`, `mounts_skipped` (with `--one-file-system`, or `--system`
 on POSIX: N directories lie on another filesystem; each is recorded as a row but nothing below
 it is, and the warning names the first three), `entry_errors` (N entries could not be read).
 

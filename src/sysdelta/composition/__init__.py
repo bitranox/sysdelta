@@ -14,7 +14,7 @@ from ..adapters.config.loader import get_config, get_default_config_path
 
 # Snapshot services
 from ..adapters.fs.content import read_content
-from ..adapters.fs.roots import describe_root, host_facts, list_system_roots
+from ..adapters.fs.roots import describe_root, host_facts, is_inside_root, list_system_roots
 from ..adapters.fs.walker import walk_files
 
 # Logging services
@@ -37,12 +37,14 @@ if TYPE_CHECKING:
         GetConfig,
         GetDefaultConfigPath,
         InitLogging,
+        IsInsideRoot,
         ListSystemRoots,
         OpenStore,
         TakeSnapshot,
     )
 
     _assert_list_system_roots: ListSystemRoots = list_system_roots
+    _assert_is_inside_root: IsInsideRoot = is_inside_root
     _assert_diff_snapshots: DiffSnapshots = diff_snapshots
     _assert_open_store: OpenStore = open_store
     _assert_export_store: ExportStore = export_store
@@ -83,6 +85,7 @@ def _snapshot_use_case() -> TakeSnapshot:
         read_content=read_content,
         create_snapshot=create_snapshot,
         host_facts=host_facts,
+        is_inside_root=is_inside_root,
     )
     return functools.partial(take_snapshot, ports=ports)
 

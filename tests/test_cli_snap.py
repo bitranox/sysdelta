@@ -19,7 +19,7 @@ from lib_layered_config import Config, ConfigError
 from sysdelta.adapters import cli as cli_mod
 from sysdelta.adapters.cli.main import main
 from sysdelta.adapters.fs.content import read_content
-from sysdelta.adapters.fs.roots import absolute_path, describe_root, host_facts
+from sysdelta.adapters.fs.roots import absolute_path, describe_root, host_facts, is_inside_root
 from sysdelta.adapters.fs.walker import make_walker
 from sysdelta.adapters.store.snapshot import create_snapshot, open_snapshot
 from sysdelta.application.snapshot import SnapshotPorts, take_snapshot
@@ -571,6 +571,7 @@ def test_an_error_while_listing_a_directory_is_counted_and_the_run_succeeds(
         read_content=read_content,
         create_snapshot=create_snapshot,
         host_facts=host_facts,
+        is_inside_root=is_inside_root,
     )
     services = dataclasses.replace(build_testing(), take_snapshot=functools.partial(take_snapshot, ports=ports))
 
@@ -601,6 +602,7 @@ def test_a_directory_on_another_filesystem_is_kept_as_a_row_and_warned(
         read_content=read_content,
         create_snapshot=create_snapshot,
         host_facts=host_facts,
+        is_inside_root=is_inside_root,
     )
     services = dataclasses.replace(build_testing(), take_snapshot=functools.partial(take_snapshot, ports=ports))
 
@@ -613,3 +615,20 @@ def test_a_directory_on_another_filesystem_is_kept_as_a_row_and_warned(
     records = _records(output)
     assert records["mnt"].error is None
     assert "mnt/hidden.txt" not in records
+
+
+@pytest.mark.os_posix
+def test_an_output_spelled_through_a_symlink_into_the_root_warns_and_is_not_recorded(
+    cli_runner: CliRunner, tmp_path: Path, tree: Path
+) -> None:
+    # Creating a symlink on Windows needs a privilege a test cannot assume.
+    link = tmp_path / "link"
+    link.symlink_to(tree, target_is_directory=True)
+    output = link / "out.sdsnap"
+
+    result = _snap(cli_runner, "-o", str(output), "--path", str(tree), "--json")
+
+    assert result.exit_code == 0, result.output
+    assert _codes(result) == ["output_inside_root"]
+    records = _records(output)
+    assert [name for name in records if name.startswith("out.sdsnap")] == []

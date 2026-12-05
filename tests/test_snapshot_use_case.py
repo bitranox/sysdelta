@@ -74,6 +74,8 @@ class Harness:
     errors_every: int = 0
     size: int = 1
     boundaries: tuple[str, ...] = ()
+    inside_roots: tuple[str, ...] | None = None
+    inside_asked: list[tuple[str, str]] = field(default_factory=list[tuple[str, str]])
     produced: list[int] = field(default_factory=lambda: [0])
     created: list[tuple[Path, bool]] = field(default_factory=list[tuple[Path, bool]])
     walked: list[WalkPlan] = field(default_factory=list[WalkPlan])
@@ -127,6 +129,13 @@ class Harness:
     def host_facts(self) -> tuple[str, str, str]:
         return ("host-a", "linux", "Linux-test")
 
+    def is_inside_root(self, path: str, root: RootInfo) -> bool:
+        """The roots named in ``inside_roots`` hold the output; by default a textual prefix rule."""
+        self.inside_asked.append((path, root.os_path))
+        if self.inside_roots is not None:
+            return root.os_path in self.inside_roots
+        return root.os_path == "/" or path.startswith(root.os_path + "/")
+
     def ports(self) -> SnapshotPorts:
         return SnapshotPorts(
             describe_root=self.describe_root,
@@ -134,6 +143,7 @@ class Harness:
             read_content=self.read_content,
             create_snapshot=self.create_snapshot,
             host_facts=self.host_facts,
+            is_inside_root=self.is_inside_root,
         )
 
 
@@ -256,22 +266,7 @@ def test_meta_carries_the_options_and_self_paths() -> None:
     )
     assert harness.walked[0].excludes == ("*.log", "!keep.log")
     assert harness.walked[0].one_file_system
-    assert harness.walked[0].skip_keys == frozenset({OUTPUT, OUTPUT + ".run1.partial"})
-
-
-@pytest.mark.os_agnostic
-def test_skip_keys_are_folded_with_each_roots_case_sensitivity() -> None:
-    harness = Harness()
-    request = SnapshotRequest(
-        output=cast("Path", PurePosixPath("/opt/Out/Snap.sdsnap")),
-        roots=(RootRequest(path="/opt/tree"),),
-        tool_version="1",
-        ignore_case=True,
-    )
-
-    take_snapshot(request, ports=harness.ports())
-
-    assert harness.walked[0].skip_keys == frozenset({"/opt/out/snap.sdsnap", "/opt/out/snap.sdsnap.run1.partial"})
+    assert harness.walked[0].skip_paths == (OUTPUT, OUTPUT + ".run1.partial")
 
 
 @pytest.mark.os_agnostic
@@ -283,6 +278,7 @@ def test_atime_policy_is_not_guaranteed_off_linux() -> None:
         read_content=harness.read_content,
         create_snapshot=harness.create_snapshot,
         host_facts=lambda: ("host-b", "win32", "Windows-11"),
+        is_inside_root=harness.is_inside_root,
     )
 
     take_snapshot(_request(), ports=ports)
@@ -355,24 +351,19 @@ def test_no_mount_notice_when_every_directory_was_descended_into() -> None:
 
 
 @pytest.mark.os_agnostic
-@pytest.mark.parametrize(
-    ("root", "output", "inside"),
-    [
-        ("/", "/opt/x.sdsnap", True),
-        ("/opt/tree", "/opt/treehouse/x.sdsnap", False),
-        ("/opt/tree", "/opt/tree/x.sdsnap", True),
-        ("/opt/tree", "/opt/x.sdsnap", False),
-    ],
-)
-def test_output_inside_root_is_judged_on_path_components(root: str, output: str, inside: bool) -> None:
-    harness = Harness(records_per_root=1)
+def test_output_inside_root_is_decided_by_the_port_and_names_the_first_root_holding_it() -> None:
+    harness = Harness(records_per_root=1, inside_roots=("/opt/two",))
     request = SnapshotRequest(
-        output=cast("Path", PurePosixPath(output)), roots=(RootRequest(path=root),), tool_version="1"
+        output=cast("Path", PurePosixPath("/opt/link/out.sdsnap")),
+        roots=(RootRequest(path="/opt/one", label="a"), RootRequest(path="/opt/two", label="b")),
+        tool_version="1",
     )
 
     result = take_snapshot(request, ports=harness.ports())
 
-    assert (NoticeCode.OUTPUT_INSIDE_ROOT in [notice.code for notice in result.notices]) is inside
+    assert [notice.code for notice in result.notices] == [NoticeCode.OUTPUT_INSIDE_ROOT]
+    assert result.notices[0].message.startswith("output /opt/link/out.sdsnap is inside scanned root /opt/two;")
+    assert harness.inside_asked == [("/opt/link/out.sdsnap", "/opt/one"), ("/opt/link/out.sdsnap", "/opt/two")]
 
 
 @pytest.mark.os_agnostic
