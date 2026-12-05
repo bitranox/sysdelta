@@ -1,10 +1,11 @@
 """The content reader: hash, executable type and kept text of one regular file.
 
 A file is opened read-only and read once, in chunks of ``ContentPlan.chunk_bytes`` into a
-buffer each thread allocates once and reuses for every file it reads. Its first :data:`~sysdelta.domain.exetype.EXE_HEAD_BYTES` bytes give the
-executable type, the chunks feed the hash, and a file under ``keep_text_under`` is collected so
-it can be kept as text. Memory is one chunk per reading thread plus, for such a file, at most ``keep_text_under``
-bytes; nothing else grows with the file size.
+buffer each thread allocates once and reuses for every file it reads. Its first
+:data:`~sysdelta.domain.exetype.EXE_HEAD_BYTES` bytes give the executable type, the chunks feed
+the hash, and a file under ``keep_text_under`` is collected so it can be kept as text. Memory is
+one chunk per reading thread plus, for such a file, at most ``keep_text_under`` bytes; nothing
+else grows with the file size.
 
 The file's times are never written: on Linux the open asks for ``O_NOATIME`` and falls back to a
 plain open only when the kernel refuses it (the caller does not own the file). The open never

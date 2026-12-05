@@ -86,7 +86,9 @@ def test_content_change_with_the_same_mtime_is_silent() -> None:
     [(None, None), (None, 1_000), (1_000, None)],
     ids=["both-unknown", "old-unknown", "new-unknown"],
 )
-def test_content_change_with_an_unknown_mtime_is_modified_not_silent(old_mtime: int | None, new_mtime: int | None) -> None:
+def test_content_change_with_an_unknown_mtime_is_modified_not_silent(
+    old_mtime: int | None, new_mtime: int | None
+) -> None:
     """An mtime stored as NULL (out of range) says nothing, so it cannot make a change silent."""
     result = classify(rec(mtime_ns=old_mtime), rec(content_hash="bb", mtime_ns=new_mtime))
     assert result is not None

@@ -31,7 +31,7 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, Generic, TypeVar
 
 from ..domain.enums import NoticeCode
 from ..domain.errors import DuplicateRootLabelError
@@ -141,7 +141,10 @@ class RecordBatch:
         return records
 
 
-class ReadWindow[T]:
+_T = TypeVar("_T")
+
+
+class ReadWindow(Generic[_T]):
     """The reads submitted and not yet collected, bounded by count and by keepable text.
 
     Each entry carries the text it may keep: its size when the run keeps text of files that
@@ -166,7 +169,7 @@ class ReadWindow[T]:
         """
         self._max_entries = max_entries
         self._max_text_bytes = max_text_bytes
-        self._entries: deque[tuple[T, int]] = deque()
+        self._entries: deque[tuple[_T, int]] = deque()
         self._text_bytes = 0
 
     def __len__(self) -> int:
@@ -186,7 +189,7 @@ class ReadWindow[T]:
             return False
         return len(self._entries) >= self._max_entries or self._text_bytes + text_bytes > self._max_text_bytes
 
-    def add(self, entry: T, *, text_bytes: int) -> None:
+    def add(self, entry: _T, *, text_bytes: int) -> None:
         """Add ``entry`` holding up to ``text_bytes`` of keepable text.
 
         Args:
@@ -196,7 +199,7 @@ class ReadWindow[T]:
         self._entries.append((entry, text_bytes))
         self._text_bytes += text_bytes
 
-    def collect(self) -> T:
+    def collect(self) -> _T:
         """Remove and return the oldest entry.
 
         Returns:
@@ -462,4 +465,11 @@ def take_snapshot(request: SnapshotRequest, *, ports: SnapshotPorts) -> Snapshot
     )
 
 
-__all__ = ["BATCH_TEXT_MAX_BYTES", "IN_FLIGHT_TEXT_MAX_BYTES", "ReadWindow", "RecordBatch", "SnapshotPorts", "take_snapshot"]
+__all__ = [
+    "BATCH_TEXT_MAX_BYTES",
+    "IN_FLIGHT_TEXT_MAX_BYTES",
+    "ReadWindow",
+    "RecordBatch",
+    "SnapshotPorts",
+    "take_snapshot",
+]

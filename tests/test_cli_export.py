@@ -430,7 +430,6 @@ def test_a_failure_mid_stream_leaves_no_output_and_no_partial(
     assert list(output.parent.glob(output.name + ".*" + PARTIAL_SUFFIX)) == []
 
 
-
 @pytest.mark.os_agnostic
 @pytest.mark.parametrize("fmt", ["csv", "jsonl"])
 def test_a_damaged_diff_column_exits_1_naming_the_column(
