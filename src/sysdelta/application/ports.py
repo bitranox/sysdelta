@@ -20,9 +20,17 @@ if TYPE_CHECKING:
 
     from lib_layered_config import Config
 
-    from ..domain.enums import DeployTarget, OutputFormat, SourceKind
+    from ..domain.enums import DeployTarget, OutputFormat, SourceKind, StoreKind
     from ..domain.records import FileRecord, RootInfo, SnapshotMeta
-    from .models import ContentPlan, DiffRequest, DiffResult, SnapshotRequest, SnapshotResult, WalkPlan
+    from .models import (
+        ContentPlan,
+        DiffRequest,
+        DiffResult,
+        RowQuery,
+        SnapshotRequest,
+        SnapshotResult,
+        WalkPlan,
+    )
 
 
 class SnapshotSink(Protocol):
@@ -92,6 +100,29 @@ class DiffSnapshots(Protocol):
     """Compare two snapshots as ``request`` describes, write the diff file and report how it went."""
 
     def __call__(self, request: DiffRequest) -> DiffResult: ...
+
+
+class StoreView(Protocol):
+    """Read access to one finished store, a snapshot or a diff; ``close`` releases the file.
+
+    ``kind`` is read from the file itself, never from its name. ``rows`` streams the rows
+    ``query`` keeps as mappings keyed by the pinned column list of the kind
+    (``SNAPSHOT_COLUMNS`` or ``DIFF_COLUMNS``), in the store's own order; nothing is collected.
+    ``close`` also ends every row stream still open.
+    """
+
+    @property
+    def kind(self) -> StoreKind: ...
+
+    def rows(self, query: RowQuery) -> Iterator[Mapping[str, object]]: ...
+
+    def close(self) -> None: ...
+
+
+class OpenStore(Protocol):
+    """Open the store file at ``path`` (an absolute path) read-only and tell its kind."""
+
+    def __call__(self, path: Path) -> StoreView: ...
 
 
 class GetConfig(Protocol):
@@ -165,8 +196,10 @@ __all__ = [
     "GetDefaultConfigPath",
     "InitLogging",
     "ListSystemRoots",
+    "OpenStore",
     "ReadContent",
     "SnapshotSink",
+    "StoreView",
     "TakeSnapshot",
     "WalkFiles",
 ]

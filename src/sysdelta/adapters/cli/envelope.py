@@ -29,7 +29,7 @@ from ...domain.paths import printable
 from . import safe_console
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Iterator, Mapping, Sequence
 
     from ...application.models import Notice
 
@@ -85,4 +85,44 @@ def emit_failure(command: str, error: Exception, notices: Sequence[Notice], *, a
     )
 
 
-__all__ = ["emit_failure", "emit_success"]
+def _json(value: object) -> str:
+    return json.dumps(value, ensure_ascii=True)
+
+
+def emit_rows(
+    command: str, head: Mapping[str, object], rows: Iterator[Mapping[str, object]], notices: Sequence[Notice]
+) -> None:
+    """Write the success envelope of a row listing, one row at a time, the list never built.
+
+    The document is ``{"ok": true, "command", "data": {<head items>, "rows": [...]},
+    "warnings"}`` followed by a newline, in the same form as :func:`emit_success` writes.
+
+    A reader of this output goes by the exit code first: when *rows* raises after the opening
+    part was written, the exception passes on unchanged and stdout holds an unfinished
+    document; the caller then reports the failure on stderr and exits 1.
+
+    Args:
+        command: The command's name.
+        head: The ``data`` members written before ``rows``.
+        rows: The rows, each written as a JSON object as it arrives.
+        notices: The warnings, in the order they were produced.
+
+    Example:
+        >>> from click.testing import CliRunner
+        >>> import rich_click as click
+        >>> @click.command()
+        ... def demo() -> None:
+        ...     emit_rows("demo", {"total": 1}, iter([{"a": 1}]), [])
+        >>> CliRunner().invoke(demo).stdout
+        '{"ok": true, "command": "demo", "data": {"total": 1, "rows": [{"a": 1}]}, "warnings": []}\\n'
+    """
+    members = "".join(f"{_json(key)}: {_json(value)}, " for key, value in head.items())
+    safe_console.echo(f'{{"ok": true, "command": {_json(command)}, "data": {{{members}"rows": [', nl=False)
+    separator = ""
+    for row in rows:
+        safe_console.echo(separator + _json(dict(row)), nl=False)
+        separator = ", "
+    safe_console.echo(f']}}, "warnings": {_json(_warnings(notices))}}}')
+
+
+__all__ = ["emit_failure", "emit_rows", "emit_success"]

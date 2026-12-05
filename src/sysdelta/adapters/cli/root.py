@@ -130,6 +130,7 @@ def _register_commands() -> None:
         cli_hello,
         cli_info,
         cli_logdemo,
+        cli_show,
         cli_snap,
     )
 
@@ -143,6 +144,7 @@ def _register_commands() -> None:
         cli_logdemo,
         cli_snap,
         cli_diff,
+        cli_show,
     ):
         cli.add_command(cmd)
 

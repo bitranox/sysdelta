@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
     from pathlib import Path
 
-    from ..domain.enums import DiffCategory, NoticeCode
+    from ..domain.enums import DiffCategory, IncludeGroup, NoticeCode
     from ..domain.records import RootInfo
 
 #: The columns of a snapshot row as ``show`` and ``export`` stream them, in this order.
@@ -298,6 +298,30 @@ class DiffResult:
     notices: tuple[Notice, ...]
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RowQuery:
+    """Which rows of a store ``show`` and ``export`` read.
+
+    Attributes:
+        categories: Keep only diff rows of these categories; empty keeps every category. A
+            hidden row (self, noise, volatile) stays hidden unless its group is in ``include``.
+        path_glob: Keep only rows whose ``path`` matches this ``fnmatch`` pattern; ``\\`` and
+            ``/`` match each other, ``*`` crosses ``/``, and case is folded on a
+            case-insensitive root. None keeps every path.
+        include: The hidden diff groups to show.
+        all_rows: Every row, every filter above ignored.
+
+    Example:
+        >>> RowQuery().all_rows, RowQuery().path_glob
+        (False, None)
+    """
+
+    categories: frozenset[DiffCategory] = frozenset()
+    path_glob: str | None = None
+    include: frozenset[IncludeGroup] = frozenset()
+    all_rows: bool = False
+
+
 __all__ = [
     "DIFF_COLUMNS",
     "KEEP_TEXT_MAX_BYTES",
@@ -309,6 +333,7 @@ __all__ = [
     "Notice",
     "RootRequest",
     "RootSummary",
+    "RowQuery",
     "SnapshotRequest",
     "SnapshotResult",
     "StoredRoot",

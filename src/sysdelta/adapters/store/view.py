@@ -1,0 +1,325 @@
+r"""Read a finished store, snapshot or diff, as rows of the pinned column lists.
+
+:func:`open_store` opens a file read-only and tells its kind from ``PRAGMA application_id``,
+never from its name. The view streams rows from a cursor: memory holds one row at a time,
+whatever the size of the store.
+
+Filtering (:class:`~sysdelta.application.models.RowQuery`):
+
+* a diff row is visible by the rule of :func:`~sysdelta.domain.classify.summarise` under
+  ``include``, and must be of one of ``categories`` when that set is not empty;
+* ``path_glob`` is matched with :func:`fnmatch.fnmatchcase` against the row's ``path``, both
+  with ``\`` turned into ``/`` and both case-folded on a case-insensitive root, so ``*``
+  crosses ``/``;
+* ``all_rows`` keeps every row.
+
+Example:
+    >>> _normalised("C:\\data\\A", case_insensitive=True)
+    'c:/data/a'
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import json
+import sqlite3
+from itertools import product
+from typing import TYPE_CHECKING, Final, cast
+
+from ...application.models import DIFF_COLUMNS
+from ...domain.classify import summarise
+from ...domain.enums import DiffCategory, StoreKind
+from ...domain.errors import SchemaVersionError, StoreFormatError
+from ...domain.paths import display_path
+from .connection import open_reader, read_identity, store_error
+from .diff import DIFF_APPLICATION_ID, DIFF_SCHEMA_VERSION
+from .snapshot import SNAPSHOT_APPLICATION_ID, open_snapshot
+
+if TYPE_CHECKING:
+    from collections.abc import Generator, Iterator, Mapping
+    from pathlib import Path
+
+    from ...application.models import RowQuery
+    from ...application.ports import StoreView
+    from ...domain.enums import IncludeGroup
+    from ...domain.records import FileRecord, RootInfo
+    from .snapshot import SnapshotReader
+
+_SELECT_CHANGES: Final = (
+    "SELECT changes.root, changes.path, changes.rel_path, changes.category, changes.noise, changes.volatile, "
+    "changes.changed, changes.old_kind, changes.new_kind, changes.old_size, changes.new_size, "
+    "changes.old_mtime_ns, changes.new_mtime_ns, changes.old_hash, changes.new_hash, "
+    "roots.case_insensitive AS root_case_insensitive "
+    "FROM changes JOIN roots ON roots.label = changes.root "
+    "ORDER BY changes.change_id"
+)
+
+_Row = dict[str, object]
+_TallyKey = tuple[DiffCategory, bool, bool]
+
+
+def _normalised(path: str, *, case_insensitive: bool) -> str:
+    """*path* (or a glob) as it is matched: ``\\`` as ``/``, case-folded on a case-insensitive root."""
+    text = path.replace("\\", "/")
+    return text.casefold() if case_insensitive else text
+
+
+class _PathMatcher:
+    """``query.path_glob`` prepared once for each case setting a root can have."""
+
+    def __init__(self, glob: str | None) -> None:
+        self._glob = glob
+        self._folded = None if glob is None else _normalised(glob, case_insensitive=True)
+        self._exact = None if glob is None else _normalised(glob, case_insensitive=False)
+
+    def matches(self, path: str, *, case_insensitive: bool) -> bool:
+        glob = self._folded if case_insensitive else self._exact
+        if glob is None:
+            return True
+        return fnmatch.fnmatchcase(_normalised(path, case_insensitive=case_insensitive), glob)
+
+
+def _visible_keys(include: frozenset[IncludeGroup]) -> frozenset[_TallyKey]:
+    """Every ``(category, noise, volatile)`` that ``summarise`` counts as visible under *include*.
+
+    Asking ``summarise`` itself, once per key, keeps one definition of visibility.
+    """
+    keys = product(DiffCategory, (False, True), (False, True))
+    return frozenset(key for key in keys if summarise({key: 1}, include=include)[0][key[0]] == 1)
+
+
+def _snapshot_row(info: RootInfo, record: FileRecord) -> _Row:
+    """One snapshot row keyed by ``SNAPSHOT_COLUMNS``, in that order."""
+    return {
+        "root": info.label,
+        "path": display_path(info.os_path, record.rel_path),
+        "rel_path": record.rel_path,
+        "kind": record.kind.value,
+        "size": record.size,
+        "mode": record.mode,
+        "uid": record.uid,
+        "gid": record.gid,
+        "owner": record.owner,
+        "group": record.group,
+        "win_attributes": record.win_attributes,
+        "reparse_tag": record.reparse_tag,
+        "link_target": record.link_target,
+        "file_id": record.file_id,
+        "nlink": record.nlink,
+        "mtime_ns": record.mtime_ns,
+        "ctime_ns": record.ctime_ns,
+        "atime_ns": record.atime_ns,
+        "birth_ns": record.birth_ns,
+        "acl_hash": record.acl_hash,
+        "acl_text": record.acl_text,
+        "exe_type": None if record.exe_type is None else record.exe_type.value,
+        "signature": record.signature,
+        "hash_state": record.hash_state.value,
+        "content_hash": record.content_hash,
+        "error": record.error,
+    }
+
+
+def _files(reader: SnapshotReader) -> Generator[tuple[str, FileRecord]]:
+    """``reader.files()`` as a generator, so closing it closes the reader's cursor stream too."""
+    yield from reader.files()
+
+
+class _SnapshotView:
+    """Rows of a snapshot store, ordered by root label, then ``match_key``."""
+
+    def __init__(self, reader: SnapshotReader) -> None:
+        self._reader = reader
+        self._roots = {root.info.label: root.info for root in reader.roots()}
+        self._streams: list[Generator[_Row]] = []
+
+    @property
+    def kind(self) -> StoreKind:
+        return StoreKind.SNAPSHOT
+
+    def rows(self, query: RowQuery) -> Iterator[Mapping[str, object]]:
+        stream = self._stream(query)
+        self._streams.append(stream)
+        return stream
+
+    def _stream(self, query: RowQuery) -> Generator[_Row]:
+        matcher = _PathMatcher(None if query.all_rows else query.path_glob)
+        files = _files(self._reader)
+        try:
+            for label, record in files:
+                info = self._root(label)
+                row = _snapshot_row(info, record)
+                if matcher.matches(cast("str", row["path"]), case_insensitive=info.case_insensitive):
+                    yield row
+        finally:
+            # Close the cursor's generator while the connection is still open.
+            files.close()
+
+    def _root(self, label: str) -> RootInfo:
+        info = self._roots.get(label)
+        if info is None:  # pragma: no cover - the files query joins on roots
+            raise StoreFormatError(f"an entry of an unknown root {label!r}")
+        return info
+
+    def close(self) -> None:
+        for stream in self._streams:
+            stream.close()
+        self._streams.clear()
+        self._reader.close()
+
+
+def _text(value: object, column: str, path: Path) -> str:
+    if not isinstance(value, str):
+        raise StoreFormatError(f"{path}: invalid change row: {column} is not text")
+    return value
+
+
+def _changed(value: object, path: Path) -> list[str]:
+    """The stored ``changed`` JSON as a list of field names."""
+    try:
+        decoded: object = json.loads(_text(value, "changed", path))
+    except json.JSONDecodeError as exc:
+        raise StoreFormatError(f"{path}: invalid change row: changed is not JSON") from exc
+    if not isinstance(decoded, list):
+        raise StoreFormatError(f"{path}: invalid change row: changed is not a JSON array")
+    # json.loads builds an array as a list of JSON values.
+    items = cast("list[object]", decoded)
+    return [_text(item, "changed", path) for item in items]
+
+
+def _flag(value: object, column: str, path: Path) -> int:
+    if isinstance(value, int) and not isinstance(value, bool) and value in (0, 1):
+        return value
+    raise StoreFormatError(f"{path}: invalid change row: {column} is not 0 or 1")
+
+
+def _category(value: object, path: Path) -> DiffCategory:
+    try:
+        return DiffCategory(_text(value, "category", path))
+    except ValueError as exc:
+        raise StoreFormatError(f"{path}: invalid change row: unknown category {value!r}") from exc
+
+
+class _DiffFilter:
+    """``query`` prepared once: the visible tally keys, the categories and the path matcher."""
+
+    def __init__(self, query: RowQuery) -> None:
+        self._all = query.all_rows
+        self._visible = _visible_keys(query.include)
+        self._categories = query.categories
+        self._matcher = _PathMatcher(query.path_glob)
+
+    def keeps(self, row: _Row, category: DiffCategory, *, case_insensitive: bool) -> bool:
+        if self._all:
+            return True
+        if (category, row["noise"] == 1, row["volatile"] == 1) not in self._visible:
+            return False
+        if self._categories and category not in self._categories:
+            return False
+        return self._matcher.matches(cast("str", row["path"]), case_insensitive=case_insensitive)
+
+
+class _DiffView:
+    """Rows of a diff store, ordered by ``change_id``."""
+
+    def __init__(self, connection: sqlite3.Connection, path: Path) -> None:
+        self._connection = connection
+        self._path = path
+        self._streams: list[Generator[_Row]] = []
+
+    @property
+    def kind(self) -> StoreKind:
+        return StoreKind.DIFF
+
+    def rows(self, query: RowQuery) -> Iterator[Mapping[str, object]]:
+        stream = self._stream(query)
+        self._streams.append(stream)
+        return stream
+
+    def _decode(self, stored: sqlite3.Row) -> tuple[_Row, DiffCategory]:
+        row: _Row = {column: stored[column] for column in DIFF_COLUMNS}
+        category = _category(row["category"], self._path)
+        row["path"] = _text(row["path"], "path", self._path)
+        row["changed"] = _changed(row["changed"], self._path)
+        row["noise"] = _flag(row["noise"], "noise", self._path)
+        row["volatile"] = _flag(row["volatile"], "volatile", self._path)
+        return row, category
+
+    def _stream(self, query: RowQuery) -> Generator[_Row]:
+        keep = _DiffFilter(query)
+        try:
+            cursor = self._connection.execute(_SELECT_CHANGES)
+        except sqlite3.Error as exc:
+            raise store_error(exc, self._path) from exc
+        try:
+            for stored in _fetched(cursor, self._path):
+                row, category = self._decode(stored)
+                if keep.keeps(row, category, case_insensitive=bool(stored["root_case_insensitive"])):
+                    yield row
+        finally:
+            cursor.close()
+
+    def close(self) -> None:
+        for stream in self._streams:
+            stream.close()
+        self._streams.clear()
+        self._connection.close()
+
+
+def _fetched(cursor: sqlite3.Cursor, path: Path) -> Iterator[sqlite3.Row]:
+    """The rows of *cursor*, a read error mapped to the store error for *path*."""
+    while True:
+        try:
+            stored: sqlite3.Row | None = cursor.fetchone()
+        except sqlite3.Error as exc:
+            raise store_error(exc, path) from exc
+        if stored is None:
+            return
+        yield stored
+
+
+def _open_diff(connection: sqlite3.Connection, path: Path, user_version: int) -> StoreView:
+    if user_version != DIFF_SCHEMA_VERSION:
+        connection.close()
+        raise SchemaVersionError(
+            f"{path}: diff schema version {user_version} is not supported (expected {DIFF_SCHEMA_VERSION})"
+        )
+    connection.row_factory = sqlite3.Row
+    return _DiffView(connection, path)
+
+
+def open_store(path: Path) -> StoreView:
+    """Open the store file at the absolute *path* read-only, as a snapshot or a diff view.
+
+    Args:
+        path: Absolute path of a ``.sdsnap`` or ``.sddiff`` file; the name does not matter.
+
+    Returns:
+        The view; call ``close()`` when done.
+
+    Raises:
+        StoreFormatError: The file is not a SQLite database, not a sysdelta store, or a
+            snapshot with invalid metadata; the message names *path*.
+        SchemaVersionError: The store's schema version is not supported.
+        StoreAccessError: The file cannot be opened or read.
+    """
+    connection = open_reader(path)
+    try:
+        application_id, user_version = read_identity(connection, path)
+    except BaseException:
+        connection.close()
+        raise
+    if application_id == DIFF_APPLICATION_ID:
+        return _open_diff(connection, path, user_version)
+    connection.close()
+    if application_id != SNAPSHOT_APPLICATION_ID:
+        raise StoreFormatError(f"{path}: not a sysdelta store (neither a snapshot nor a diff)")
+    reader = open_snapshot(path)
+    try:
+        return _SnapshotView(reader)
+    except BaseException:
+        reader.close()
+        raise
+
+
+__all__ = ["open_store"]

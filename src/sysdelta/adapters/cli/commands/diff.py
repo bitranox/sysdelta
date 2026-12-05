@@ -39,6 +39,8 @@ logger = logging.getLogger(__name__)
 _COMMAND = "diff"
 #: The ``--include`` value that stands for every hidden group.
 _ALL = "all"
+#: The values ``--include`` accepts; ``show`` takes the same option.
+INCLUDE_CHOICES = (*(group.value for group in IncludeGroup), _ALL)
 #: Width of the category name in a human summary line.
 _NAME_WIDTH = 13
 
@@ -62,8 +64,19 @@ def _input(name: str, value: str) -> Path:
     return path
 
 
-def _include_groups(values: tuple[str, ...]) -> frozenset[IncludeGroup]:
-    """The ``--include`` values as groups; ``all`` stands for every group."""
+def include_groups(values: tuple[str, ...]) -> frozenset[IncludeGroup]:
+    """The ``--include`` values as groups; ``all`` stands for every group.
+
+    Args:
+        values: The ``--include`` values as given, each one of :data:`INCLUDE_CHOICES`.
+
+    Returns:
+        The hidden groups to show.
+
+    Example:
+        >>> sorted(group.value for group in include_groups(("all",)))
+        ['noise', 'self', 'volatile']
+    """
     if _ALL in values:
         return frozenset(IncludeGroup)
     return frozenset(IncludeGroup(value) for value in values)
@@ -133,7 +146,7 @@ def _run(
     "--include",
     "include",
     multiple=True,
-    type=click.Choice([*(group.value for group in IncludeGroup), _ALL]),
+    type=click.Choice(INCLUDE_CHOICES),
     help="Also count a hidden group in the summary (noise, volatile, self, or all); repeatable.",
 )
 @option("--force", is_flag=True, default=False, help="Replace an existing diff file.")
@@ -177,10 +190,10 @@ def cli_diff(
         force=force,
         batch_rows=settings.batch_rows,
     )
-    groups = _include_groups(include)
+    groups = include_groups(include)
     with lib_log_rich.runtime.bind(job_id="cli-diff", extra={"command": _COMMAND}):
         logger.info("Comparing snapshots")
         _run(ctx, request, services=services, include=groups, as_json=as_json)
 
 
-__all__ = ["cli_diff"]
+__all__ = ["INCLUDE_CHOICES", "cli_diff", "include_groups"]

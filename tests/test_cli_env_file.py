@@ -52,6 +52,7 @@ def inject_config_with_dotenv_capture(
             check_logging_config=prod.check_logging_config,
             take_snapshot=prod.take_snapshot,
             diff_snapshots=prod.diff_snapshots,
+            open_store=prod.open_store,
             list_system_roots=prod.list_system_roots,
         )
         return lambda: test_services
