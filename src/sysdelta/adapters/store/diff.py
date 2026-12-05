@@ -28,6 +28,7 @@ from ...domain.classify import classify_pair, explains_as_self
 from ...domain.enums import DiffCategory, EntryKind, HashAlgorithm, NoticeCode
 from ...domain.errors import RootMismatchError
 from ...domain.paths import absolute_key, display_path, is_filesystem_root, safe_text
+from ...domain.records import differing_options
 from ...domain.volatile import is_volatile
 from .connection import bindable, create_store, prepare_output, refuse_output_among, store_error, write_via_partial
 from .snapshot import open_snapshot
@@ -224,6 +225,18 @@ def _unpaired_notice(pair: _RootPair) -> Notice:
     return Notice(code=NoticeCode.UNPAIRED_ROOT, message=message)
 
 
+def _options_notices(old: SnapshotMeta, new: SnapshotMeta) -> tuple[Notice, ...]:
+    """One ``OPTIONS_DIFFER`` notice naming the options the two snapshots disagree on, or none."""
+    names = differing_options(old, new)
+    if not names:
+        return ()
+    message = (
+        f"the snapshots were taken with different options ({', '.join(names)}); an entry one of them "
+        "left out and the other recorded is reported as added or deleted"
+    )
+    return (Notice(code=NoticeCode.OPTIONS_DIFFER, message=message),)
+
+
 def _root_values(pair: _RootPair) -> tuple[object, ...]:
     old_path = None if pair.old is None else pair.old.info.os_path
     new_path = None if pair.new is None else pair.new.info.os_path
@@ -412,8 +425,10 @@ def diff_snapshots(request: DiffRequest) -> DiffResult:
 
     Returns:
         The output path, the row count, the tally per ``(category, noise, volatile)``, one
-        summary per root label in ascending order, and one ``UNPAIRED_ROOT`` notice per label
-        present in one snapshot only, in ascending label order.
+        summary per root label in ascending order, and the notices: first one ``OPTIONS_DIFFER``
+        notice when the snapshots were taken with different options (see
+        :func:`~sysdelta.domain.records.differing_options`), then one ``UNPAIRED_ROOT`` notice per
+        label present in one snapshot only, in ascending label order.
 
     Raises:
         StoreFormatError: An input is not a snapshot store (a diff file included) or holds an
@@ -432,6 +447,7 @@ def diff_snapshots(request: DiffRequest) -> DiffResult:
         pairs = _pair_roots(old, new, self_paths=self_paths, hashes_comparable=hashes_comparable)
         refuse_output_among(request.output, (request.old, request.new), message="the output path is one of the inputs")
         tally = _write_output(request, _Inputs(old=old, new=new, pairs=pairs, self_paths=self_paths))
+        options_notices = _options_notices(old.meta, new.meta)
     return DiffResult(
         output=request.output,
         changes=sum(tally.values()),
@@ -439,7 +455,7 @@ def diff_snapshots(request: DiffRequest) -> DiffResult:
         roots=tuple(
             DiffRootSummary(label=pair.label, paired=pair.paired, not_comparable=pair.not_comparable) for pair in pairs
         ),
-        notices=tuple(_unpaired_notice(pair) for pair in pairs if not pair.paired),
+        notices=options_notices + tuple(_unpaired_notice(pair) for pair in pairs if not pair.paired),
     )
 
 

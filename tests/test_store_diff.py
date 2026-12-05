@@ -16,9 +16,9 @@ from snapshot_factory import root_info, write_snapshot
 from sysdelta.adapters.store.diff import DIFF_APPLICATION_ID, DIFF_SCHEMA_VERSION, diff_snapshots
 from sysdelta.adapters.store.snapshot import PARTIAL_SUFFIX
 from sysdelta.application.models import DIFF_COLUMNS, DiffRequest
-from sysdelta.domain.enums import Capability, DiffCategory, EntryKind, HashAlgorithm, HashState
+from sysdelta.domain.enums import Capability, DiffCategory, EntryKind, HashAlgorithm, HashState, NoticeCode
 from sysdelta.domain.errors import OutputExistsError, RootMismatchError, StoreAccessError, StoreFormatError
-from sysdelta.domain.records import FileRecord
+from sysdelta.domain.records import FileRecord, SnapshotOptions
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -95,8 +95,9 @@ def _snap(
     *,
     hash_algorithm: HashAlgorithm = HashAlgorithm.SHA256,
     self_paths: tuple[str, ...] = (),
+    options: SnapshotOptions | None = None,
 ) -> Path:
-    return write_snapshot(path, roots, hash_algorithm=hash_algorithm, self_paths=self_paths)
+    return write_snapshot(path, roots, hash_algorithm=hash_algorithm, self_paths=self_paths, options=options)
 
 
 def _one_root(path: Path, records: Sequence[FileRecord], **kwargs: Any) -> Path:
@@ -651,3 +652,41 @@ def test_a_missing_input_is_an_access_error(tmp_path: Path) -> None:
         _diff(old, tmp_path / "missing.sdsnap", tmp_path / "out.sddiff")
 
     assert sorted(entry.name for entry in tmp_path.iterdir()) == ["old.sdsnap"]
+
+
+@pytest.mark.os_agnostic
+def test_snapshots_taken_with_different_options_warn_before_unpaired_roots(tmp_path: Path) -> None:
+    records = [_file("a"), _file("b.log")]
+    roots_old = {root_info("data", ROOT): records, root_info("gone", "/opt/gone"): [_file("g")]}
+    roots_new = {root_info("data", ROOT): [_file("a")]}
+    old = _snap(tmp_path / "old.sdsnap", roots_old, options=SnapshotOptions(max_hash_size=100))
+    new = _snap(
+        tmp_path / "new.sdsnap",
+        roots_new,
+        hash_algorithm=HashAlgorithm.XXH3,
+        options=SnapshotOptions(max_hash_size=100, excludes=("*.log",), one_file_system=True),
+    )
+    output = tmp_path / "out.sddiff"
+
+    result = _diff(old, new, output)
+
+    assert [notice.code for notice in result.notices] == [NoticeCode.OPTIONS_DIFFER, NoticeCode.UNPAIRED_ROOT]
+    assert result.notices[0].message == (
+        "the snapshots were taken with different options (hash_algorithm, one_file_system, excludes); "
+        "an entry one of them left out and the other recorded is reported as added or deleted"
+    )
+    assert [(row["root"], row["rel_path"], row["category"]) for row in _rows(output)] == [
+        ("data", "b.log", "deleted"),
+        ("gone", "g", "deleted"),
+    ]
+
+
+@pytest.mark.os_agnostic
+def test_snapshots_taken_with_the_same_options_do_not_warn(tmp_path: Path) -> None:
+    options = SnapshotOptions(excludes=("*.log",), keep_text_under=10)
+    old = _one_root(tmp_path / "old.sdsnap", [_file("a")], options=options)
+    new = _one_root(tmp_path / "new.sdsnap", [_file("a")], options=options)
+
+    result = _diff(old, new, tmp_path / "out.sddiff")
+
+    assert result.notices == ()

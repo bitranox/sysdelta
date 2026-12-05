@@ -271,6 +271,7 @@ class NoticeCode(StrEnum):
         UNPAIRED_ROOT: A root label exists in only one of the two snapshots.
         ENTRY_ERRORS: Some entries could not be read.
         MOUNTS_SKIPPED: Directories on another filesystem were recorded but not descended into.
+        OPTIONS_DIFFER: The two snapshots of a diff were taken with different options.
 
     Example:
         >>> NoticeCode.ENTRY_ERRORS.value
@@ -282,6 +283,7 @@ class NoticeCode(StrEnum):
     UNPAIRED_ROOT = "unpaired_root"
     ENTRY_ERRORS = "entry_errors"
     MOUNTS_SKIPPED = "mounts_skipped"
+    OPTIONS_DIFFER = "options_differ"
 
 
 __all__ = [

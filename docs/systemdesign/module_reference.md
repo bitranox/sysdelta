@@ -222,8 +222,9 @@ to stdout, and nothing else:
 ```
 
 `error.type` is the exception's class name. Warning codes are `output_inside_root`,
-`signatures_unavailable`, `mounts_skipped`, `entry_errors` (from `snap`, in that order) and `unpaired_root` (from
-`diff`, one per root label present in one snapshot only, in ascending label order). Without
+`signatures_unavailable`, `mounts_skipped`, `entry_errors` (from `snap`, in that order) and `options_differ`,
+`unpaired_root` (from `diff`, in that order: one `options_differ` when the snapshots were taken with different
+options, then one `unpaired_root` per root label present in one snapshot only, in ascending label order). Without
 `--json`, each warning is one `Warning: <message>` line on stderr and a failure is one
 `Error: <message>` line on stderr. A usage error (exit 2) and a configuration error (exit 78)
 are plain text on stderr with an empty stdout, with or without `--json`. `show --json` streams
@@ -415,6 +416,12 @@ from the summary unless `--include` names them: `noise` (a metadata change of th
 alone), `volatile` (cache and temp areas, such as `/tmp/` or `/var/cache/` below a filesystem
 root, or a `.cache` directory anywhere) and `self`. The diff file holds every row whatever
 `--include` says.
+
+Two snapshots taken with different options give one `options_differ` warning naming them:
+`hash_algorithm`, then every recorded snapshot option in declaration order (`excludes` compared in
+order), as `domain.records.differing_options` lists them. The diff itself is unchanged; the warning
+says that an entry one snapshot left out and the other recorded is reported as `added` or
+`deleted`.
 
 Roots are paired by label. A label present in one snapshot only gives an `unpaired_root`
 warning and all its entries as `added` or `deleted`. A label captured case-insensitive in one

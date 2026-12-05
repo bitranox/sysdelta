@@ -37,6 +37,7 @@ from sysdelta.domain.records import (
     RootInfo,
     SnapshotMeta,
     SnapshotOptions,
+    differing_options,
     stored_time_ns,
 )
 
@@ -60,7 +61,14 @@ PINNED_ENUM_VALUES: tuple[tuple[type[StrEnum], tuple[str, ...]], ...] = (
     (StoreKind, ("snapshot", "diff")),
     (
         NoticeCode,
-        ("output_inside_root", "signatures_unavailable", "unpaired_root", "entry_errors", "mounts_skipped"),
+        (
+            "output_inside_root",
+            "signatures_unavailable",
+            "unpaired_root",
+            "entry_errors",
+            "mounts_skipped",
+            "options_differ",
+        ),
     ),
 )
 
@@ -225,3 +233,54 @@ def test_schema_version_error_is_a_store_format_error() -> None:
 )
 def test_a_time_is_kept_only_when_it_fits_64_bits(value: int, expected: int | None) -> None:
     assert stored_time_ns(value) == expected
+
+
+def _meta_with(options: SnapshotOptions, *, hash_algorithm: HashAlgorithm = HashAlgorithm.SHA256) -> SnapshotMeta:
+    return SnapshotMeta(
+        tool_version="1",
+        host="h",
+        os="linux",
+        os_release="r",
+        started_utc="s",
+        finished_utc="f",
+        hash_algorithm=hash_algorithm,
+        options=options,
+        self_paths=(),
+        atime_policy="not_guaranteed",
+    )
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("new", "expected"),
+    [
+        (SnapshotOptions(), ()),
+        (SnapshotOptions(max_hash_size=1), ("max_hash_size",)),
+        (SnapshotOptions(keep_text_under=1), ("keep_text_under",)),
+        (SnapshotOptions(one_file_system=True), ("one_file_system",)),
+        (SnapshotOptions(signatures=True), ("signatures",)),
+        (SnapshotOptions(excludes=("*.log",)), ("excludes",)),
+        (SnapshotOptions(system=True), ("system",)),
+        (SnapshotOptions(system=True, max_hash_size=1), ("max_hash_size", "system")),
+    ],
+)
+def test_differing_options_names_each_option_that_differs_in_declaration_order(
+    new: SnapshotOptions, expected: tuple[str, ...]
+) -> None:
+    assert differing_options(_meta_with(SnapshotOptions()), _meta_with(new)) == expected
+
+
+@pytest.mark.os_agnostic
+def test_differing_options_names_the_hash_algorithm_first() -> None:
+    old = _meta_with(SnapshotOptions(), hash_algorithm=HashAlgorithm.SHA256)
+    new = _meta_with(SnapshotOptions(excludes=("a",)), hash_algorithm=HashAlgorithm.NONE)
+
+    assert differing_options(old, new) == ("hash_algorithm", "excludes")
+
+
+@pytest.mark.os_agnostic
+def test_differing_options_compares_excludes_in_order() -> None:
+    old = _meta_with(SnapshotOptions(excludes=("*.log", "!keep.log")))
+    new = _meta_with(SnapshotOptions(excludes=("!keep.log", "*.log")))
+
+    assert differing_options(old, new) == ("excludes",)

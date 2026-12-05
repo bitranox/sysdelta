@@ -22,7 +22,7 @@ Field rules every producer follows:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from typing import Final
 
 from .enums import Capability, EntryKind, ExeType, HashAlgorithm, HashState, SourceKind
@@ -150,6 +150,37 @@ class SnapshotMeta:
     atime_policy: str
 
 
+def differing_options(old: SnapshotMeta, new: SnapshotMeta) -> tuple[str, ...]:
+    """Name the recorded options two snapshots were taken with differently.
+
+    ``hash_algorithm`` comes first, then every :class:`SnapshotOptions` field in declaration
+    order, so a field added to the options is compared without a change here. ``excludes`` is
+    compared in order: a later ``!`` rule overrides an earlier one.
+
+    Args:
+        old: The metadata of the earlier snapshot.
+        new: The metadata of the later snapshot.
+
+    Returns:
+        The names of the options whose values differ; empty when all agree.
+
+    Example:
+        >>> from dataclasses import replace
+        >>> base = SnapshotMeta(tool_version="1", host="h", os="linux", os_release="r",
+        ...                     started_utc="s", finished_utc="f", hash_algorithm=HashAlgorithm.SHA256,
+        ...                     options=SnapshotOptions(), self_paths=(), atime_policy="not_guaranteed")
+        >>> differing_options(base, replace(base, options=SnapshotOptions(excludes=("*.log",))))
+        ('excludes',)
+    """
+    names = ["hash_algorithm"] if old.hash_algorithm is not new.hash_algorithm else []
+    names.extend(
+        field.name
+        for field in fields(SnapshotOptions)
+        if getattr(old.options, field.name) != getattr(new.options, field.name)
+    )
+    return tuple(names)
+
+
 __all__ = [
     "TIME_NS_MAX",
     "TIME_NS_MIN",
@@ -157,5 +188,6 @@ __all__ = [
     "RootInfo",
     "SnapshotMeta",
     "SnapshotOptions",
+    "differing_options",
     "stored_time_ns",
 ]

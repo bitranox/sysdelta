@@ -487,3 +487,18 @@ def test_an_invalid_diff_setting_exits_78_before_the_inputs_are_checked(cli_runn
 def test_production_wiring_has_the_diff_service() -> None:
     assert callable(build_production().diff_snapshots)
     assert callable(build_testing().diff_snapshots)
+
+
+@pytest.mark.os_agnostic
+def test_snapshots_with_different_excludes_warn(cli_runner: CliRunner, tree: Path, tmp_path: Path) -> None:
+    (tree / "app.log").write_text("log\n", encoding="utf-8")
+    old, new = tmp_path / "old.sdsnap", tmp_path / "new.sdsnap"
+    _snap(cli_runner, old, "--path", str(tree))
+    _snap(cli_runner, new, "--path", str(tree), "--exclude", "*.log")
+
+    result = _diff(cli_runner, str(old), str(new), "-o", str(tmp_path / "out.sddiff"), "--json")
+
+    assert result.exit_code == 0, result.output
+    warnings = _envelope(result)["warnings"]
+    assert [warning["code"] for warning in warnings] == ["options_differ"]
+    assert "(excludes)" in warnings[0]["message"]

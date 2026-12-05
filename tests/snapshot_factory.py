@@ -39,8 +39,12 @@ def write_snapshot(
     *,
     hash_algorithm: HashAlgorithm = HashAlgorithm.SHA256,
     self_paths: tuple[str, ...] = (),
+    options: SnapshotOptions | None = None,
 ) -> Path:
-    """Write a finished snapshot at *path* holding *roots* in the mapping's order, and return *path*."""
+    """Write a finished snapshot at *path* holding *roots* in the mapping's order, and return *path*.
+
+    *options* None records the default options.
+    """
     writer = create_snapshot(path, force=False)
     try:
         for info, records in roots.items():
@@ -55,7 +59,7 @@ def write_snapshot(
                 started_utc="2026-01-01T00:00:00.000000Z",
                 finished_utc="2026-01-01T00:00:01.000000Z",
                 hash_algorithm=hash_algorithm,
-                options=SnapshotOptions(),
+                options=options if options is not None else SnapshotOptions(),
                 self_paths=self_paths,
                 atime_policy="not_guaranteed",
             )

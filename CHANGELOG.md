@@ -49,6 +49,10 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   `output_inside_root` on the real locations of output and root: an output spelled through a
   symlink into a scanned root is no longer walked and hashed while it is written, and it is
   warned about.
+- `diff` warns with `options_differ` when the two snapshots were taken with different options
+  (hash algorithm, `--exclude`, `--one-file-system`, ...), naming them, before any
+  `unpaired_root` warning: an entry one snapshot left out and the other recorded then shows as
+  added or deleted.
 
 ### Changed
 
