@@ -1,0 +1,272 @@
+r"""String-only path rules: match keys, root labels, display paths, sizes and root arguments.
+
+Everything here works on ``str`` values and never touches the filesystem, so the same rule
+gives the same answer on every operating system. Stored relative paths always use ``/``.
+
+Example:
+    >>> absolute_key("C:\\", case_insensitive=True)
+    'c:'
+    >>> parse_root_argument("win=/opt/img")
+    ('win', '/opt/img')
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Final
+
+LABEL_PATTERN: Final = r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$"
+
+_LABEL_RE: Final = re.compile(LABEL_PATTERN)
+# fullmatch, not match with "$": "$" also matches before a trailing newline.
+_SIZE_RE: Final = re.compile(r"([0-9]+)([KMG]?)", re.IGNORECASE)
+_DRIVE_ROOT_RE: Final = re.compile(r"^[A-Za-z]:[\\/]?$")
+_SIZE_FACTORS: Final = {"": 1, "K": 1024, "M": 1024**2, "G": 1024**3}
+# C0 controls, DEL and C1 controls: the characters that can drive a terminal.
+_CONTROL_RE: Final = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def safe_text(text: str) -> str:
+    r"""Return *text* with every lone surrogate replaced by its literal escape.
+
+    A lone surrogate stands for an undecodable byte of a POSIX file name. SQLite and UTF-8
+    output refuse it, so it is written as the six characters of its escape instead.
+
+    Args:
+        text: Any string, possibly holding lone surrogates.
+
+    Returns:
+        The same text when it is valid UTF-8, else the text with each lone surrogate escaped.
+
+    Example:
+        >>> safe_text(chr(0xDCFF) + "a")
+        '\\udcffa'
+        >>> safe_text("plain")
+        'plain'
+    """
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+def match_key(rel_path: str, *, case_insensitive: bool) -> str:
+    """Return the key two relative paths are paired on.
+
+    Args:
+        rel_path: A relative path with ``/`` separators.
+        case_insensitive: Whether the root's filesystem ignores case.
+
+    Returns:
+        ``rel_path.casefold()`` on a case-insensitive root, else *rel_path* unchanged. No
+        Unicode normalisation is applied.
+
+    Example:
+        >>> match_key("Dir/File.TXT", case_insensitive=True)
+        'dir/file.txt'
+        >>> match_key("Dir/File.TXT", case_insensitive=False)
+        'Dir/File.TXT'
+    """
+    return rel_path.casefold() if case_insensitive else rel_path
+
+
+def absolute_key(path: str, *, case_insensitive: bool) -> str:
+    r"""Return the comparison key of an absolute path.
+
+    Every ``\`` becomes ``/``, trailing ``/`` characters are removed (``"/"`` stays), and the
+    result is case-folded on a case-insensitive root.
+
+    Args:
+        path: An absolute path in the operating system's own spelling.
+        case_insensitive: Whether the path's filesystem ignores case.
+
+    Returns:
+        The normalised key.
+
+    Example:
+        >>> absolute_key("C:\\", case_insensitive=True)
+        'c:'
+        >>> absolute_key("/tmp/Tree/", case_insensitive=False)
+        '/tmp/Tree'
+        >>> absolute_key("/", case_insensitive=False)
+        '/'
+    """
+    key = path.replace("\\", "/").rstrip("/") or "/"
+    return key.casefold() if case_insensitive else key
+
+
+def default_label(os_path: str, *, case_insensitive: bool) -> str:
+    r"""Return the label of a root given without one.
+
+    It is the root's :func:`absolute_key`, so two spellings of one root get one label.
+
+    Args:
+        os_path: The root's absolute path.
+        case_insensitive: Whether the root's filesystem ignores case.
+
+    Returns:
+        The label.
+
+    Example:
+        >>> default_label("C:\\", case_insensitive=True) == default_label("c:/", case_insensitive=True)
+        True
+    """
+    return absolute_key(os_path, case_insensitive=case_insensitive)
+
+
+def parent_key(key: str) -> str:
+    """Return the :func:`absolute_key` of the parent of *key*.
+
+    Args:
+        key: A key produced by :func:`absolute_key`.
+
+    Returns:
+        The part before the last ``/``; ``"/"`` for a path directly under ``/``; *key* itself
+        when it holds no ``/``.
+
+    Example:
+        >>> parent_key("/tmp/a/b")
+        '/tmp/a'
+        >>> parent_key("/a")
+        '/'
+        >>> parent_key("c:")
+        'c:'
+    """
+    head, sep, _ = key.rpartition("/")
+    if not sep:
+        return key
+    return head or "/"
+
+
+def is_filesystem_root(os_path: str) -> bool:
+    r"""Tell whether *os_path* names the root of a whole filesystem.
+
+    Args:
+        os_path: An absolute path.
+
+    Returns:
+        True for ``"/"`` and for a drive root such as ``C:``, ``C:\`` or ``c:/``.
+
+    Example:
+        >>> is_filesystem_root("/")
+        True
+        >>> is_filesystem_root("C:\\")
+        True
+        >>> is_filesystem_root("/tmp")
+        False
+    """
+    return os_path == "/" or _DRIVE_ROOT_RE.fullmatch(os_path) is not None
+
+
+def display_path(os_path: str, rel_path: str) -> str:
+    r"""Join a root path and a stored relative path for display.
+
+    The separator is ``\`` when *os_path* holds ``\`` and no ``/``, else ``/``.
+
+    Args:
+        os_path: The root's absolute path in the operating system's own spelling.
+        rel_path: The entry's relative path with ``/`` separators, ``"."`` for the root itself.
+
+    Returns:
+        The full path in the root's spelling.
+
+    Example:
+        >>> display_path("C:\\data", "a/b")
+        'C:\\data\\a\\b'
+        >>> display_path("/", "tmp/x")
+        '/tmp/x'
+        >>> display_path("/opt/t", ".")
+        '/opt/t'
+    """
+    if rel_path == ".":
+        return os_path
+    sep = "\\" if "\\" in os_path and "/" not in os_path else "/"
+    return os_path.rstrip(sep) + sep + rel_path.replace("/", sep)
+
+
+def parse_size(text: str) -> int:
+    """Parse a byte size such as ``"10k"`` or ``"1M"``.
+
+    Accepts ASCII digits with an optional ``K``, ``M`` or ``G`` suffix (either case), which
+    multiply by 1024, 1024**2 and 1024**3. Nothing else, not even surrounding whitespace.
+
+    Args:
+        text: The size as written in configuration or on the command line.
+
+    Returns:
+        The size in bytes.
+
+    Raises:
+        ValueError: *text* is not of that form; the message quotes it.
+
+    Example:
+        >>> parse_size("10k")
+        10240
+        >>> parse_size("1.5M")
+        Traceback (most recent call last):
+        ...
+        ValueError: invalid size '1.5M': expected digits with an optional K, M or G suffix
+    """
+    match = _SIZE_RE.fullmatch(text)
+    if match is None:
+        msg = f"invalid size {text!r}: expected digits with an optional K, M or G suffix"
+        raise ValueError(msg)
+    digits, suffix = match.groups()
+    return int(digits) * _SIZE_FACTORS[suffix.upper()]
+
+
+def parse_root_argument(value: str) -> tuple[str | None, str]:
+    r"""Split a root argument of the form ``LABEL=PATH``.
+
+    The text before the first ``=`` is a label only when it matches :data:`LABEL_PATTERN`
+    and a path follows; otherwise the whole value is the path (``C:\x=y``, ``./a=b``).
+
+    Args:
+        value: The argument as given.
+
+    Returns:
+        ``(label, path)``, with ``label`` None when the value carries no label.
+
+    Example:
+        >>> parse_root_argument("win=/opt/img")
+        ('win', '/opt/img')
+        >>> parse_root_argument("/tmp/a=b")
+        (None, '/tmp/a=b')
+    """
+    label, sep, rest = value.partition("=")
+    if sep and rest and _LABEL_RE.fullmatch(label) is not None:
+        return label, rest
+    return None, value
+
+
+def printable(text: str) -> str:
+    r"""Escape control characters so a file name cannot send terminal escapes.
+
+    Each C0 control (U+0000 to U+001F), DEL (U+007F) and C1 control (U+0080 to U+009F)
+    becomes ``\xNN`` with two lower-case hex digits; everything else is kept.
+
+    Args:
+        text: Text to show on a terminal.
+
+    Returns:
+        The escaped text.
+
+    Example:
+        >>> printable("a\x1b[31mb")
+        'a\\x1b[31mb'
+        >>> printable("a b")
+        'a b'
+    """
+    return _CONTROL_RE.sub(lambda m: f"\\x{ord(m.group()):02x}", text)
+
+
+__all__ = [
+    "LABEL_PATTERN",
+    "absolute_key",
+    "default_label",
+    "display_path",
+    "is_filesystem_root",
+    "match_key",
+    "parent_key",
+    "parse_root_argument",
+    "parse_size",
+    "printable",
+    "safe_text",
+]
