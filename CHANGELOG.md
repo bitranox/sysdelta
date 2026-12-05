@@ -17,7 +17,7 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   fail the run.
 - `sysdelta diff OLD NEW -o FILE` compares two snapshots and writes every difference to one
   `.sddiff` SQLite file, each classified as added, deleted, modified, silent (content changed,
-  mtime not), metadata, type_changed or self (the tool's own files). The summary hides
+  mtime known and unchanged), metadata, type_changed or self (the tool's own files). The summary hides
   access-time-only noise, volatile cache and temp areas and the tool's own files unless
   `--include noise|volatile|self|all` names them. Fields only one snapshot can provide are
   reported as not comparable, never as a change. Options: `--force`, `--json`.

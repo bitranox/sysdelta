@@ -401,8 +401,9 @@ Compare snapshot OLD with snapshot NEW and write every difference to a `.sddiff`
 | `--json`                                 | Print one JSON document instead of text                                      |
 
 Every difference is stored in one category: `added`, `deleted`, `modified` (content differs,
-mtime too), `silent` (content differs, mtime the same), `metadata`, `type_changed` or `self`
-(the tool's own output files and the times of their parent directories). Three groups are hidden
+mtime too, or the mtime of either side is unknown), `silent` (content differs, mtime known on
+both sides and the same), `metadata`, `type_changed` or `self` (the tool's own output files and
+the times of their parent directories). Three groups are hidden
 from the summary unless `--include` names them: `noise` (a metadata change of the access time
 alone), `volatile` (cache and temp areas, such as `/tmp/` or `/var/cache/` below a filesystem
 root, or a `.cache` directory anywhere) and `self`. The diff file holds every row whatever

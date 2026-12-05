@@ -115,7 +115,9 @@ def classify_pair(
     metadata = _metadata_fields(old, new, comparable)
     changed = tuple(sorted(content + metadata))
     if content:
-        category = DiffCategory.SILENT if old.mtime_ns == new.mtime_ns else DiffCategory.MODIFIED
+        # A NULL mtime (out of range when stored) says nothing; two of them must not read as "unchanged".
+        mtime_known_equal = old.mtime_ns is not None and old.mtime_ns == new.mtime_ns
+        category = DiffCategory.SILENT if mtime_known_equal else DiffCategory.MODIFIED
         return Classification(category=category, changed=changed, noise=False)
     if metadata:
         return Classification(category=DiffCategory.METADATA, changed=changed, noise=changed == _NOISE_ONLY)
