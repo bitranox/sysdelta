@@ -10,9 +10,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
-from ..domain.enums import HashAlgorithm
+from ..domain.enums import HashAlgorithm, SourceKind
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
+    from ..domain.enums import NoticeCode
     from ..domain.records import RootInfo
 
 #: The columns of a snapshot row as ``show`` and ``export`` stream them, in this order.
@@ -110,10 +113,123 @@ class ContentPlan:
     chunk_bytes: int = 1048576
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Notice:
+    """A warning a use case reports beside its result.
+
+    Attributes:
+        code: What kind of warning it is.
+        message: The text shown to the user.
+    """
+
+    code: NoticeCode
+    message: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RootRequest:
+    """One root a snapshot is asked to cover.
+
+    Attributes:
+        path: The root's absolute path.
+        label: The label to store it under; None gives the default label.
+        source_kind: Where the root's entries come from.
+
+    Example:
+        >>> RootRequest(path="/opt/tree").source_kind.value
+        'path'
+    """
+
+    path: str
+    label: str | None = None
+    source_kind: SourceKind = SourceKind.PATH
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SnapshotRequest:
+    """Everything one snapshot run needs: output, roots, options and engine settings.
+
+    Attributes:
+        output: Absolute path of the snapshot file.
+        roots: The roots to walk, in the order they are stored.
+        tool_version: The version recorded in the snapshot's metadata.
+        hash_algorithm: The content hash.
+        max_hash_size: Files larger than this many bytes are not hashed; None hashes all.
+        keep_text_under: Keep text of files smaller than this many bytes; None keeps none.
+        excludes: Exclude rules in ``.gitignore`` syntax, in the order given.
+        one_file_system: Do not descend into another device than the root's.
+        ignore_case: Treat every root as case-insensitive (True), sensitive (False), or take
+            the platform default (None).
+        signatures: Record signature status (not available yet; recorded as not comparable).
+        system: The roots are the whole system's.
+        force: Replace an existing output.
+        hash_workers: Threads reading file content.
+        batch_rows: The most entries written in one batch.
+        read_chunk_bytes: How many bytes one read takes.
+    """
+
+    output: Path
+    roots: tuple[RootRequest, ...]
+    tool_version: str
+    hash_algorithm: HashAlgorithm = HashAlgorithm.SHA256
+    max_hash_size: int | None = None
+    keep_text_under: int | None = None
+    excludes: tuple[str, ...] = ()
+    one_file_system: bool = False
+    ignore_case: bool | None = None
+    signatures: bool = False
+    system: bool = False
+    force: bool = False
+    hash_workers: int = 4
+    batch_rows: int = 1000
+    read_chunk_bytes: int = 1048576
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RootSummary:
+    """One root of a finished snapshot run with its counters.
+
+    Attributes:
+        info: The root's description.
+        entries: How many entries were written for it.
+        errors: How many of those could not be read.
+    """
+
+    info: RootInfo
+    entries: int
+    errors: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SnapshotResult:
+    """What a finished snapshot run reports.
+
+    Attributes:
+        output: The snapshot file.
+        roots: One summary per root, in request order.
+        hash_algorithm: The content hash used.
+        started_utc: When the run started, ``YYYY-MM-DDTHH:MM:SS.ffffffZ``.
+        finished_utc: When it finished, in the same form.
+        notices: The warnings, in the order they were produced.
+    """
+
+    output: Path
+    roots: tuple[RootSummary, ...]
+    hash_algorithm: HashAlgorithm
+    started_utc: str
+    finished_utc: str
+    notices: tuple[Notice, ...]
+
+
 __all__ = [
     "KEEP_TEXT_MAX_BYTES",
     "SNAPSHOT_COLUMNS",
     "ContentPlan",
+    "Notice",
+    "RootRequest",
+    "RootSummary",
+    "SnapshotRequest",
+    "SnapshotResult",
     "StoredRoot",
     "WalkPlan",
 ]

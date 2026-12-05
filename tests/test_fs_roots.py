@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import platform
 import re
+import socket
+import sys
 from typing import TYPE_CHECKING
 
 import pytest
 
-from sysdelta.adapters.fs.roots import absolute_path, describe_root, list_system_roots
+from sysdelta.adapters.fs.roots import absolute_path, describe_root, host_facts, list_system_roots
 from sysdelta.domain.enums import Capability, SourceKind
 from sysdelta.domain.paths import default_label
 
@@ -106,3 +109,8 @@ def test_windows_system_roots_are_drive_roots() -> None:
     assert roots
     assert all(re.fullmatch(r"[A-Z]:\\", root) for root in roots)
     assert roots == sorted(roots)
+
+
+@pytest.mark.os_agnostic
+def test_host_facts_name_the_host_platform_and_release() -> None:
+    assert host_facts() == (socket.gethostname(), sys.platform, platform.platform())

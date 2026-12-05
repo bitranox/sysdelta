@@ -1,0 +1,385 @@
+"""The ``take_snapshot`` use case, driven through its ports with small fakes."""
+
+from __future__ import annotations
+
+import threading
+from dataclasses import dataclass, field, replace
+from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING, cast
+
+import pytest
+
+from sysdelta.application.models import ContentPlan, RootRequest, SnapshotRequest, WalkPlan
+from sysdelta.application.snapshot import BATCH_TEXT_MAX_BYTES, RecordBatch, SnapshotPorts, take_snapshot
+from sysdelta.domain.enums import EntryKind, HashAlgorithm, NoticeCode, SourceKind
+from sysdelta.domain.errors import DuplicateRootLabelError, OutputExistsError
+from sysdelta.domain.records import FileRecord, RootInfo, SnapshotMeta
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator, Sequence
+
+    from sysdelta.application.ports import SnapshotSink
+
+OUTPUT = "/opt/out/snap.sdsnap"
+
+
+@dataclass
+class FakeSink:
+    """Counts what the use case writes and how it ends."""
+
+    produced: list[int]
+    batches: list[int] = field(default_factory=list[int])
+    roots: list[RootInfo] = field(default_factory=list[RootInfo])
+    written: int = 0
+    max_gap: int = 0
+    meta: SnapshotMeta | None = None
+    aborted: bool = False
+    records: list[FileRecord] = field(default_factory=list[FileRecord])
+
+    def add_root(self, info: RootInfo) -> int:
+        self.roots.append(info)
+        return len(self.roots)
+
+    def add_files(self, root_id: int, records: Sequence[FileRecord]) -> None:
+        del root_id
+        self.max_gap = max(self.max_gap, self.produced[0] - self.written)
+        self.batches.append(len(records))
+        self.written += len(records)
+        self.records.extend(records)
+
+    def finish(self, meta: SnapshotMeta) -> None:
+        self.meta = meta
+
+    def abort(self) -> None:
+        self.aborted = True
+
+
+@dataclass
+class Harness:
+    """The fakes behind every port, plus what they observed."""
+
+    records_per_root: int = 20
+    interrupt_after: int | None = None
+    fail_read: bool = False
+    create_error: Exception | None = None
+    text: str | None = None
+    errors_every: int = 0
+    produced: list[int] = field(default_factory=lambda: [0])
+    created: list[tuple[Path, bool]] = field(default_factory=list[tuple[Path, bool]])
+    walked: list[WalkPlan] = field(default_factory=list[WalkPlan])
+    content_plans: list[ContentPlan] = field(default_factory=list[ContentPlan])
+    sink: FakeSink | None = None
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def describe_root(
+        self, path: str, *, label: str | None, source_kind: SourceKind, ignore_case: bool | None
+    ) -> RootInfo:
+        return RootInfo(
+            label=label if label is not None else path,
+            source_kind=source_kind,
+            os_path=path,
+            fs_type="fakefs",
+            case_insensitive=bool(ignore_case),
+            capabilities=frozenset(),
+        )
+
+    def walk_files(self, root: RootInfo, *, plan: WalkPlan) -> Iterator[tuple[str, FileRecord]]:
+        self.walked.append(plan)
+        for index in range(self.records_per_root):
+            if self.interrupt_after is not None and index == self.interrupt_after:
+                raise KeyboardInterrupt
+            self.produced[0] += 1
+            error = "PermissionError" if self.errors_every and index % self.errors_every == 0 else None
+            record = FileRecord(rel_path=f"f{index}", kind=EntryKind.FILE, size=1, error=error)
+            yield f"{root.os_path}/f{index}", record
+
+    def read_content(self, path: str, record: FileRecord, *, plan: ContentPlan) -> FileRecord:
+        del path
+        with self.lock:
+            self.content_plans.append(plan)
+        if self.fail_read:
+            raise RuntimeError("worker failed")
+        if self.text is not None:
+            return FileRecord(rel_path=record.rel_path, kind=record.kind, size=record.size, text_content=self.text)
+        return record
+
+    def create_snapshot(self, output: Path, *, force: bool) -> SnapshotSink:
+        self.created.append((output, force))
+        if self.create_error is not None:
+            raise self.create_error
+        self.sink = FakeSink(produced=self.produced)
+        return self.sink
+
+    def host_facts(self) -> tuple[str, str, str]:
+        return ("host-a", "linux", "Linux-test")
+
+    def ports(self) -> SnapshotPorts:
+        return SnapshotPorts(
+            describe_root=self.describe_root,
+            walk_files=self.walk_files,
+            read_content=self.read_content,
+            create_snapshot=self.create_snapshot,
+            host_facts=self.host_facts,
+        )
+
+
+def _request(*roots: RootRequest, **options: object) -> SnapshotRequest:
+    root_requests = roots or (RootRequest(path="/opt/tree"),)
+    base = SnapshotRequest(output=cast("Path", PurePosixPath(OUTPUT)), roots=root_requests, tool_version="9.9.9")
+    return replace(base, **options)
+
+
+def _sink(harness: Harness) -> FakeSink:
+    assert harness.sink is not None
+    return harness.sink
+
+
+@pytest.mark.os_agnostic
+def test_the_walker_is_consumed_lazily_with_bounded_in_flight_work() -> None:
+    harness = Harness(records_per_root=5000)
+
+    take_snapshot(_request(hash_workers=2, batch_rows=50), ports=harness.ports())
+
+    sink = _sink(harness)
+    assert sink.written == 5000
+    assert sink.max_gap <= 2 * 2 + 50 + 1
+
+
+@pytest.mark.os_agnostic
+def test_batches_never_exceed_batch_rows() -> None:
+    harness = Harness(records_per_root=1234)
+
+    take_snapshot(_request(hash_workers=3, batch_rows=100), ports=harness.ports())
+
+    sink = _sink(harness)
+    assert max(sink.batches) == 100
+    assert sum(sink.batches) == 1234
+    assert [record.rel_path for record in sink.records] == [f"f{index}" for index in range(1234)]
+
+
+@pytest.mark.os_agnostic
+def test_an_interrupt_in_the_walk_aborts_and_propagates() -> None:
+    harness = Harness(records_per_root=100, interrupt_after=10)
+
+    with pytest.raises(KeyboardInterrupt):
+        take_snapshot(_request(), ports=harness.ports())
+
+    sink = _sink(harness)
+    assert sink.aborted
+    assert sink.meta is None
+
+
+@pytest.mark.os_agnostic
+def test_a_failure_in_a_worker_aborts_and_propagates() -> None:
+    harness = Harness(fail_read=True)
+
+    with pytest.raises(RuntimeError, match="worker failed"):
+        take_snapshot(_request(), ports=harness.ports())
+
+    sink = _sink(harness)
+    assert sink.aborted
+    assert sink.meta is None
+
+
+@pytest.mark.os_agnostic
+def test_duplicate_labels_are_refused_before_any_file_is_created() -> None:
+    harness = Harness()
+    roots = (RootRequest(path="/opt/a", label="data"), RootRequest(path="/opt/b", label="data"))
+
+    with pytest.raises(DuplicateRootLabelError, match="data"):
+        take_snapshot(_request(*roots), ports=harness.ports())
+
+    assert harness.created == []
+
+
+@pytest.mark.os_agnostic
+def test_the_output_is_checked_before_any_root_is_walked() -> None:
+    harness = Harness(create_error=OutputExistsError(f"{OUTPUT} exists"))
+
+    with pytest.raises(OutputExistsError):
+        take_snapshot(_request(force=False), ports=harness.ports())
+
+    assert harness.created == [(PurePosixPath(OUTPUT), False)]
+    assert harness.walked == []
+
+
+@pytest.mark.os_agnostic
+def test_meta_carries_the_options_and_self_paths() -> None:
+    harness = Harness()
+    request = _request(
+        hash_algorithm=HashAlgorithm.XXH3,
+        max_hash_size=1000,
+        keep_text_under=500,
+        excludes=("*.log", "!keep.log"),
+        one_file_system=True,
+        signatures=True,
+        system=True,
+        force=True,
+        read_chunk_bytes=8192,
+    )
+
+    result = take_snapshot(request, ports=harness.ports())
+
+    meta = _sink(harness).meta
+    assert meta is not None
+    assert meta.tool_version == "9.9.9"
+    assert (meta.host, meta.os, meta.os_release) == ("host-a", "linux", "Linux-test")
+    assert meta.hash_algorithm is HashAlgorithm.XXH3
+    assert meta.self_paths == (OUTPUT, OUTPUT + ".partial")
+    assert meta.atime_policy == "o_noatime_where_permitted"
+    assert meta.options.max_hash_size == 1000
+    assert meta.options.keep_text_under == 500
+    assert meta.options.excludes == ("*.log", "!keep.log")
+    assert meta.options.one_file_system
+    assert meta.options.signatures
+    assert meta.options.system
+    assert (meta.started_utc, meta.finished_utc) == (result.started_utc, result.finished_utc)
+    assert meta.started_utc.endswith("Z")
+    assert meta.started_utc <= meta.finished_utc
+    assert harness.created == [(PurePosixPath(OUTPUT), True)]
+    assert harness.content_plans[0] == ContentPlan(
+        algorithm=HashAlgorithm.XXH3, max_hash_size=1000, keep_text_under=500, chunk_bytes=8192
+    )
+    assert harness.walked[0].excludes == ("*.log", "!keep.log")
+    assert harness.walked[0].one_file_system
+    assert harness.walked[0].skip_keys == frozenset({OUTPUT, OUTPUT + ".partial"})
+
+
+@pytest.mark.os_agnostic
+def test_skip_keys_are_folded_with_each_roots_case_sensitivity() -> None:
+    harness = Harness()
+    request = SnapshotRequest(
+        output=cast("Path", PurePosixPath("/opt/Out/Snap.sdsnap")),
+        roots=(RootRequest(path="/opt/tree"),),
+        tool_version="1",
+        ignore_case=True,
+    )
+
+    take_snapshot(request, ports=harness.ports())
+
+    assert harness.walked[0].skip_keys == frozenset({"/opt/out/snap.sdsnap", "/opt/out/snap.sdsnap.partial"})
+
+
+@pytest.mark.os_agnostic
+def test_atime_policy_is_not_guaranteed_off_linux() -> None:
+    harness = Harness()
+    ports = SnapshotPorts(
+        describe_root=harness.describe_root,
+        walk_files=harness.walk_files,
+        read_content=harness.read_content,
+        create_snapshot=harness.create_snapshot,
+        host_facts=lambda: ("host-b", "win32", "Windows-11"),
+    )
+
+    take_snapshot(_request(), ports=ports)
+
+    meta = _sink(harness).meta
+    assert meta is not None
+    assert meta.atime_policy == "not_guaranteed"
+
+
+@pytest.mark.os_agnostic
+def test_notices_come_in_the_pinned_order() -> None:
+    harness = Harness(errors_every=5, records_per_root=20)
+    request = SnapshotRequest(
+        output=cast("Path", PurePosixPath("/opt/tree/sub/out.sdsnap")),
+        roots=(RootRequest(path="/opt/tree"),),
+        tool_version="1",
+        signatures=True,
+    )
+
+    result = take_snapshot(request, ports=harness.ports())
+
+    assert [notice.code for notice in result.notices] == [
+        NoticeCode.OUTPUT_INSIDE_ROOT,
+        NoticeCode.SIGNATURES_UNAVAILABLE,
+        NoticeCode.ENTRY_ERRORS,
+    ]
+    assert result.notices[0].message == (
+        "output /opt/tree/sub/out.sdsnap is inside scanned root /opt/tree; writing it changes the "
+        "examined disk. Write to a location outside the scanned roots for a clean snapshot."
+    )
+    assert result.notices[1].message == (
+        "signature status is not available from this source yet; it is recorded as not comparable"
+    )
+    assert result.notices[2].message == "4 entries could not be read; see the error column"
+    assert [(summary.entries, summary.errors) for summary in result.roots] == [(20, 4)]
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("root", "output", "inside"),
+    [
+        ("/", "/opt/x.sdsnap", True),
+        ("/opt/tree", "/opt/treehouse/x.sdsnap", False),
+        ("/opt/tree", "/opt/tree/x.sdsnap", True),
+        ("/opt/tree", "/opt/x.sdsnap", False),
+    ],
+)
+def test_output_inside_root_is_judged_on_path_components(root: str, output: str, inside: bool) -> None:
+    harness = Harness(records_per_root=1)
+    request = SnapshotRequest(
+        output=cast("Path", PurePosixPath(output)), roots=(RootRequest(path=root),), tool_version="1"
+    )
+
+    result = take_snapshot(request, ports=harness.ports())
+
+    assert (NoticeCode.OUTPUT_INSIDE_ROOT in [notice.code for notice in result.notices]) is inside
+
+
+@pytest.mark.os_agnostic
+def test_each_root_is_summarised_in_request_order() -> None:
+    harness = Harness(records_per_root=3)
+    roots = (
+        RootRequest(path="/opt/b", label="b"),
+        RootRequest(path="/opt/a", label="a", source_kind=SourceKind.LIVE),
+    )
+
+    result = take_snapshot(_request(*roots), ports=harness.ports())
+
+    assert [summary.info.label for summary in result.roots] == ["b", "a"]
+    assert result.roots[1].info.source_kind is SourceKind.LIVE
+    assert [summary.entries for summary in result.roots] == [3, 3]
+    assert result.notices == ()
+    assert result.output == PurePosixPath(OUTPUT)
+
+
+@pytest.mark.os_agnostic
+def test_a_batch_flushes_on_the_text_budget_before_the_row_count() -> None:
+    batch = RecordBatch(max_rows=100, max_text_bytes=10)
+    text_record = FileRecord(rel_path="t", kind=EntryKind.FILE, text_content="abcd")
+
+    full = [batch.add(text_record) for _ in range(3)]
+
+    assert full == [False, False, True]
+    assert len(batch.take()) == 3
+    assert len(batch) == 0
+
+
+@pytest.mark.os_agnostic
+def test_a_batch_counts_text_in_utf8_bytes() -> None:
+    batch = RecordBatch(max_rows=100, max_text_bytes=6)
+
+    assert batch.add(FileRecord(rel_path="t", kind=EntryKind.FILE, text_content=chr(0x00E9) * 3))
+
+
+@pytest.mark.os_agnostic
+def test_a_batch_flushes_on_the_row_count_without_text() -> None:
+    batch = RecordBatch(max_rows=2)
+    record = FileRecord(rel_path="r", kind=EntryKind.FILE)
+
+    assert [batch.add(record), batch.add(record)] == [False, True]
+
+
+@pytest.mark.os_agnostic
+def test_the_default_text_budget_is_64_mib() -> None:
+    assert BATCH_TEXT_MAX_BYTES == 64 * 1024 * 1024
+
+
+@pytest.mark.os_agnostic
+def test_large_kept_text_is_written_before_the_row_count_is_reached() -> None:
+    harness = Harness(records_per_root=10, text="x" * (BATCH_TEXT_MAX_BYTES // 4))
+
+    take_snapshot(_request(hash_workers=1, batch_rows=1000), ports=harness.ports())
+
+    assert _sink(harness).batches == [4, 4, 2]

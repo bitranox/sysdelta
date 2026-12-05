@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 
     from ..domain.enums import DeployTarget, OutputFormat, SourceKind
     from ..domain.records import FileRecord, RootInfo, SnapshotMeta
-    from .models import ContentPlan, WalkPlan
+    from .models import ContentPlan, SnapshotRequest, SnapshotResult, WalkPlan
 
 
 class SnapshotSink(Protocol):
@@ -80,6 +80,12 @@ class ListSystemRoots(Protocol):
     """Return the paths a whole-system snapshot covers."""
 
     def __call__(self) -> Sequence[str]: ...
+
+
+class TakeSnapshot(Protocol):
+    """Take one snapshot as ``request`` describes and report how it went."""
+
+    def __call__(self, request: SnapshotRequest) -> SnapshotResult: ...
 
 
 class GetConfig(Protocol):
@@ -154,5 +160,6 @@ __all__ = [
     "ListSystemRoots",
     "ReadContent",
     "SnapshotSink",
+    "TakeSnapshot",
     "WalkFiles",
 ]

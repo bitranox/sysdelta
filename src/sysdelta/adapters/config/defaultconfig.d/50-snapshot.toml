@@ -1,0 +1,39 @@
+# ==============================================================================
+# Snapshot and Diff Engine Settings
+# ==============================================================================
+#
+# How `sysdelta snap` and `sysdelta diff` spread their work and how much they
+# hold in memory at once. The defaults suit an ordinary machine; none of these
+# settings changes what a snapshot or a diff contains.
+#
+# Every value is a whole number written without quotes. A value outside its
+# range, a quoted number, a fraction, a boolean or an unknown key stops the
+# command with exit 78 and one line per problem, `<section>.<key>: <reason>`.
+#
+# Environment variables (see 90-logging.toml for the naming rules):
+#   SYSDELTA___SNAPSHOT__HASH_WORKERS=8
+#   SYSDELTA___DIFF__BATCH_ROWS=5000
+#
+# CLI override for one run:
+#   sysdelta --set snapshot.hash_workers=8 snap -o out.sdsnap --path /opt/data
+#
+[snapshot]
+
+# Threads reading file content (hash, executable type, kept text).
+# Range: 1..64. More threads help on SSD and network storage, rarely on one disk.
+hash_workers = 4
+
+# The most entries written to the snapshot file in one batch. A batch is also
+# written once its kept text reaches 64 MiB, whichever comes first.
+# Range: 1..100000.
+batch_rows = 1000
+
+# How many bytes one read of a file takes: 1 MiB.
+# Range: 4096..67108864 (4 KiB to 64 MiB). One buffer of this size per thread.
+read_chunk_bytes = 1048576
+
+[diff]
+
+# The most rows a diff writes in one batch.
+# Range: 1..100000.
+batch_rows = 1000

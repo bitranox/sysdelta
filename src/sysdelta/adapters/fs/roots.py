@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import ctypes
 import os
+import platform
 import re
+import socket
 import sys
 from typing import TYPE_CHECKING, Final, NamedTuple
 
@@ -125,6 +127,19 @@ def list_system_roots() -> list[str]:
     return roots
 
 
+def host_facts() -> tuple[str, str, str]:
+    """Return what a snapshot records about the machine taking it.
+
+    Returns:
+        ``(host name, sys.platform, platform.platform())``.
+
+    Example:
+        >>> host_facts()[1] == sys.platform
+        True
+    """
+    return (socket.gethostname(), sys.platform, platform.platform())
+
+
 def _platform_ignores_case() -> bool:
     return sys.platform in {"win32", "darwin"}
 
@@ -201,5 +216,6 @@ __all__ = [
     "MOUNTINFO_PATH",
     "absolute_path",
     "describe_root",
+    "host_facts",
     "list_system_roots",
 ]

@@ -129,6 +129,7 @@ def _register_commands() -> None:
         cli_hello,
         cli_info,
         cli_logdemo,
+        cli_snap,
     )
 
     for cmd in (
@@ -139,6 +140,7 @@ def _register_commands() -> None:
         cli_config_deploy,
         cli_config_generate_examples,
         cli_logdemo,
+        cli_snap,
     ):
         cli.add_command(cmd)
 

@@ -51,6 +51,7 @@ UNREADABLE = PermissionError(13, "Permission denied", "/etc/xdg/app/config.toml"
 #: that silently reads an empty configuration after a load failure.
 NEEDS_CONFIG: dict[str, list[str]] = {
     "config": ["config"],
+    "snap": ["snap", "-o", "out.sdsnap", "--path", "."],
 }
 RUNS_WITHOUT_CONFIG: dict[str, list[str]] = {
     "config-deploy": ["config-deploy", "--target", "user"],
@@ -89,6 +90,22 @@ def test_a_command_that_reads_the_config_refuses_with_exit_78(
     assert result.exit_code == 78, result.output
     assert f"Error: {message}" in result.stderr
     assert "Traceback" not in result.stderr
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("args", NEEDS_CONFIG.values(), ids=NEEDS_CONFIG.keys())
+def test_a_command_that_reads_the_config_writes_nothing_when_it_refuses(
+    cli_runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, args: list[str]
+) -> None:
+    # The arguments name files relative to the working directory, so that is where they would land.
+    monkeypatch.chdir(tmp_path)
+
+    result = cli_runner.invoke(cli_mod.cli, args, obj=_failing_config(ConfigError(BROKEN_TOML)))
+    left_behind = sorted(entry.name for entry in tmp_path.iterdir())
+
+    assert result.exit_code == 78, result.output
+    assert result.stderr.splitlines() == [f"Error: {BROKEN_TOML}"]
+    assert left_behind == []
 
 
 @pytest.mark.os_agnostic

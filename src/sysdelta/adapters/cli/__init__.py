@@ -23,6 +23,7 @@ from .commands import (
     cli_hello,
     cli_info,
     cli_logdemo,
+    cli_snap,
 )
 from .constants import CLICK_CONTEXT_SETTINGS, TRACEBACK_SUMMARY_LIMIT, TRACEBACK_VERBOSE_LIMIT
 from .context import (
@@ -53,6 +54,7 @@ __all__ = [
     "cli_hello",
     "cli_info",
     "cli_logdemo",
+    "cli_snap",
     # Entry point
     "main",
     "restore_traceback_state",
