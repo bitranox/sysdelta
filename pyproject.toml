@@ -16,6 +16,9 @@ dependencies = [
     "python-dotenv>=1.2.4",
     "lib_layered_config>=9.0.4",
     "pydantic>=2.14.4",
+    # 2.7.0 added match(is_dir=...), which lets the walker decide a rule without a stat; 2.7.3 is
+    # the release this was built against.
+    "igittigitt>=2.7.3",
     # orjson ships no free-threaded build, and no marker tells 3.14t from 3.14, so it is
     # required only below 3.14 (as in lib_log_rich and lib_layered_config); from 3.14 it is the
     # `orjson` extra and the code falls back to stdlib json. Drop the marker once orjson
@@ -194,6 +197,9 @@ runtime-evaluated-base-classes = ["pydantic.BaseModel"]
 "src/sysdelta/application/*.py" = ["PLR0913"]
 "src/sysdelta/adapters/config/*.py" = ["PLR0913"]
 "src/sysdelta/adapters/memory/*.py" = ["PLR0913"]
+# The walker and reader work on str paths from os.scandir and os.open, for speed and to keep
+# undecodable names intact.
+"src/sysdelta/adapters/fs/*.py" = ["PTH"]
 
 [tool.pyright]
 typeCheckingMode = "strict"
@@ -323,4 +329,4 @@ ignores = ["E003"]
 
 [tool.uv]
 exclude-newer = "7 days"
-exclude-newer-package = {lib-cli-exit-tools = false, lib-layered-config = false, lib-log-rich = false}
+exclude-newer-package = {lib-cli-exit-tools = false, lib-layered-config = false, lib-log-rich = false, igittigitt = false}

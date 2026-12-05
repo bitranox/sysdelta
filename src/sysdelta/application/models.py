@@ -61,7 +61,28 @@ class StoredRoot:
     errors: int
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WalkPlan:
+    """What a walk of one root leaves out and where it stops.
+
+    Attributes:
+        excludes: The user's exclude rules in ``.gitignore`` syntax, applied after the defaults.
+        skip_keys: ``absolute_key`` forms (folded with the root's case sensitivity) of paths
+            that must produce no row: the snapshot's own output and partial file.
+        one_file_system: Do not descend into a directory on another device than the root.
+
+    Example:
+        >>> WalkPlan().one_file_system
+        False
+    """
+
+    excludes: tuple[str, ...] = ()
+    skip_keys: frozenset[str] = frozenset()
+    one_file_system: bool = False
+
+
 __all__ = [
     "SNAPSHOT_COLUMNS",
     "StoredRoot",
+    "WalkPlan",
 ]

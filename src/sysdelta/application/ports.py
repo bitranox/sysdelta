@@ -15,13 +15,14 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Iterator, Mapping, Sequence
     from pathlib import Path
 
     from lib_layered_config import Config
 
-    from ..domain.enums import DeployTarget, OutputFormat
+    from ..domain.enums import DeployTarget, OutputFormat, SourceKind
     from ..domain.records import FileRecord, RootInfo, SnapshotMeta
+    from .models import WalkPlan
 
 
 class SnapshotSink(Protocol):
@@ -45,6 +46,29 @@ class CreateSnapshot(Protocol):
     """Start a snapshot store at ``output`` (an absolute path), refusing an existing one unless ``force``."""
 
     def __call__(self, output: Path, *, force: bool) -> SnapshotSink: ...
+
+
+class DescribeRoot(Protocol):
+    """Describe the root at ``path``: absolute path, label, case sensitivity, filesystem, capabilities.
+
+    ``label`` None gives the default label; ``ignore_case`` None takes the platform default.
+    """
+
+    def __call__(
+        self, path: str, *, label: str | None, source_kind: SourceKind, ignore_case: bool | None
+    ) -> RootInfo: ...
+
+
+class WalkFiles(Protocol):
+    """Yield ``(os_path, record)`` for the root and every entry below it the plan keeps."""
+
+    def __call__(self, root: RootInfo, *, plan: WalkPlan) -> Iterator[tuple[str, FileRecord]]: ...
+
+
+class ListSystemRoots(Protocol):
+    """Return the paths a whole-system snapshot covers."""
+
+    def __call__(self) -> Sequence[str]: ...
 
 
 class GetConfig(Protocol):
@@ -111,9 +135,12 @@ __all__ = [
     "CheckLoggingConfig",
     "CreateSnapshot",
     "DeployConfiguration",
+    "DescribeRoot",
     "DisplayConfig",
     "GetConfig",
     "GetDefaultConfigPath",
     "InitLogging",
+    "ListSystemRoots",
     "SnapshotSink",
+    "WalkFiles",
 ]

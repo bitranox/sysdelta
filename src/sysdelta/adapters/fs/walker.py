@@ -1,0 +1,391 @@
+"""The scandir walker: one :class:`~sysdelta.domain.records.FileRecord` per entry below a root.
+
+The walk is iterative and streams each directory from :func:`os.scandir`. It holds the stack of
+pending directories (at most the sibling directories along the current path), one open
+``scandir`` iterator and the owner and group name caches; nothing grows with the number of
+files. It never follows a symlink or a Windows junction below the root.
+
+Exclude rules have ``.gitignore`` syntax and are evaluated with :class:`igittigitt.IgnoreParser`.
+On a case-insensitive root the rules and the candidate paths are case-folded first. igittigitt
+matches through wcmatch, which ignores case on Windows on its own, so on Windows an exclude rule
+always matches without regard to case, even on a root described as case-sensitive.
+
+Example:
+    >>> walker = make_walker()
+    >>> callable(walker)
+    True
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import stat
+import sys
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Final
+
+from igittigitt import IgnoreParser
+
+from ...domain.acl import format_posix_acl
+from ...domain.enums import Capability, EntryKind
+from ...domain.paths import absolute_key, safe_text
+from ...domain.records import FileRecord
+from ...domain.volatile import DEFAULT_EXCLUDE_PATTERNS, PSEUDO_FS_PATTERNS
+
+if sys.platform != "win32":
+    import grp
+    import pwd
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+
+    from ...application.models import WalkPlan
+    from ...application.ports import WalkFiles
+    from ...domain.records import RootInfo
+
+    #: Returns the device of the entry at a path from its stat result.
+    DeviceOf = Callable[[str, os.stat_result], int]
+
+#: The extended attribute that holds a file's POSIX access ACL on Linux.
+POSIX_ACL_XATTR: Final = "system.posix_acl_access"
+
+_ROOT_REL_PATH: Final = "."
+
+
+@dataclass(frozen=True, slots=True)
+class _Pending:
+    """A directory whose row waits until ``scandir`` has been tried on it."""
+
+    os_path: str
+    raw_rel: str
+    record: FileRecord
+
+
+@dataclass(frozen=True, slots=True)
+class _Acl:
+    hash: str | None = None
+    text: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _Ownership:
+    mode: int | None = None
+    uid: int | None = None
+    gid: int | None = None
+    owner: str | None = None
+    group: str | None = None
+    ctime_ns: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _WinFields:
+    win_attributes: int | None = None
+    reparse_tag: int | None = None
+
+
+class _NameCache:
+    """Owner and group names, looked up once per id."""
+
+    def __init__(self) -> None:
+        self._users: dict[int, str | None] = {}
+        self._groups: dict[int, str | None] = {}
+
+    def user(self, uid: int) -> str | None:
+        if uid not in self._users:
+            self._users[uid] = _user_name(uid)
+        return self._users[uid]
+
+    def group(self, gid: int) -> str | None:
+        if gid not in self._groups:
+            self._groups[gid] = _group_name(gid)
+        return self._groups[gid]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _Walk:
+    """Everything one walk of one root needs."""
+
+    root: RootInfo
+    plan: WalkPlan
+    parser: IgnoreParser
+    device_of: DeviceOf
+    root_device: int | None
+    names: _NameCache
+
+    def is_excluded(self, os_path: str, raw_rel: str, *, is_dir: bool) -> bool:
+        if self.plan.skip_keys and (
+            absolute_key(os_path, case_insensitive=self.root.case_insensitive) in self.plan.skip_keys
+        ):
+            return True
+        # The root's own path is the base of every rule and is never folded; only the part
+        # below it is, so a folded candidate still lies under the base.
+        below = raw_rel.casefold() if self.root.case_insensitive else raw_rel
+        return self.parser.match(os.path.join(self.root.os_path, below), is_dir=is_dir)
+
+    def descends_into(self, os_path: str, result: os.stat_result) -> bool:
+        if _is_reparse_point(result):
+            return False
+        return self.root_device is None or self.device_of(os_path, result) == self.root_device
+
+
+def make_walker(*, device_of: DeviceOf | None = None) -> WalkFiles:
+    """Return a walker whose notion of a filesystem boundary comes from *device_of*.
+
+    Args:
+        device_of: Returns the device of the entry at a path from its stat result; the
+            default is ``stat_result.st_dev``. A test passes its own to place a boundary
+            inside a temporary directory.
+
+    Returns:
+        A function satisfying the ``WalkFiles`` port.
+
+    Example:
+        >>> make_walker(device_of=lambda path, result: 0) is not None
+        True
+    """
+    chosen: DeviceOf = device_of if device_of is not None else _st_dev
+
+    def walk(root: RootInfo, *, plan: WalkPlan) -> Iterator[tuple[str, FileRecord]]:
+        """Yield ``(os_path, record)`` for the root and every entry below it the plan keeps.
+
+        The first item is the root itself (followed if it is a symlink). Errors never stop the
+        walk: a directory that cannot be listed is a row with ``error`` set and no children,
+        and an entry whose stat fails is an ``OTHER`` row carrying only its path and error.
+
+        Args:
+            root: The root to walk.
+            plan: Excludes, keys to skip and whether to stay on the root's filesystem.
+
+        Returns:
+            A generator of the entry's real path as the operating system spells it and its record;
+            nothing is read before the first item is requested.
+        """
+        return _walk_root(root, plan=plan, device_of=chosen)
+
+    return walk
+
+
+def _walk_root(root: RootInfo, *, plan: WalkPlan, device_of: DeviceOf) -> Iterator[tuple[str, FileRecord]]:
+    try:
+        result = os.stat(root.os_path)
+    except OSError as exc:
+        yield root.os_path, _error_record(_ROOT_REL_PATH, "", exc)
+        return
+    walk = _Walk(
+        root=root,
+        plan=plan,
+        parser=_exclude_parser(root, plan),
+        device_of=device_of,
+        root_device=device_of(root.os_path, result) if plan.one_file_system else None,
+        names=_NameCache(),
+    )
+    record = _describe(walk, root.os_path, "", result)
+    if record.kind is not EntryKind.DIR:
+        yield root.os_path, record
+        return
+    stack = [_Pending(root.os_path, "", record)]
+    while stack:
+        yield from _list_directory(walk, stack.pop(), stack)
+
+
+def _list_directory(walk: _Walk, pending: _Pending, stack: list[_Pending]) -> Iterator[tuple[str, FileRecord]]:
+    """Yield *pending*'s row, then its entries; push its subdirectories onto *stack*."""
+    try:
+        entries = os.scandir(pending.os_path)
+    except OSError as exc:
+        yield pending.os_path, replace(pending.record, error=type(exc).__name__)
+        return
+    yield pending.os_path, pending.record
+    with entries:
+        for entry in entries:
+            item = _visit(walk, entry, pending.raw_rel, stack)
+            if item is not None:
+                yield item
+
+
+def _visit(
+    walk: _Walk, entry: os.DirEntry[str], parent_rel: str, stack: list[_Pending]
+) -> tuple[str, FileRecord] | None:
+    """The item of one entry, or None when it is excluded or waits on *stack* as a directory."""
+    raw_rel = f"{parent_rel}/{entry.name}" if parent_rel else entry.name
+    if walk.is_excluded(entry.path, raw_rel, is_dir=_entry_is_dir(entry)):
+        return None
+    try:
+        result = _lstat(entry)
+    except OSError as exc:
+        return entry.path, _error_record(safe_text(raw_rel), raw_rel, exc)
+    record = _describe(walk, entry.path, raw_rel, result)
+    if record.kind is EntryKind.DIR and walk.descends_into(entry.path, result):
+        stack.append(_Pending(entry.path, raw_rel, record))
+        return None
+    return entry.path, record
+
+
+def _exclude_parser(root: RootInfo, plan: WalkPlan) -> IgnoreParser:
+    rules: list[str] = list(DEFAULT_EXCLUDE_PATTERNS)
+    if root.os_path == "/":
+        rules.extend(PSEUDO_FS_PATTERNS)
+    rules.extend(plan.excludes)
+    parser = IgnoreParser()
+    for rule in rules:
+        parser.add_rule(rule.casefold() if root.case_insensitive else rule, base_path=root.os_path)
+    return parser
+
+
+def _describe(walk: _Walk, os_path: str, raw_rel: str, result: os.stat_result) -> FileRecord:
+    kind = _kind(result.st_mode)
+    rel_path = safe_text(raw_rel) if raw_rel else _ROOT_REL_PATH
+    ownership = _ownership(result, walk.names)
+    win = _win_fields(result)
+    acl = _acl(os_path, kind, walk.root)
+    return FileRecord(
+        rel_path=rel_path,
+        kind=kind,
+        size=result.st_size if kind is EntryKind.FILE else None,
+        mode=ownership.mode,
+        uid=ownership.uid,
+        gid=ownership.gid,
+        owner=ownership.owner,
+        group=ownership.group,
+        win_attributes=win.win_attributes,
+        reparse_tag=win.reparse_tag,
+        link_target=_link_target(os_path) if kind is EntryKind.SYMLINK else None,
+        file_id=str(result.st_ino),
+        name_key=_name_key(raw_rel, rel_path),
+        nlink=result.st_nlink,
+        mtime_ns=result.st_mtime_ns,
+        ctime_ns=ownership.ctime_ns,
+        atime_ns=result.st_atime_ns,
+        birth_ns=_birth_ns(result) if Capability.BIRTH_TIME in walk.root.capabilities else None,
+        acl_hash=acl.hash,
+        acl_text=acl.text,
+    )
+
+
+def _error_record(rel_path: str, raw_rel: str, exc: OSError) -> FileRecord:
+    return FileRecord(
+        rel_path=rel_path,
+        kind=EntryKind.OTHER,
+        name_key=_name_key(raw_rel, rel_path),
+        error=type(exc).__name__,
+    )
+
+
+def _kind(mode: int) -> EntryKind:
+    if stat.S_ISREG(mode):
+        return EntryKind.FILE
+    if stat.S_ISDIR(mode):
+        return EntryKind.DIR
+    if stat.S_ISLNK(mode):
+        return EntryKind.SYMLINK
+    return EntryKind.OTHER
+
+
+def _name_key(raw_rel: str, rel_path: str) -> str | None:
+    """The hex of the raw names below the root when escaping changed them, else None."""
+    if not raw_rel or raw_rel == rel_path:
+        return None
+    return os.fsencode(raw_rel).hex()
+
+
+def _entry_is_dir(entry: os.DirEntry[str]) -> bool:
+    try:
+        return entry.is_dir(follow_symlinks=False)
+    except OSError:
+        return False
+
+
+def _lstat(entry: os.DirEntry[str]) -> os.stat_result:
+    # On Windows a DirEntry's stat leaves st_ino, st_nlink and st_dev at 0.
+    if sys.platform == "win32":
+        return os.lstat(entry.path)
+    return entry.stat(follow_symlinks=False)
+
+
+def _st_dev(_path: str, result: os.stat_result) -> int:
+    return result.st_dev
+
+
+def _is_reparse_point(result: os.stat_result) -> bool:
+    if sys.platform == "win32":
+        return bool(result.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+    return False
+
+
+def _ownership(result: os.stat_result, names: _NameCache) -> _Ownership:
+    if sys.platform == "win32":
+        return _Ownership()
+    return _Ownership(
+        mode=result.st_mode,
+        uid=result.st_uid,
+        gid=result.st_gid,
+        owner=names.user(result.st_uid),
+        group=names.group(result.st_gid),
+        ctime_ns=result.st_ctime_ns,
+    )
+
+
+def _win_fields(result: os.stat_result) -> _WinFields:
+    if sys.platform == "win32":
+        return _WinFields(win_attributes=result.st_file_attributes, reparse_tag=result.st_reparse_tag)
+    return _WinFields()
+
+
+def _birth_ns(result: os.stat_result) -> int | None:
+    value: object = getattr(result, "st_birthtime_ns", None)
+    return value if isinstance(value, int) else None
+
+
+def _link_target(os_path: str) -> str | None:
+    try:
+        return safe_text(os.readlink(os_path))
+    except OSError:
+        return None
+
+
+def _acl(os_path: str, kind: EntryKind, root: RootInfo) -> _Acl:
+    if Capability.ACL not in root.capabilities or kind not in {EntryKind.FILE, EntryKind.DIR}:
+        return _Acl()
+    raw = _read_acl_xattr(os_path)
+    if raw is None:
+        return _Acl()
+    return _Acl(hash=hashlib.sha256(raw).hexdigest(), text=format_posix_acl(raw))
+
+
+def _read_acl_xattr(os_path: str) -> bytes | None:
+    if sys.platform != "linux":
+        return None
+    try:
+        return os.getxattr(os_path, POSIX_ACL_XATTR, follow_symlinks=False)
+    except OSError:
+        return None
+
+
+def _user_name(uid: int) -> str | None:
+    if sys.platform == "win32":
+        return None
+    try:
+        return pwd.getpwuid(uid).pw_name
+    except KeyError:
+        return None
+
+
+def _group_name(gid: int) -> str | None:
+    if sys.platform == "win32":
+        return None
+    try:
+        return grp.getgrgid(gid).gr_name
+    except KeyError:
+        return None
+
+
+#: The walker every production caller uses: devices come from ``st_dev``.
+walk_files: WalkFiles = make_walker()
+
+
+__all__ = [
+    "POSIX_ACL_XATTR",
+    "make_walker",
+    "walk_files",
+]

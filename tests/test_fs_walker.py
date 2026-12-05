@@ -1,0 +1,287 @@
+"""The scandir walker of ``sysdelta.adapters.fs.walker``: rows, metadata, errors and memory."""
+
+from __future__ import annotations
+
+import gc
+import hashlib
+import os
+import stat
+import struct
+import sys
+import tracemalloc
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import pytest
+from fs_walk_helpers import make_files, root_of, walk_items, walk_records
+
+from sysdelta.adapters.fs.walker import make_walker, walk_files
+from sysdelta.application.models import WalkPlan
+from sysdelta.domain.enums import EntryKind, HashState
+from sysdelta.domain.paths import absolute_key
+
+if TYPE_CHECKING:
+    from sysdelta.application.ports import WalkFiles
+
+    # Static conformance: the adapters satisfy the port they implement.
+    _assert_walk_files: WalkFiles = walk_files
+    _assert_made_walker: WalkFiles = make_walker()
+
+_NO_SYMLINKS_ON_WINDOWS = pytest.mark.skipif(
+    sys.platform == "win32", reason="creating a symlink needs a privilege on Windows"
+)
+
+
+@pytest.mark.os_agnostic
+def test_the_root_row_comes_first_and_is_a_directory(tmp_path: Path) -> None:
+    make_files(tmp_path, "a.txt", "sub/b.txt")
+    items = walk_items(tmp_path)
+    os_path, record = items[0]
+    assert record.rel_path == "."
+    assert record.kind is EntryKind.DIR
+    assert os_path == root_of(tmp_path).os_path
+    assert record.error is None
+
+
+@pytest.mark.os_agnostic
+def test_files_directories_and_nested_entries_are_recorded_with_slash_paths(tmp_path: Path) -> None:
+    make_files(tmp_path, "top.txt", "sub/deep/file.txt")
+    records = walk_records(tmp_path)
+    assert set(records) == {".", "top.txt", "sub", "sub/deep", "sub/deep/file.txt"}
+    assert records["sub/deep/file.txt"].kind is EntryKind.FILE
+    assert records["sub/deep/file.txt"].size == 1
+    assert records["sub/deep"].kind is EntryKind.DIR
+    assert records["sub/deep"].size is None
+
+
+@pytest.mark.os_agnostic
+def test_every_row_carries_times_file_id_and_link_count(tmp_path: Path) -> None:
+    make_files(tmp_path, "f.txt")
+    record = walk_records(tmp_path)["f.txt"]
+    expected = os.lstat(tmp_path / "f.txt")
+    assert record.mtime_ns == expected.st_mtime_ns
+    assert record.atime_ns is not None
+    assert record.nlink == 1
+    assert record.file_id == str(expected.st_ino)
+
+
+@pytest.mark.os_agnostic
+def test_the_walker_sets_no_content_fields(tmp_path: Path) -> None:
+    make_files(tmp_path, "a.txt", "sub/b.txt")
+    records = walk_records(tmp_path)
+    assert set(records) == {".", "a.txt", "sub", "sub/b.txt"}
+    for record in records.values():
+        assert record.hash_state is HashState.NOT_APPLICABLE
+        assert record.content_hash is None
+        assert record.exe_type is None
+        assert record.text_content is None
+
+
+@pytest.mark.os_agnostic
+def test_each_item_carries_the_path_to_open(tmp_path: Path) -> None:
+    make_files(tmp_path, "a.txt", "sub/b.txt", "sub/deep/c.txt")
+    (tmp_path / "sub" / "b.txt").write_text("longer", encoding="utf-8")
+    files = [(os_path, record) for os_path, record in walk_items(tmp_path) if record.kind is EntryKind.FILE]
+    assert len(files) == 3
+    for os_path, record in files:
+        assert os.lstat(os_path).st_size == record.size
+
+
+@pytest.mark.os_agnostic
+@_NO_SYMLINKS_ON_WINDOWS
+def test_a_symlink_loop_is_recorded_once_and_not_followed(tmp_path: Path) -> None:
+    tree = tmp_path / "tree"
+    make_files(tree, "a.txt")
+    (tree / "loop").symlink_to(tree, target_is_directory=True)
+    records = walk_records(tree)
+    assert records["loop"].kind is EntryKind.SYMLINK
+    assert records["loop"].link_target == str(tree)
+    assert not [key for key in records if key.startswith("loop/")]
+
+
+@pytest.mark.os_agnostic
+@_NO_SYMLINKS_ON_WINDOWS
+def test_a_symlink_to_a_file_keeps_the_file_out_of_the_symlink_row(tmp_path: Path) -> None:
+    make_files(tmp_path, "real.txt")
+    (tmp_path / "link").symlink_to(tmp_path / "real.txt")
+    record = walk_records(tmp_path)["link"]
+    assert record.kind is EntryKind.SYMLINK
+    assert record.size is None
+
+
+@pytest.mark.os_posix
+def test_an_unlistable_directory_is_a_row_with_an_error_and_the_walk_goes_on(tmp_path: Path) -> None:
+    if sys.platform == "win32":  # narrows os.geteuid for the type checker; the marker skips it there
+        pytest.skip("Windows has no os.geteuid")
+    if os.geteuid() == 0:
+        pytest.skip("root reads through mode 000")
+    make_files(tmp_path, "locked/inside.txt", "sibling.txt")
+    locked = tmp_path / "locked"
+    locked.chmod(0)
+    try:
+        records = walk_records(tmp_path)
+    finally:
+        locked.chmod(stat.S_IRWXU)
+    assert records["locked"].kind is EntryKind.DIR
+    assert records["locked"].error == "PermissionError"
+    assert "locked/inside.txt" not in records
+    assert records["sibling.txt"].error is None
+
+
+@pytest.mark.os_posix
+def test_a_fifo_is_recorded_as_other(tmp_path: Path) -> None:
+    if sys.platform == "win32":  # narrows os.mkfifo for the type checker; the marker skips it there
+        pytest.skip("Windows has no os.mkfifo")
+    os.mkfifo(tmp_path / "pipe")
+    record = walk_records(tmp_path)["pipe"]
+    assert record.kind is EntryKind.OTHER
+    assert record.size is None
+    assert record.error is None
+
+
+@pytest.mark.os_posix
+def test_posix_metadata_is_recorded(tmp_path: Path) -> None:
+    make_files(tmp_path, "f.txt")
+    expected = os.lstat(tmp_path / "f.txt")
+    record = walk_records(tmp_path)["f.txt"]
+    assert record.mode == expected.st_mode
+    assert record.uid == expected.st_uid
+    assert record.gid == expected.st_gid
+    assert record.ctime_ns == expected.st_ctime_ns
+    assert record.nlink == expected.st_nlink
+    assert record.file_id == str(expected.st_ino)
+    assert record.win_attributes is None
+    assert record.reparse_tag is None
+
+
+@pytest.mark.os_windows
+def test_windows_metadata_is_recorded(tmp_path: Path) -> None:
+    make_files(tmp_path, "f.txt")
+    record = walk_records(tmp_path)["f.txt"]
+    assert record.win_attributes is not None
+    assert record.reparse_tag is not None
+    assert (record.mode, record.uid, record.gid, record.owner, record.group, record.ctime_ns) == (None,) * 6
+
+
+@pytest.mark.os_linux
+def test_an_undecodable_file_name_is_recorded_escaped(tmp_path: Path) -> None:
+    fd = os.open(os.fsencode(tmp_path) + b"/bad\xff", os.O_CREAT | os.O_WRONLY, 0o600)
+    os.close(fd)
+    make_files(tmp_path, "good.txt")
+    items = {record.rel_path: (os_path, record) for os_path, record in walk_items(tmp_path)}
+    os_path, record = items["bad\\udcff"]
+    assert os.lstat(os_path).st_size == 0
+    assert record.name_key == "626164ff"
+    assert items["good.txt"][1].name_key is None
+
+
+@pytest.mark.os_linux
+def test_a_child_of_an_undecodable_directory_has_a_name_key(tmp_path: Path) -> None:
+    directory = os.fsencode(tmp_path) + b"/d\xff"
+    # fsdecode keeps the undecodable byte as a surrogate, which mkdir encodes back to b"\xff".
+    Path(os.fsdecode(directory)).mkdir()
+    os.close(os.open(directory + b"/x", os.O_CREAT | os.O_WRONLY, 0o600))
+    records = walk_records(tmp_path)
+    assert records["d\\udcff"].name_key == "64ff"
+    assert records["d\\udcff/x"].name_key == "64ff2f78"
+
+
+_NO_ACL_REASON = (
+    "this filesystem does not store POSIX ACL xattrs, or the named user id is not mapped in this user namespace"
+)
+
+
+def _extended_acl(named_uid: int) -> bytes:
+    """An extended POSIX ACL xattr value (version 2); a three-entry ACL is folded into the mode."""
+    entries = (
+        (0x01, 6, 0xFFFFFFFF),
+        (0x02, 7, named_uid),
+        (0x04, 4, 0xFFFFFFFF),
+        (0x10, 7, 0xFFFFFFFF),
+        (0x20, 4, 0xFFFFFFFF),
+    )
+    return struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *entry) for entry in entries)
+
+
+def _assert_acl_recorded(tmp_path: Path, named_uid: int) -> None:
+    if sys.platform != "linux":  # narrows os.setxattr for the type checker; the marker skips it elsewhere
+        pytest.skip("POSIX ACL xattrs are read on Linux only")
+    make_files(tmp_path, "acl.txt", "plain.txt")
+    target = tmp_path / "acl.txt"
+    try:
+        os.setxattr(target, "system.posix_acl_access", _extended_acl(named_uid))
+        stored = os.getxattr(target, "system.posix_acl_access")
+    except OSError:
+        pytest.skip(_NO_ACL_REASON)
+    records = walk_records(tmp_path)
+    assert records["acl.txt"].acl_hash == hashlib.sha256(stored).hexdigest()
+    assert records["acl.txt"].acl_text == f"u::rw-,u:{named_uid}:rwx,g::r--,m::rwx,o::r--"
+    assert (records["plain.txt"].acl_hash, records["plain.txt"].acl_text) == (None, None)
+
+
+@pytest.mark.os_linux
+def test_a_posix_acl_is_hashed_and_rendered(tmp_path: Path) -> None:
+    _assert_acl_recorded(tmp_path, 12345)
+
+
+@pytest.mark.os_linux
+def test_a_posix_acl_naming_the_current_user_is_hashed_and_rendered(tmp_path: Path) -> None:
+    # The id of the running user is mapped in every user namespace the test can run in, so
+    # this arm runs where an unmapped id 12345 makes the kernel refuse the xattr.
+    if sys.platform != "linux":  # narrows os.getuid for the type checker; the marker skips it elsewhere
+        pytest.skip("POSIX ACL xattrs are read on Linux only")
+    _assert_acl_recorded(tmp_path, os.getuid())
+
+
+@pytest.mark.os_agnostic
+def test_one_file_system_records_a_foreign_directory_without_descending(tmp_path: Path) -> None:
+    tree = tmp_path / "tree"
+    make_files(tree, "other/inside.txt", "home/kept.txt")
+    other = str(tree / "other")
+
+    def device_of(path: str, result: os.stat_result) -> int:
+        return result.st_dev + 1 if path == other else result.st_dev
+
+    walker = make_walker(device_of=device_of)
+    records = walk_records(tree, walker=walker, plan=WalkPlan(one_file_system=True))
+    assert records["other"].kind is EntryKind.DIR
+    assert "other/inside.txt" not in records
+    assert "home/kept.txt" in records
+    assert "other/inside.txt" in walk_records(tree, walker=walker)
+
+
+@pytest.mark.os_agnostic
+def test_skip_keys_remove_an_entry(tmp_path: Path) -> None:
+    make_files(tmp_path, "out.sdsnap", "keep.txt", "skipdir/inner.txt")
+    root = root_of(tmp_path)
+    keys = frozenset(
+        absolute_key(str(tmp_path / name), case_insensitive=root.case_insensitive) for name in ("out.sdsnap", "skipdir")
+    )
+    records = walk_records(tmp_path, plan=WalkPlan(skip_keys=keys))
+    assert "out.sdsnap" not in records
+    assert "skipdir" not in records
+    assert "skipdir/inner.txt" not in records
+    assert "keep.txt" in records
+
+
+@pytest.mark.os_agnostic
+def test_pending_work_does_not_grow_with_the_file_count(tmp_path: Path) -> None:
+    make_files(tmp_path / "warm", "a.txt", "s/b.txt")
+    for _ in walk_files(root_of(tmp_path / "warm"), plan=WalkPlan()):
+        pass
+    big = tmp_path / "big"
+    big.mkdir()
+    for number in range(2000):
+        (big / f"file-{number:05d}.txt").write_bytes(b"")
+    root = root_of(big)
+    gc.collect()
+    tracemalloc.start()
+    try:
+        count = 0
+        for _ in walk_files(root, plan=WalkPlan()):
+            count += 1
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert count == 2001
+    assert peak < 2 * 1024 * 1024
