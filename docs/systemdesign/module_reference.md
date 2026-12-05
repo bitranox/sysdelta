@@ -222,7 +222,7 @@ to stdout, and nothing else:
 ```
 
 `error.type` is the exception's class name. Warning codes are `output_inside_root`,
-`signatures_unavailable`, `entry_errors` (from `snap`, in that order) and `unpaired_root` (from
+`signatures_unavailable`, `mounts_skipped`, `entry_errors` (from `snap`, in that order) and `unpaired_root` (from
 `diff`, one per root label present in one snapshot only, in ascending label order). Without
 `--json`, each warning is one `Warning: <message>` line on stderr and a failure is one
 `Error: <message>` line on stderr. A usage error (exit 2) and a configuration error (exit 78)
@@ -375,7 +375,9 @@ are written in batches of `[snapshot] batch_rows`, and a batch is also written o
 text reaches 64 MiB, whichever comes first.
 
 Warnings: `output_inside_root` (the output lies below a scanned root, so writing it changes what
-is examined), `signatures_unavailable`, `entry_errors` (N entries could not be read).
+is examined), `signatures_unavailable`, `mounts_skipped` (with `--one-file-system`, or `--system`
+on POSIX: N directories lie on another filesystem; each is recorded as a row but nothing below
+it is, and the warning names the first three), `entry_errors` (N entries could not be read).
 
 Human output, for example:
 

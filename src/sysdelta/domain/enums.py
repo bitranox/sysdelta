@@ -270,6 +270,7 @@ class NoticeCode(StrEnum):
         SIGNATURES_UNAVAILABLE: Signatures were requested but cannot be read here.
         UNPAIRED_ROOT: A root label exists in only one of the two snapshots.
         ENTRY_ERRORS: Some entries could not be read.
+        MOUNTS_SKIPPED: Directories on another filesystem were recorded but not descended into.
 
     Example:
         >>> NoticeCode.ENTRY_ERRORS.value
@@ -280,6 +281,7 @@ class NoticeCode(StrEnum):
     SIGNATURES_UNAVAILABLE = "signatures_unavailable"
     UNPAIRED_ROOT = "unpaired_root"
     ENTRY_ERRORS = "entry_errors"
+    MOUNTS_SKIPPED = "mounts_skipped"
 
 
 __all__ = [

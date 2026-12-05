@@ -60,7 +60,7 @@ PINNED_ENUM_VALUES: tuple[tuple[type[StrEnum], tuple[str, ...]], ...] = (
     (StoreKind, ("snapshot", "diff")),
     (
         NoticeCode,
-        ("output_inside_root", "signatures_unavailable", "unpaired_root", "entry_errors"),
+        ("output_inside_root", "signatures_unavailable", "unpaired_root", "entry_errors", "mounts_skipped"),
     ),
 )
 

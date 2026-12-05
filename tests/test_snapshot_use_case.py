@@ -23,7 +23,7 @@ from sysdelta.domain.errors import DuplicateRootLabelError, OutputExistsError
 from sysdelta.domain.records import FileRecord, RootInfo, SnapshotMeta
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Callable, Iterator, Sequence
 
     from sysdelta.application.ports import SnapshotSink
 
@@ -73,6 +73,7 @@ class Harness:
     text: str | None = None
     errors_every: int = 0
     size: int = 1
+    boundaries: tuple[str, ...] = ()
     produced: list[int] = field(default_factory=lambda: [0])
     created: list[tuple[Path, bool]] = field(default_factory=list[tuple[Path, bool]])
     walked: list[WalkPlan] = field(default_factory=list[WalkPlan])
@@ -92,8 +93,12 @@ class Harness:
             capabilities=frozenset(),
         )
 
-    def walk_files(self, root: RootInfo, *, plan: WalkPlan) -> Iterator[tuple[str, FileRecord]]:
+    def walk_files(
+        self, root: RootInfo, *, plan: WalkPlan, on_boundary: Callable[[str], None]
+    ) -> Iterator[tuple[str, FileRecord]]:
         self.walked.append(plan)
+        for boundary in self.boundaries:
+            on_boundary(f"{root.os_path}/{boundary}")
         for index in range(self.records_per_root):
             if self.interrupt_after is not None and index == self.interrupt_after:
                 raise KeyboardInterrupt
@@ -313,6 +318,40 @@ def test_notices_come_in_the_pinned_order() -> None:
     )
     assert result.notices[2].message == "4 entries could not be read; see the error column"
     assert [(summary.entries, summary.errors) for summary in result.roots] == [(20, 4)]
+
+
+@pytest.mark.os_agnostic
+def test_directories_on_another_filesystem_are_counted_in_one_notice_before_entry_errors() -> None:
+    harness = Harness(errors_every=5, records_per_root=20, boundaries=("home", "boot/efi", "srv", "var/lib/x"))
+    request = SnapshotRequest(
+        output=cast("Path", PurePosixPath("/opt/out.sdsnap")),
+        roots=(RootRequest(path="/opt/tree", label="a"), RootRequest(path="/opt/two", label="b")),
+        tool_version="1",
+        signatures=True,
+        one_file_system=True,
+    )
+
+    result = take_snapshot(request, ports=harness.ports())
+
+    assert [notice.code for notice in result.notices] == [
+        NoticeCode.SIGNATURES_UNAVAILABLE,
+        NoticeCode.MOUNTS_SKIPPED,
+        NoticeCode.ENTRY_ERRORS,
+    ]
+    assert result.notices[1].message == (
+        "8 directories lie on another filesystem and were not descended into: /opt/tree/home, "
+        "/opt/tree/boot/efi, /opt/tree/srv and 5 more; give each filesystem as its own --path root "
+        "to include it"
+    )
+
+
+@pytest.mark.os_agnostic
+def test_no_mount_notice_when_every_directory_was_descended_into() -> None:
+    harness = Harness(records_per_root=3)
+
+    result = take_snapshot(_request(one_file_system=True), ports=harness.ports())
+
+    assert NoticeCode.MOUNTS_SKIPPED not in [notice.code for notice in result.notices]
 
 
 @pytest.mark.os_agnostic

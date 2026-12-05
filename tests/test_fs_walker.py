@@ -257,6 +257,26 @@ def test_one_file_system_records_a_foreign_directory_without_descending(tmp_path
 
 
 @pytest.mark.os_agnostic
+def test_one_file_system_reports_each_directory_it_does_not_descend_into(tmp_path: Path) -> None:
+    tree = tmp_path / "tree"
+    make_files(tree, "other/inside.txt", "deep/mnt/x.txt", "home/kept.txt")
+    foreign = {str(tree / "other"), str(tree / "deep" / "mnt")}
+
+    def device_of(path: str, result: os.stat_result) -> int:
+        return result.st_dev + 1 if path in foreign else result.st_dev
+
+    walker = make_walker(device_of=device_of)
+    reported: list[str] = []
+    items = list(walker(root_of(tree), plan=WalkPlan(one_file_system=True), on_boundary=reported.append))
+
+    assert sorted(reported) == sorted(foreign)
+    assert len(items) == len(walk_records(tree, walker=walker, plan=WalkPlan(one_file_system=True)))
+    unrestricted: list[str] = []
+    list(walker(root_of(tree), plan=WalkPlan(), on_boundary=unrestricted.append))
+    assert unrestricted == []
+
+
+@pytest.mark.os_agnostic
 def test_skip_keys_remove_an_entry(tmp_path: Path) -> None:
     make_files(tmp_path, "out.sdsnap", "keep.txt", "skipdir/inner.txt")
     root = root_of(tmp_path)
@@ -273,7 +293,7 @@ def test_skip_keys_remove_an_entry(tmp_path: Path) -> None:
 @pytest.mark.os_agnostic
 def test_pending_work_does_not_grow_with_the_file_count(tmp_path: Path) -> None:
     make_files(tmp_path / "warm", "a.txt", "s/b.txt")
-    for _ in walk_files(root_of(tmp_path / "warm"), plan=WalkPlan()):
+    for _ in walk_files(root_of(tmp_path / "warm"), plan=WalkPlan(), on_boundary=lambda _path: None):
         pass
     big = tmp_path / "big"
     big.mkdir()
@@ -284,7 +304,7 @@ def test_pending_work_does_not_grow_with_the_file_count(tmp_path: Path) -> None:
     tracemalloc.start()
     try:
         count = 0
-        for _ in walk_files(root, plan=WalkPlan()):
+        for _ in walk_files(root, plan=WalkPlan(), on_boundary=lambda _path: None):
             count += 1
         _, peak = tracemalloc.get_traced_memory()
     finally:

@@ -15,7 +15,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping, Sequence
+    from collections.abc import Callable, Iterator, Mapping, Sequence
     from pathlib import Path
 
     from lib_layered_config import Config
@@ -74,9 +74,15 @@ class DescribeRoot(Protocol):
 
 
 class WalkFiles(Protocol):
-    """Yield ``(os_path, record)`` for the root and every entry below it the plan keeps."""
+    """Yield ``(os_path, record)`` for the root and every entry below it the plan keeps.
 
-    def __call__(self, root: RootInfo, *, plan: WalkPlan) -> Iterator[tuple[str, FileRecord]]: ...
+    ``on_boundary`` is called with the path of each directory the walk records but does not
+    descend into because ``plan.one_file_system`` is set and it lies on another filesystem.
+    """
+
+    def __call__(
+        self, root: RootInfo, *, plan: WalkPlan, on_boundary: Callable[[str], None]
+    ) -> Iterator[tuple[str, FileRecord]]: ...
 
 
 class ReadContent(Protocol):

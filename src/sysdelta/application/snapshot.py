@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING, Final, Generic, TypeVar
 
 from ..domain.enums import NoticeCode
 from ..domain.errors import DuplicateRootLabelError
-from ..domain.paths import absolute_key
+from ..domain.paths import absolute_key, safe_text
 from ..domain.records import SnapshotMeta, SnapshotOptions
 from .models import ContentPlan, Notice, RootSummary, SnapshotResult, WalkPlan
 
@@ -59,6 +59,8 @@ IN_FLIGHT_TEXT_MAX_BYTES: Final = BATCH_TEXT_MAX_BYTES
 _LINUX_ATIME_POLICY: Final = "o_noatime_where_permitted"
 _OTHER_ATIME_POLICY: Final = "not_guaranteed"
 _SIGNATURES_MESSAGE: Final = "signature status is not available from this source yet; it is recorded as not comparable"
+#: How many of the directories not descended into the ``MOUNTS_SKIPPED`` notice names.
+BOUNDARY_EXAMPLES: Final = 3
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -210,6 +212,56 @@ class ReadWindow(Generic[_T]):
         return entry
 
 
+class BoundaryTally:
+    """Counts the directories a walk did not descend into, keeping the first few paths.
+
+    Memory stays bounded whatever the number of mount points: only
+    :data:`BOUNDARY_EXAMPLES` paths are kept.
+
+    Example:
+        >>> tally = BoundaryTally()
+        >>> for path in ("/a", "/b", "/c", "/d"):
+        ...     tally.add(path)
+        >>> tally.count, tally.examples
+        (4, ('/a', '/b', '/c'))
+    """
+
+    def __init__(self) -> None:
+        """Start with nothing counted."""
+        self.count = 0
+        self._examples: list[str] = []
+
+    @property
+    def examples(self) -> tuple[str, ...]:
+        """The first paths reported, at most :data:`BOUNDARY_EXAMPLES`."""
+        return tuple(self._examples)
+
+    def add(self, path: str) -> None:
+        """Count one directory not descended into.
+
+        Args:
+            path: The directory's path as the walk spells it.
+        """
+        self.count += 1
+        if len(self._examples) < BOUNDARY_EXAMPLES:
+            self._examples.append(safe_text(path))
+
+
+def _boundary_notice(tally: BoundaryTally) -> Notice:
+    """The ``MOUNTS_SKIPPED`` notice: how many directories, the first few of them."""
+    subject = "1 directory lies" if tally.count == 1 else f"{tally.count} directories lie"
+    named = ", ".join(tally.examples)
+    rest = tally.count - len(tally.examples)
+    more = f" and {rest} more" if rest else ""
+    return Notice(
+        code=NoticeCode.MOUNTS_SKIPPED,
+        message=(
+            f"{subject} on another filesystem and were not descended into: {named}{more}; "
+            "give each filesystem as its own --path root to include it"
+        ),
+    )
+
+
 def _utc_now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
@@ -250,6 +302,7 @@ class _RootWalker:
         self._ports = ports
         self._sink = sink
         self._stop = threading.Event()
+        self.boundaries = BoundaryTally()
         self._window = 2 * request.hash_workers
         self._keep_text_under = request.keep_text_under
         self._content_plan = ContentPlan(
@@ -293,7 +346,9 @@ class _RootWalker:
         root_id = self._sink.add_root(info)
         writer = _BatchWriter(self._sink, root_id=root_id, max_rows=self._request.batch_rows)
         pending: ReadWindow[Future[FileRecord]] = ReadWindow(max_entries=self._window)
-        for os_path, record in self._ports.walk_files(info, plan=self._walk_plan(info)):
+        for os_path, record in self._ports.walk_files(
+            info, plan=self._walk_plan(info), on_boundary=self.boundaries.add
+        ):
             text_bytes = self._keepable_text(record)
             while pending.needs_room(text_bytes=text_bytes):
                 writer.add(_collect(pending))
@@ -331,7 +386,9 @@ class _BatchWriter:
             self._sink.add_files(self._root_id, self._batch.take())
 
 
-def _notices(request: SnapshotRequest, summaries: Sequence[RootSummary]) -> tuple[Notice, ...]:
+def _notices(
+    request: SnapshotRequest, summaries: Sequence[RootSummary], *, boundaries: BoundaryTally
+) -> tuple[Notice, ...]:
     """The run's warnings, in the pinned order."""
     notices: list[Notice] = []
     output = str(request.output)
@@ -348,6 +405,8 @@ def _notices(request: SnapshotRequest, summaries: Sequence[RootSummary]) -> tupl
         )
     if request.signatures:
         notices.append(Notice(code=NoticeCode.SIGNATURES_UNAVAILABLE, message=_SIGNATURES_MESSAGE))
+    if boundaries.count:
+        notices.append(_boundary_notice(boundaries))
     errors = sum(summary.errors for summary in summaries)
     if errors:
         notices.append(
@@ -449,7 +508,7 @@ def take_snapshot(request: SnapshotRequest, *, ports: SnapshotPorts) -> Snapshot
     try:
         walker = _RootWalker(request, ports, sink=sink)
         summaries = _walk_all(walker, infos, workers=request.hash_workers)
-        notices = _notices(request, summaries)
+        notices = _notices(request, summaries, boundaries=walker.boundaries)
         finished_utc = _utc_now()
         sink.finish(_meta(request, facts, sink=sink, finished_utc=finished_utc))
     except BaseException:
@@ -467,7 +526,9 @@ def take_snapshot(request: SnapshotRequest, *, ports: SnapshotPorts) -> Snapshot
 
 __all__ = [
     "BATCH_TEXT_MAX_BYTES",
+    "BOUNDARY_EXAMPLES",
     "IN_FLIGHT_TEXT_MAX_BYTES",
+    "BoundaryTally",
     "ReadWindow",
     "RecordBatch",
     "SnapshotPorts",

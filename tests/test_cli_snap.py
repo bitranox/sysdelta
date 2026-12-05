@@ -582,3 +582,34 @@ def test_an_error_while_listing_a_directory_is_counted_and_the_run_succeeds(
     records = _records(output)
     assert records["sub"].error == "OSError"
     assert records["a.txt"].error is None
+
+
+@pytest.mark.os_agnostic
+def test_a_directory_on_another_filesystem_is_kept_as_a_row_and_warned(
+    cli_runner: CliRunner, tree: Path, output: Path
+) -> None:
+    (tree / "mnt").mkdir()
+    (tree / "mnt" / "hidden.txt").write_text("not walked\n", encoding="utf-8")
+    foreign = str(tree / "mnt")
+
+    def device_of(path: str, result: os.stat_result) -> int:
+        return result.st_dev + 1 if path == foreign else result.st_dev
+
+    ports = SnapshotPorts(
+        describe_root=describe_root,
+        walk_files=make_walker(device_of=device_of),
+        read_content=read_content,
+        create_snapshot=create_snapshot,
+        host_facts=host_facts,
+    )
+    services = dataclasses.replace(build_testing(), take_snapshot=functools.partial(take_snapshot, ports=ports))
+
+    args = ("-o", str(output), "--path", str(tree), "--one-file-system", "--json")
+    result = _snap(cli_runner, *args, obj=lambda: services)
+
+    assert result.exit_code == 0, result.output
+    assert _codes(result) == ["mounts_skipped"]
+    assert foreign in _envelope(result)["warnings"][0]["message"]
+    records = _records(output)
+    assert records["mnt"].error is None
+    assert "mnt/hidden.txt" not in records

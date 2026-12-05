@@ -40,6 +40,10 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   runs on one output never share a file; the file is created with mode 0600 on POSIX, and refuse an output that is a directory or not a
   regular file (even with `--force`); `diff` and `export` also refuse an output that is one of
   their input files.
+- `snap` with `--one-file-system` (implied by `--system` on POSIX) reports the directories it did
+  not descend into because they lie on another filesystem (a separate `/home` partition, a
+  btrfs subvolume, the macOS Data volume) in one `mounts_skipped` warning naming their count and
+  the first three, instead of leaving them out silently.
 
 ### Changed
 

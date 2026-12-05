@@ -120,6 +120,7 @@ class _Walk:
     list_directory: ListDirectory
     root_device: int | None
     names: _NameCache
+    on_boundary: Callable[[str], None]
 
     def is_excluded(self, os_path: str, raw_rel: str, *, is_dir: bool) -> bool:
         if self.plan.skip_keys and (
@@ -132,9 +133,13 @@ class _Walk:
         return self.parser.match(os.path.join(self.root.os_path, below), is_dir=is_dir)
 
     def descends_into(self, os_path: str, result: os.stat_result) -> bool:
+        """Whether the walk enters the directory at *os_path*; a filesystem boundary is reported."""
         if _is_reparse_point(result):
             return False
-        return self.root_device is None or self.device_of(os_path, result) == self.root_device
+        if self.root_device is None or self.device_of(os_path, result) == self.root_device:
+            return True
+        self.on_boundary(os_path)
+        return False
 
 
 def make_walker(*, device_of: DeviceOf | None = None, list_directory: ListDirectory | None = None) -> WalkFiles:
@@ -158,7 +163,7 @@ def make_walker(*, device_of: DeviceOf | None = None, list_directory: ListDirect
     chosen: DeviceOf = device_of if device_of is not None else _st_dev
     lister: ListDirectory = list_directory if list_directory is not None else _scandir
 
-    def walk(root: RootInfo, *, plan: WalkPlan) -> Iterator[tuple[str, FileRecord]]:
+    def walk(root: RootInfo, *, plan: WalkPlan, on_boundary: Callable[[str], None]) -> Iterator[tuple[str, FileRecord]]:
         """Yield ``(os_path, record)`` for the root and every entry below it the plan keeps.
 
         A directory's row comes after its own entries, so the root's row (followed if it is a
@@ -170,18 +175,25 @@ def make_walker(*, device_of: DeviceOf | None = None, list_directory: ListDirect
         Args:
             root: The root to walk.
             plan: Excludes, keys to skip and whether to stay on the root's filesystem.
+            on_boundary: Called with the path of each directory recorded but not descended
+                into because it lies on another filesystem than the root.
 
         Returns:
             A generator of the entry's real path as the operating system spells it and its record;
             nothing is read before the first item is requested.
         """
-        return _walk_root(root, plan=plan, device_of=chosen, list_directory=lister)
+        return _walk_root(root, plan=plan, device_of=chosen, list_directory=lister, on_boundary=on_boundary)
 
     return walk
 
 
 def _walk_root(
-    root: RootInfo, *, plan: WalkPlan, device_of: DeviceOf, list_directory: ListDirectory
+    root: RootInfo,
+    *,
+    plan: WalkPlan,
+    device_of: DeviceOf,
+    list_directory: ListDirectory,
+    on_boundary: Callable[[str], None],
 ) -> Iterator[tuple[str, FileRecord]]:
     try:
         result = os.stat(root.os_path)
@@ -196,6 +208,7 @@ def _walk_root(
         list_directory=list_directory,
         root_device=device_of(root.os_path, result) if plan.one_file_system else None,
         names=_NameCache(),
+        on_boundary=on_boundary,
     )
     record = _describe(walk, root.os_path, "", result)
     if record.kind is not EntryKind.DIR:
