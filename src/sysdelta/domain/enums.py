@@ -1,8 +1,13 @@
-"""Type-safe domain enums for output formats and deployment targets."""
+"""Type-safe domain enums: CLI choices and the snapshot and diff vocabulary.
+
+The vocabulary enums are :class:`enum.StrEnum`, so a member's string form is its value on
+every Python version. Their values are written to snapshot and diff stores and to JSON
+output, so a value never changes once released; declaration order is the reporting order.
+"""
 
 from __future__ import annotations
 
-from enum import Enum
+from enum import Enum, StrEnum
 
 
 class OutputFormat(str, Enum):
@@ -49,7 +54,246 @@ class DeployTarget(str, Enum):
     USER = "user"
 
 
+class EntryKind(StrEnum):
+    """Kind of a filesystem entry recorded in a snapshot.
+
+    Attributes:
+        FILE: A regular file.
+        DIR: A directory.
+        SYMLINK: A symbolic link (recorded, never followed).
+        OTHER: Anything else: device, FIFO, socket.
+
+    Example:
+        >>> str(EntryKind.SYMLINK)
+        'symlink'
+    """
+
+    FILE = "file"
+    DIR = "dir"
+    SYMLINK = "symlink"
+    OTHER = "other"
+
+
+class HashAlgorithm(StrEnum):
+    """Content hash algorithm a snapshot was taken with.
+
+    Attributes:
+        SHA256: SHA-256 from the standard library.
+        XXH3: The non-cryptographic XXH3 128-bit hash.
+        BLAKE3: The BLAKE3 hash.
+        NONE: Content hashing disabled.
+
+    Example:
+        >>> HashAlgorithm("xxh3") is HashAlgorithm.XXH3
+        True
+    """
+
+    SHA256 = "sha256"
+    XXH3 = "xxh3"
+    BLAKE3 = "blake3"
+    NONE = "none"
+
+
+class HashState(StrEnum):
+    """Why an entry does or does not carry a content hash.
+
+    Attributes:
+        HASHED: The content was read and hashed.
+        DISABLED: Hashing was switched off for the snapshot.
+        SKIPPED_SIZE: The file is larger than the configured hash size limit.
+        NOT_APPLICABLE: The entry has no content to hash (directory, symlink, other).
+        ERROR: Reading the content failed.
+
+    Example:
+        >>> HashState.SKIPPED_SIZE.value
+        'skipped_size'
+    """
+
+    HASHED = "hashed"
+    DISABLED = "disabled"
+    SKIPPED_SIZE = "skipped_size"
+    NOT_APPLICABLE = "not_applicable"
+    ERROR = "error"
+
+
+class SourceKind(StrEnum):
+    """Where the entries of a snapshot root were read from.
+
+    Attributes:
+        LIVE: The running system the tool executes on.
+        PATH: A directory tree named by path (for example a mounted image).
+
+    Example:
+        >>> SourceKind.LIVE.value
+        'live'
+    """
+
+    LIVE = "live"
+    PATH = "path"
+
+
+class Capability(StrEnum):
+    """A metadata field a snapshot root can provide.
+
+    A field whose capability a root lacks is stored as NULL and compared as not comparable.
+
+    Attributes:
+        MODE: POSIX permission and type bits.
+        OWNER: Owner and group (ids and names).
+        CTIME: Inode change time.
+        FILE_ID: Inode number or Windows file id.
+        NLINK: Hard link count.
+        WIN_ATTRIBUTES: Windows file attributes and reparse tag.
+        BIRTH_TIME: Creation time.
+        ACL: Access control list.
+        SIGNATURE: Executable code signature.
+
+    Example:
+        >>> Capability.WIN_ATTRIBUTES.value
+        'win_attributes'
+    """
+
+    MODE = "mode"
+    OWNER = "owner"
+    CTIME = "ctime"
+    FILE_ID = "file_id"
+    NLINK = "nlink"
+    WIN_ATTRIBUTES = "win_attributes"
+    BIRTH_TIME = "birth_time"
+    ACL = "acl"
+    SIGNATURE = "signature"
+
+
+class ExeType(StrEnum):
+    """Executable format detected from a file's first bytes.
+
+    Attributes:
+        PE: Windows Portable Executable.
+        ELF: Executable and Linkable Format.
+        MACHO: Mach-O, thin or fat.
+        SCRIPT: A text file starting with a ``#!`` line.
+
+    Example:
+        >>> ExeType.MACHO.value
+        'macho'
+    """
+
+    PE = "pe"
+    ELF = "elf"
+    MACHO = "macho"
+    SCRIPT = "script"
+
+
+class DiffCategory(StrEnum):
+    """Category of one difference between two snapshots.
+
+    Declaration order is the order in which reports list the categories.
+
+    Attributes:
+        ADDED: The entry exists only in the new snapshot.
+        DELETED: The entry exists only in the old snapshot.
+        MODIFIED: The content changed.
+        SILENT: The content changed while size and modification time stayed the same.
+        METADATA: Only metadata changed.
+        TYPE_CHANGED: The entry kind changed (for example file to directory).
+        SELF: The change is the tool's own footprint.
+
+    Example:
+        >>> [category.value for category in DiffCategory][:2]
+        ['added', 'deleted']
+    """
+
+    ADDED = "added"
+    DELETED = "deleted"
+    MODIFIED = "modified"
+    SILENT = "silent"
+    METADATA = "metadata"
+    TYPE_CHANGED = "type_changed"
+    SELF = "self"
+
+
+class IncludeGroup(StrEnum):
+    """A group of differences hidden by default that a user can include.
+
+    Attributes:
+        NOISE: Changes that carry no information (for example access times).
+        VOLATILE: Changes under paths that change constantly (caches, logs).
+        SELF: Changes the tool itself caused.
+
+    Example:
+        >>> IncludeGroup("volatile") is IncludeGroup.VOLATILE
+        True
+    """
+
+    NOISE = "noise"
+    VOLATILE = "volatile"
+    SELF = "self"
+
+
+class ExportFormat(StrEnum):
+    """File format of an export.
+
+    Attributes:
+        CSV: Comma-separated values with a header row.
+        JSONL: One JSON object per line.
+
+    Example:
+        >>> ExportFormat.JSONL.value
+        'jsonl'
+    """
+
+    CSV = "csv"
+    JSONL = "jsonl"
+
+
+class StoreKind(StrEnum):
+    """Kind of a sysdelta store file.
+
+    Attributes:
+        SNAPSHOT: A snapshot store (``.sdsnap``).
+        DIFF: A diff store (``.sddiff``).
+
+    Example:
+        >>> StoreKind.DIFF.value
+        'diff'
+    """
+
+    SNAPSHOT = "snapshot"
+    DIFF = "diff"
+
+
+class NoticeCode(StrEnum):
+    """Code of a warning a command reports beside its result.
+
+    Attributes:
+        OUTPUT_INSIDE_ROOT: The output file lies inside a snapshotted root.
+        SIGNATURES_UNAVAILABLE: Signatures were requested but cannot be read here.
+        UNPAIRED_ROOT: A root label exists in only one of the two snapshots.
+        ENTRY_ERRORS: Some entries could not be read.
+
+    Example:
+        >>> NoticeCode.ENTRY_ERRORS.value
+        'entry_errors'
+    """
+
+    OUTPUT_INSIDE_ROOT = "output_inside_root"
+    SIGNATURES_UNAVAILABLE = "signatures_unavailable"
+    UNPAIRED_ROOT = "unpaired_root"
+    ENTRY_ERRORS = "entry_errors"
+
+
 __all__ = [
+    "Capability",
     "DeployTarget",
+    "DiffCategory",
+    "EntryKind",
+    "ExeType",
+    "ExportFormat",
+    "HashAlgorithm",
+    "HashState",
+    "IncludeGroup",
+    "NoticeCode",
     "OutputFormat",
+    "SourceKind",
+    "StoreKind",
 ]
