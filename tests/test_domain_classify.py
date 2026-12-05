@@ -1,0 +1,285 @@
+"""Diff classification of one entry pair, the self rule and the summary counts."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+import pytest
+
+from sysdelta.domain.classify import (
+    CAPABILITY_FIELDS,
+    Classification,
+    classify_pair,
+    explains_as_self,
+    summarise,
+)
+from sysdelta.domain.enums import Capability, DiffCategory, EntryKind, HashState, IncludeGroup
+from sysdelta.domain.records import FileRecord
+
+NO_CAPABILITIES: frozenset[Capability] = frozenset()
+NO_GROUPS: frozenset[IncludeGroup] = frozenset()
+
+
+def rec(**overrides: object) -> FileRecord:
+    """Return a hashed regular file, with *overrides* applied."""
+    base = FileRecord(
+        rel_path="a/file.txt",
+        kind=EntryKind.FILE,
+        size=10,
+        mode=0o100644,
+        mtime_ns=1_000,
+        ctime_ns=1_000,
+        atime_ns=1_000,
+        hash_state=HashState.HASHED,
+        content_hash="aa",
+    )
+    return replace(base, **overrides)
+
+
+def classify(
+    old: FileRecord | None,
+    new: FileRecord | None,
+    *,
+    comparable: frozenset[Capability] = NO_CAPABILITIES,
+    hashes_comparable: bool = True,
+) -> Classification | None:
+    return classify_pair(old, new, comparable=comparable, hashes_comparable=hashes_comparable)
+
+
+@pytest.mark.os_agnostic
+def test_added_and_deleted_have_no_changed_fields() -> None:
+    added = classify(None, rec())
+    deleted = classify(rec(), None)
+    assert added == Classification(category=DiffCategory.ADDED, changed=(), noise=False)
+    assert deleted == Classification(category=DiffCategory.DELETED, changed=(), noise=False)
+
+
+@pytest.mark.os_agnostic
+def test_both_sides_missing_is_a_programming_error() -> None:
+    with pytest.raises(ValueError, match="both sides"):
+        classify(None, None)
+
+
+@pytest.mark.os_agnostic
+def test_a_kind_change_wins_over_every_other_difference() -> None:
+    old = rec()
+    new = rec(kind=EntryKind.DIR, size=None, mtime_ns=2_000, hash_state=HashState.NOT_APPLICABLE)
+    result = classify(old, new)
+    assert result == Classification(category=DiffCategory.TYPE_CHANGED, changed=("kind",), noise=False)
+
+
+@pytest.mark.os_agnostic
+def test_content_change_with_new_mtime_is_modified() -> None:
+    result = classify(rec(), rec(content_hash="bb", mtime_ns=2_000))
+    assert result == Classification(category=DiffCategory.MODIFIED, changed=("content_hash", "mtime_ns"), noise=False)
+
+
+@pytest.mark.os_agnostic
+def test_content_change_with_the_same_mtime_is_silent() -> None:
+    result = classify(rec(), rec(content_hash="bb"))
+    assert result == Classification(category=DiffCategory.SILENT, changed=("content_hash",), noise=False)
+
+
+@pytest.mark.os_agnostic
+def test_a_size_change_alone_counts_as_content() -> None:
+    old = rec(hash_state=HashState.DISABLED, content_hash=None)
+    new = rec(hash_state=HashState.DISABLED, content_hash=None, size=11)
+    result = classify(old, new)
+    assert result == Classification(category=DiffCategory.SILENT, changed=("size",), noise=False)
+
+
+@pytest.mark.os_agnostic
+def test_hashes_are_ignored_when_not_comparable() -> None:
+    assert classify(rec(), rec(content_hash="bb"), hashes_comparable=False) is None
+
+
+@pytest.mark.os_agnostic
+def test_a_hash_is_ignored_when_one_side_was_not_hashed() -> None:
+    new = rec(hash_state=HashState.SKIPPED_SIZE, content_hash="bb")
+    assert classify(rec(), new) is None
+
+
+@pytest.mark.os_agnostic
+def test_an_mtime_change_alone_is_metadata_and_not_noise() -> None:
+    result = classify(rec(), rec(mtime_ns=2_000))
+    assert result == Classification(category=DiffCategory.METADATA, changed=("mtime_ns",), noise=False)
+
+
+@pytest.mark.os_agnostic
+def test_an_atime_change_alone_is_noise() -> None:
+    result = classify(rec(), rec(atime_ns=2_000))
+    assert result == Classification(category=DiffCategory.METADATA, changed=("atime_ns",), noise=True)
+
+
+@pytest.mark.os_agnostic
+def test_atime_plus_ctime_is_not_noise() -> None:
+    result = classify(rec(), rec(atime_ns=2_000, ctime_ns=2_000), comparable=frozenset({Capability.CTIME}))
+    assert result == Classification(category=DiffCategory.METADATA, changed=("atime_ns", "ctime_ns"), noise=False)
+
+
+@pytest.mark.os_agnostic
+def test_a_field_outside_the_comparable_set_is_never_a_change() -> None:
+    old = rec()
+    new = rec(mode=0o100600)
+    assert classify(old, new) is None
+    result = classify(old, new, comparable=frozenset({Capability.MODE}))
+    assert result == Classification(category=DiffCategory.METADATA, changed=("mode",), noise=False)
+
+
+@pytest.mark.os_agnostic
+def test_every_capability_field_is_compared_when_comparable() -> None:
+    old = rec(
+        uid=1,
+        gid=1,
+        owner="o",
+        group="g",
+        file_id="1",
+        nlink=1,
+        win_attributes=1,
+        reparse_tag=1,
+        birth_ns=1,
+        acl_hash="x",
+        signature="s",
+    )
+    new = rec(
+        mode=0o100600,
+        uid=2,
+        gid=2,
+        owner="p",
+        group="h",
+        ctime_ns=2_000,
+        file_id="2",
+        nlink=2,
+        win_attributes=2,
+        reparse_tag=2,
+        birth_ns=2,
+        acl_hash="y",
+        signature="t",
+    )
+    result = classify(old, new, comparable=frozenset(Capability))
+    expected = tuple(sorted(name for names in _all_capability_fields() for name in names))
+    assert result == Classification(category=DiffCategory.METADATA, changed=expected, noise=False)
+    assert classify(old, new) is None
+
+
+def _all_capability_fields() -> list[tuple[str, ...]]:
+    assert set(CAPABILITY_FIELDS) == set(Capability)
+    return list(CAPABILITY_FIELDS.values())
+
+
+@pytest.mark.os_agnostic
+def test_a_symlink_retarget_is_content() -> None:
+    old = FileRecord(rel_path="l", kind=EntryKind.SYMLINK, link_target="/tmp/a", mtime_ns=1)
+    new = FileRecord(rel_path="l", kind=EntryKind.SYMLINK, link_target="/tmp/b", mtime_ns=2)
+    result = classify(old, new)
+    assert result == Classification(category=DiffCategory.MODIFIED, changed=("link_target", "mtime_ns"), noise=False)
+
+
+@pytest.mark.os_agnostic
+def test_identical_records_are_unchanged() -> None:
+    assert classify(rec(), rec(), comparable=frozenset(Capability)) is None
+
+
+@pytest.mark.os_agnostic
+def test_fields_that_are_never_compared_do_not_count() -> None:
+    new = rec(rel_path="A/FILE.TXT", name_key="ff", acl_text="u::rw-", text_content="x")
+    assert classify(rec(), new, comparable=frozenset(Capability)) is None
+
+
+@pytest.mark.os_agnostic
+def test_a_changed_error_is_metadata() -> None:
+    result = classify(rec(error=None), rec(error="PermissionError"))
+    assert result == Classification(category=DiffCategory.METADATA, changed=("error",), noise=False)
+
+
+def _metadata(*changed: str) -> Classification:
+    return Classification(category=DiffCategory.METADATA, changed=changed, noise=False)
+
+
+SELF_KEYS = frozenset({"/tmp/out/run.sdsnap"})
+
+
+@pytest.mark.os_agnostic
+def test_a_self_path_is_explained_as_self() -> None:
+    modified = Classification(category=DiffCategory.ADDED, changed=(), noise=False)
+    assert explains_as_self(abs_key="/tmp/out/run.sdsnap", is_dir=False, classification=modified, self_keys=SELF_KEYS)
+
+
+@pytest.mark.os_agnostic
+def test_the_parent_directory_of_a_self_path_is_self_when_only_its_times_changed() -> None:
+    times = _metadata("atime_ns", "ctime_ns", "mtime_ns")
+    assert explains_as_self(abs_key="/tmp/out", is_dir=True, classification=times, self_keys=SELF_KEYS)
+    assert not explains_as_self(abs_key="/tmp/out", is_dir=False, classification=times, self_keys=SELF_KEYS)
+    modified = Classification(category=DiffCategory.MODIFIED, changed=("mtime_ns",), noise=False)
+    assert not explains_as_self(abs_key="/tmp/out", is_dir=True, classification=modified, self_keys=SELF_KEYS)
+
+
+@pytest.mark.os_agnostic
+def test_a_parent_directory_with_a_mode_change_is_not_self() -> None:
+    changed = _metadata("mode", "mtime_ns")
+    assert not explains_as_self(abs_key="/tmp/out", is_dir=True, classification=changed, self_keys=SELF_KEYS)
+
+
+@pytest.mark.os_agnostic
+def test_a_file_beside_a_self_path_is_not_self() -> None:
+    added = Classification(category=DiffCategory.ADDED, changed=(), noise=False)
+    assert not explains_as_self(abs_key="/tmp/out/other.txt", is_dir=False, classification=added, self_keys=SELF_KEYS)
+    times = _metadata("mtime_ns")
+    assert not explains_as_self(abs_key="/tmp", is_dir=True, classification=times, self_keys=SELF_KEYS)
+
+
+Tally = dict[tuple[DiffCategory, bool, bool], int]
+
+TALLY: Tally = {
+    (DiffCategory.ADDED, False, False): 3,
+    (DiffCategory.METADATA, True, False): 5,
+    (DiffCategory.MODIFIED, False, True): 7,
+    (DiffCategory.SELF, False, False): 11,
+    (DiffCategory.METADATA, True, True): 13,
+}
+
+
+@pytest.mark.os_agnostic
+def test_summarise_hides_self_noise_and_volatile_by_default() -> None:
+    visible, _ = summarise(TALLY, include=NO_GROUPS)
+    assert list(visible) == list(DiffCategory)
+    assert visible == dict.fromkeys(DiffCategory, 0) | {DiffCategory.ADDED: 3}
+
+
+@pytest.mark.os_agnostic
+def test_summarise_shows_a_group_when_included() -> None:
+    with_self, _ = summarise(TALLY, include=frozenset({IncludeGroup.SELF}))
+    assert with_self[DiffCategory.SELF] == 11
+    with_noise, _ = summarise(TALLY, include=frozenset({IncludeGroup.NOISE}))
+    assert with_noise[DiffCategory.METADATA] == 5
+    with_volatile, _ = summarise(TALLY, include=frozenset({IncludeGroup.VOLATILE}))
+    assert with_volatile[DiffCategory.MODIFIED] == 7
+    assert with_volatile[DiffCategory.METADATA] == 0
+
+
+@pytest.mark.os_agnostic
+def test_the_hidden_totals_ignore_include() -> None:
+    expected = {IncludeGroup.NOISE: 18, IncludeGroup.VOLATILE: 20, IncludeGroup.SELF: 11}
+    for include in (NO_GROUPS, frozenset(IncludeGroup)):
+        _, hidden = summarise(TALLY, include=include)
+        assert hidden == expected
+        assert list(hidden) == list(IncludeGroup)
+
+
+@pytest.mark.os_agnostic
+def test_a_noise_row_inside_a_volatile_path_needs_both_groups_to_show() -> None:
+    tally: Tally = {(DiffCategory.METADATA, True, True): 13}
+    for include in (frozenset({IncludeGroup.NOISE}), frozenset({IncludeGroup.VOLATILE})):
+        visible, _ = summarise(tally, include=include)
+        assert visible[DiffCategory.METADATA] == 0
+    both, _ = summarise(tally, include=frozenset({IncludeGroup.NOISE, IncludeGroup.VOLATILE}))
+    assert both[DiffCategory.METADATA] == 13
+
+
+@pytest.mark.os_agnostic
+def test_a_noise_self_row_counts_only_as_self() -> None:
+    tally: Tally = {(DiffCategory.SELF, True, True): 4}
+    _, hidden = summarise(tally, include=NO_GROUPS)
+    assert hidden == {IncludeGroup.NOISE: 0, IncludeGroup.VOLATILE: 0, IncludeGroup.SELF: 4}
+    visible, _ = summarise(tally, include=frozenset(IncludeGroup))
+    assert visible[DiffCategory.SELF] == 4
