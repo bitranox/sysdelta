@@ -1,9 +1,9 @@
 """The content reader: hash, executable type and kept text of one regular file.
 
-A file is opened read-only and read once, in chunks of ``ContentPlan.chunk_bytes`` into one
-reused buffer. Its first :data:`~sysdelta.domain.exetype.EXE_HEAD_BYTES` bytes give the
+A file is opened read-only and read once, in chunks of ``ContentPlan.chunk_bytes`` into a
+buffer each thread allocates once and reuses for every file it reads. Its first :data:`~sysdelta.domain.exetype.EXE_HEAD_BYTES` bytes give the
 executable type, the chunks feed the hash, and a file under ``keep_text_under`` is collected so
-it can be kept as text. Memory is one chunk plus, for such a file, at most ``keep_text_under``
+it can be kept as text. Memory is one chunk per reading thread plus, for such a file, at most ``keep_text_under``
 bytes; nothing else grows with the file size.
 
 The file's times are never written: on Linux the open asks for ``O_NOATIME`` and falls back to a
@@ -27,6 +27,7 @@ import hashlib
 import os
 import stat
 import sys
+import threading
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Protocol
 
@@ -63,6 +64,29 @@ class _Content:
     head: bytes
     content_hash: str | None
     text: str | None
+
+
+class _ThreadBuffer(threading.local):
+    """One read buffer per thread; it is replaced only when a read asks for another size."""
+
+    buffer: bytearray | None = None
+
+
+_THREAD_BUFFER = _ThreadBuffer()
+
+
+def _read_buffer(size: int) -> bytearray:
+    """Return this thread's read buffer of ``size`` bytes, allocating it on first use.
+
+    Allocating and zeroing a fresh chunk-sized buffer per file costs more than reading a small
+    file, so the buffer is kept for the thread. Only the bytes a read returns are
+    ever looked at, so the leftovers of an earlier file in it do no harm.
+    """
+    buffer = _THREAD_BUFFER.buffer
+    if buffer is None or len(buffer) != size:
+        buffer = bytearray(size)
+        _THREAD_BUFFER.buffer = buffer
+    return buffer
 
 
 def _new_hasher(algorithm: HashAlgorithm) -> _Hasher | None:
@@ -149,8 +173,7 @@ def _read_all(fd: int, *, hasher: _Hasher | None, keep_under: int | None, chunk_
     """Read ``fd`` to its end once, feeding the hash and collecting text below ``keep_under`` bytes."""
     head = bytearray()
     kept = bytearray() if keep_under is not None else None
-    buffer = bytearray(max(chunk_bytes, EXE_HEAD_BYTES))
-    with memoryview(buffer) as view:
+    with memoryview(_read_buffer(max(chunk_bytes, EXE_HEAD_BYTES))) as view:
         while count := os.readinto(fd, view):
             data = view[:count]
             if len(head) < EXE_HEAD_BYTES:

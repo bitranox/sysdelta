@@ -234,3 +234,22 @@ def test_peak_memory_does_not_grow_with_the_file_size(tmp_path: Path) -> None:
             tracemalloc.stop()
         assert record.hash_state is HashState.HASHED
     assert all(peak < 1024 * 1024 for peak in peaks), peaks
+
+
+@pytest.mark.os_agnostic
+def test_reading_many_small_files_reuses_one_read_buffer_per_thread(tmp_path: Path) -> None:
+    """A read buffer of ``chunk_bytes`` is allocated once per thread, not once per file."""
+    chunk = 4 * 1024 * 1024
+    plan = ContentPlan(chunk_bytes=chunk)
+    paths = [_write(tmp_path / f"f{index}.txt", b"small file %d\n" % index) for index in range(20)]
+    tracemalloc.start()
+    try:
+        _read(paths[0], plan)  # warm: the thread's buffer of this size exists from here on
+        tracemalloc.reset_peak()
+        baseline = tracemalloc.get_traced_memory()[0]
+        records = [_read(path, plan) for path in paths]
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert all(record.hash_state is HashState.HASHED for record in records)
+    assert peak - baseline < chunk // 4, (peak, baseline)
