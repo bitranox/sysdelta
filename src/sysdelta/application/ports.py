@@ -21,6 +21,30 @@ if TYPE_CHECKING:
     from lib_layered_config import Config
 
     from ..domain.enums import DeployTarget, OutputFormat
+    from ..domain.records import FileRecord, RootInfo, SnapshotMeta
+
+
+class SnapshotSink(Protocol):
+    """Receives the roots and entries of one snapshot and makes the finished file appear.
+
+    ``add_root`` returns the root's number (1, 2, ... in call order); ``add_files`` stores a
+    batch of entries of that root; ``finish`` writes the metadata and puts the file in place;
+    ``abort`` discards everything written so far and may be called twice or after ``finish``.
+    """
+
+    def add_root(self, info: RootInfo) -> int: ...
+
+    def add_files(self, root_id: int, records: Sequence[FileRecord]) -> None: ...
+
+    def finish(self, meta: SnapshotMeta) -> None: ...
+
+    def abort(self) -> None: ...
+
+
+class CreateSnapshot(Protocol):
+    """Start a snapshot store at ``output`` (an absolute path), refusing an existing one unless ``force``."""
+
+    def __call__(self, output: Path, *, force: bool) -> SnapshotSink: ...
 
 
 class GetConfig(Protocol):
@@ -85,9 +109,11 @@ class CheckLoggingConfig(Protocol):
 
 __all__ = [
     "CheckLoggingConfig",
+    "CreateSnapshot",
     "DeployConfiguration",
     "DisplayConfig",
     "GetConfig",
     "GetDefaultConfigPath",
     "InitLogging",
+    "SnapshotSink",
 ]

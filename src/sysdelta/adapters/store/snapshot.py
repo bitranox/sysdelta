@@ -1,0 +1,722 @@
+r"""The ``.sdsnap`` snapshot store: one SQLite file holding the roots, the entries and the metadata.
+
+A snapshot is written to ``<output>.partial`` and renamed onto ``<output>`` by
+:meth:`SnapshotWriter.finish`, so a finished snapshot is always one complete file and a failed
+run never leaves a half-written one under the output name.
+
+Stored keys. Entries are paired across two snapshots by ``match_key`` (the relative path,
+case-folded on a case-insensitive root). Two entries of one root can share that key; the one
+smallest by ``(rel_path, file_id or "", name_key or "")`` keeps it and every other one gets a
+suffixed key, so the stored keys never depend on the order the entries arrive in:
+
+* single suffix ``match_key + "\x1f" + rel_path`` for the smallest of the losers sharing one
+  ``rel_path``, ordered by ``(file_id or "", name_key or "")``;
+* double suffix ``match_key + "\x1f" + rel_path + "\x1f" + (file_id or "")``, followed by
+  ``"\x1f" + name_key`` when there is one, for every other loser.
+
+The comparisons use the text exactly as it is stored (after ``safe_text``). The writer keeps
+nothing per entry: whether a key is taken, and by which entry, is read back from the table by
+its primary key when an insert meets an existing key.
+
+Example:
+    >>> hex(SNAPSHOT_APPLICATION_ID)
+    '0x53445331'
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Final, Self, cast
+
+from ...application.models import StoredRoot
+from ...domain.enums import Capability, EntryKind, ExeType, HashAlgorithm, HashState, SourceKind
+from ...domain.errors import SchemaVersionError, StoreAccessError, StoreFormatError, SysdeltaError
+from ...domain.paths import match_key, safe_text
+from ...domain.records import FileRecord, RootInfo, SnapshotMeta, SnapshotOptions
+from .connection import (
+    bindable,
+    make_private,
+    open_reader,
+    open_writer,
+    prepare_output,
+    read_identity,
+    store_error,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator, Sequence
+    from pathlib import Path
+    from types import TracebackType
+
+#: ``PRAGMA application_id`` of a snapshot store: ASCII ``SDS1``.
+SNAPSHOT_APPLICATION_ID: Final = 1396986673
+#: ``PRAGMA user_version`` of the schema this release writes and reads.
+SNAPSHOT_SCHEMA_VERSION: Final = 1
+#: Suffix of the file a snapshot is written to before it is renamed into place.
+PARTIAL_SUFFIX: Final = ".partial"
+
+_FORMAT_NAME: Final = "sdsnap"
+_KEY_SEPARATOR: Final = "\x1f"
+_PRIMARY_KEY_CONFLICT: Final = "SQLITE_CONSTRAINT_PRIMARYKEY"
+
+_SCHEMA: Final = """
+PRAGMA application_id = 1396986673;
+PRAGMA user_version = 1;
+
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+
+CREATE TABLE roots (
+    root_id INTEGER PRIMARY KEY,
+    label TEXT NOT NULL UNIQUE,
+    source_kind TEXT NOT NULL,
+    os_path TEXT NOT NULL,
+    fs_type TEXT,
+    case_insensitive INTEGER NOT NULL,
+    capabilities TEXT NOT NULL,
+    entries INTEGER NOT NULL DEFAULT 0,
+    errors INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE files (
+    root_id INTEGER NOT NULL REFERENCES roots(root_id),
+    match_key TEXT NOT NULL,
+    rel_path TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    size INTEGER,
+    mode INTEGER,
+    uid INTEGER,
+    gid INTEGER,
+    owner TEXT,
+    grp TEXT,
+    win_attributes INTEGER,
+    reparse_tag INTEGER,
+    link_target TEXT,
+    file_id TEXT,
+    name_key TEXT,
+    nlink INTEGER,
+    mtime_ns INTEGER,
+    ctime_ns INTEGER,
+    atime_ns INTEGER,
+    birth_ns INTEGER,
+    acl_hash TEXT,
+    acl_text TEXT,
+    exe_type TEXT,
+    signature TEXT,
+    hash_state TEXT NOT NULL,
+    content_hash TEXT,
+    text_content TEXT,
+    error TEXT,
+    PRIMARY KEY (root_id, match_key)
+) WITHOUT ROWID;
+"""
+
+_INSERT_ROOT: Final = (
+    "INSERT INTO roots (label, source_kind, os_path, fs_type, case_insensitive, capabilities) VALUES (?, ?, ?, ?, ?, ?)"
+)
+_SELECT_CASE: Final = "SELECT case_insensitive FROM roots WHERE root_id = ?"
+_INSERT_FILE: Final = (
+    "INSERT INTO files (root_id, match_key, rel_path, kind, size, mode, uid, gid, owner, grp, "
+    "win_attributes, reparse_tag, link_target, file_id, name_key, nlink, mtime_ns, ctime_ns, atime_ns, "
+    "birth_ns, acl_hash, acl_text, exe_type, signature, hash_state, content_hash, text_content, error) "
+    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+)
+_SELECT_OCCUPANT: Final = "SELECT rel_path, file_id, name_key FROM files WHERE root_id = ? AND match_key = ?"
+_REKEY: Final = "UPDATE files SET match_key = ? WHERE root_id = ? AND match_key = ?"
+_INSERT_META: Final = "INSERT INTO meta (key, value) VALUES (?, ?)"
+_UPDATE_COUNTERS: Final = (
+    "UPDATE roots SET "
+    "entries = (SELECT COUNT(*) FROM files WHERE files.root_id = roots.root_id), "
+    "errors = (SELECT COUNT(*) FROM files WHERE files.root_id = roots.root_id AND files.error IS NOT NULL)"
+)
+_SELECT_META: Final = "SELECT key, value FROM meta"
+_SELECT_ROOTS: Final = (
+    "SELECT root_id, label, source_kind, os_path, fs_type, case_insensitive, capabilities, entries, errors "
+    "FROM roots ORDER BY root_id"
+)
+_SELECT_FILES: Final = (
+    "SELECT roots.label AS stored_label, files.match_key, files.rel_path, files.kind, files.size, files.mode, "
+    "files.uid, files.gid, files.owner, files.grp, files.win_attributes, files.reparse_tag, files.link_target, "
+    "files.file_id, files.name_key, files.nlink, files.mtime_ns, files.ctime_ns, files.atime_ns, "
+    "files.birth_ns, files.acl_hash, files.acl_text, files.exe_type, files.signature, files.hash_state, "
+    "files.content_hash, files.text_content, files.error "
+    "FROM files JOIN roots ON roots.root_id = files.root_id "
+    "ORDER BY roots.label, files.match_key"
+)
+_SELECT_FILES_OF_LABEL: Final = (
+    "SELECT roots.label AS stored_label, files.match_key, files.rel_path, files.kind, files.size, files.mode, "
+    "files.uid, files.gid, files.owner, files.grp, files.win_attributes, files.reparse_tag, files.link_target, "
+    "files.file_id, files.name_key, files.nlink, files.mtime_ns, files.ctime_ns, files.atime_ns, "
+    "files.birth_ns, files.acl_hash, files.acl_text, files.exe_type, files.signature, files.hash_state, "
+    "files.content_hash, files.text_content, files.error "
+    "FROM files JOIN roots ON roots.root_id = files.root_id WHERE roots.label = ? "
+    "ORDER BY roots.label, files.match_key"
+)
+_SELECT_ROOT_FILES: Final = (
+    "SELECT match_key, rel_path, kind, size, mode, uid, gid, owner, grp, win_attributes, reparse_tag, "
+    "link_target, file_id, name_key, nlink, mtime_ns, ctime_ns, atime_ns, birth_ns, acl_hash, acl_text, "
+    "exe_type, signature, hash_state, content_hash, text_content, error "
+    "FROM files WHERE root_id = ? ORDER BY match_key"
+)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _Rank:
+    """The stored identity of one entry, which decides who keeps a contested key."""
+
+    rel_path: str
+    file_id: str | None
+    name_key: str | None
+
+    def order(self) -> tuple[str, str, str]:
+        """Order among all entries sharing one ``match_key``."""
+        return (self.rel_path, self.file_id or "", self.name_key or "")
+
+    def sibling_order(self) -> tuple[str, str]:
+        """Order among the losers sharing one ``rel_path``."""
+        return (self.file_id or "", self.name_key or "")
+
+    def single_key(self, base: str) -> str:
+        """The key of the smallest loser with this ``rel_path``."""
+        return base + _KEY_SEPARATOR + self.rel_path
+
+    def double_key(self, base: str) -> str:
+        """The key of every other loser with this ``rel_path``."""
+        key = self.single_key(base) + _KEY_SEPARATOR + (self.file_id or "")
+        if self.name_key is not None:
+            key += _KEY_SEPARATOR + self.name_key
+        return key
+
+
+def _rank_of(record: FileRecord) -> _Rank:
+    """The rank of *record* in its stored (``safe_text``) form."""
+    return _Rank(
+        rel_path=safe_text(record.rel_path),
+        file_id=None if record.file_id is None else safe_text(record.file_id),
+        name_key=None if record.name_key is None else safe_text(record.name_key),
+    )
+
+
+def _file_values(record: FileRecord) -> tuple[object, ...]:
+    """The bound values of *record* for the ``files`` columns after ``root_id`` and ``match_key``."""
+    values = (
+        record.rel_path,
+        record.kind.value,
+        record.size,
+        record.mode,
+        record.uid,
+        record.gid,
+        record.owner,
+        record.group,
+        record.win_attributes,
+        record.reparse_tag,
+        record.link_target,
+        record.file_id,
+        record.name_key,
+        record.nlink,
+        record.mtime_ns,
+        record.ctime_ns,
+        record.atime_ns,
+        record.birth_ns,
+        record.acl_hash,
+        record.acl_text,
+        None if record.exe_type is None else record.exe_type.value,
+        record.signature,
+        record.hash_state.value,
+        record.content_hash,
+        record.text_content,
+        record.error,
+    )
+    return tuple(bindable(value) for value in values)
+
+
+def _json_text(value: object) -> str:
+    """JSON as stored in a column: sorted keys, ASCII only."""
+    return json.dumps(value, sort_keys=True, ensure_ascii=True)
+
+
+def _options_json(options: SnapshotOptions) -> str:
+    return _json_text(
+        {
+            "max_hash_size": options.max_hash_size,
+            "keep_text_under": options.keep_text_under,
+            "one_file_system": options.one_file_system,
+            "signatures": options.signatures,
+            "excludes": [safe_text(pattern) for pattern in options.excludes],
+            "system": options.system,
+        }
+    )
+
+
+def _meta_rows(meta: SnapshotMeta) -> tuple[tuple[str, object], ...]:
+    """The ``meta`` rows of a finished snapshot, every value text."""
+    return (
+        ("format", _FORMAT_NAME),
+        ("schema_version", str(SNAPSHOT_SCHEMA_VERSION)),
+        ("tool_version", bindable(meta.tool_version)),
+        ("host", bindable(meta.host)),
+        ("os", bindable(meta.os)),
+        ("os_release", bindable(meta.os_release)),
+        ("started_utc", bindable(meta.started_utc)),
+        ("finished_utc", bindable(meta.finished_utc)),
+        ("hash_algorithm", meta.hash_algorithm.value),
+        ("atime_policy", bindable(meta.atime_policy)),
+        ("options", _options_json(meta.options)),
+        ("self_paths", _json_text([safe_text(path) for path in meta.self_paths])),
+    )
+
+
+class SnapshotWriter:
+    """Writes one snapshot to ``<output>.partial`` and renames it onto ``<output>`` when finished.
+
+    Satisfies :class:`~sysdelta.application.ports.SnapshotSink`. Built by :func:`create_snapshot`.
+    """
+
+    def __init__(self, connection: sqlite3.Connection, *, output: Path, partial: Path) -> None:
+        """Take over an open *connection* to *partial* whose schema already exists."""
+        self._connection: sqlite3.Connection | None = connection
+        self._output = output
+        self._partial = partial
+        self._finished = False
+
+    def _open(self) -> sqlite3.Connection:
+        if self._connection is None:
+            raise StoreAccessError(f"{self._partial}: the snapshot writer is already closed")
+        return self._connection
+
+    def add_root(self, info: RootInfo) -> int:
+        """Store *info* and return its ``root_id`` (1, 2, ... in call order).
+
+        Raises:
+            StoreAccessError: The root cannot be written (for example a duplicate label).
+        """
+        connection = self._open()
+        capabilities = _json_text(sorted(capability.value for capability in info.capabilities))
+        values = (info.label, info.source_kind.value, info.os_path, info.fs_type, int(info.case_insensitive))
+        try:
+            cursor = connection.execute(_INSERT_ROOT, (*(bindable(value) for value in values), capabilities))
+            connection.commit()
+        except sqlite3.Error as exc:
+            raise store_error(exc, self._partial) from exc
+        root_id = cursor.lastrowid
+        if root_id is None:  # pragma: no cover - an INSERT into a rowid table always sets it
+            raise StoreAccessError(f"{self._partial}: the root was not stored")
+        return root_id
+
+    def add_files(self, root_id: int, records: Sequence[FileRecord]) -> None:
+        """Store *records* of root *root_id* in one transaction.
+
+        Raises:
+            StoreAccessError: A record cannot be written, or *root_id* was never added.
+        """
+        connection = self._open()
+        try:
+            case_insensitive = self._case_insensitive(connection, root_id)
+            for record in records:
+                rank = _rank_of(record)
+                base = match_key(rank.rel_path, case_insensitive=case_insensitive)
+                self._place(connection, root_id, base, rank, _file_values(record))
+            connection.commit()
+        except sqlite3.Error as exc:
+            raise store_error(exc, self._partial) from exc
+
+    def _case_insensitive(self, connection: sqlite3.Connection, root_id: int) -> bool:
+        row = connection.execute(_SELECT_CASE, (root_id,)).fetchone()
+        if row is None:
+            raise StoreAccessError(f"{self._partial}: root {root_id} was never added")
+        return bool(row[0])
+
+    def _place(
+        self, connection: sqlite3.Connection, root_id: int, base: str, rank: _Rank, values: tuple[object, ...]
+    ) -> None:
+        """Insert a new entry under the plain key, or under the key its rank earns."""
+        if _try_insert(connection, root_id, base, values):
+            return
+        occupant = _occupant(connection, root_id, base)
+        if rank.order() < occupant.order():
+            _demote(connection, root_id, base, occupant)
+            _insert(connection, root_id, base, values)
+            return
+        single = rank.single_key(base)
+        if _try_insert(connection, root_id, single, values):
+            return
+        holder = _occupant(connection, root_id, single)
+        if rank.sibling_order() < holder.sibling_order():
+            _rekey(connection, root_id, single, holder.double_key(base))
+            _insert(connection, root_id, single, values)
+            return
+        _insert(connection, root_id, rank.double_key(base), values)
+
+    def finish(self, meta: SnapshotMeta) -> None:
+        """Write *meta* and the root counters, close the file and rename it onto the output.
+
+        Raises:
+            StoreAccessError: The file cannot be written or renamed.
+        """
+        connection = self._open()
+        try:
+            connection.executemany(_INSERT_META, _meta_rows(meta))
+            connection.execute(_UPDATE_COUNTERS)
+            connection.commit()
+        except sqlite3.Error as exc:
+            raise store_error(exc, self._partial) from exc
+        connection.close()
+        self._connection = None
+        try:
+            self._partial.replace(self._output)
+        except OSError as exc:
+            raise StoreAccessError(f"{self._output}: cannot put the snapshot in place: {exc}") from exc
+        self._finished = True
+
+    def abort(self) -> None:
+        """Close the file and delete ``<output>.partial``; safe to call twice and after ``finish``."""
+        if self._connection is not None:
+            self._connection.close()
+            self._connection = None
+        if self._finished:
+            return
+        self._partial.unlink(missing_ok=True)
+
+
+def _try_insert(connection: sqlite3.Connection, root_id: int, key: str, values: tuple[object, ...]) -> bool:
+    """Insert under *key*; False when another entry of the root already holds it."""
+    try:
+        _insert(connection, root_id, key, values)
+    except sqlite3.IntegrityError as exc:
+        if getattr(exc, "sqlite_errorname", None) == _PRIMARY_KEY_CONFLICT:
+            return False
+        raise
+    return True
+
+
+def _insert(connection: sqlite3.Connection, root_id: int, key: str, values: tuple[object, ...]) -> None:
+    connection.execute(_INSERT_FILE, (root_id, bindable(key), *values))
+
+
+def _occupant(connection: sqlite3.Connection, root_id: int, key: str) -> _Rank:
+    """The rank of the stored entry holding *key* (the key is known to be taken)."""
+    row = connection.execute(_SELECT_OCCUPANT, (root_id, bindable(key))).fetchone()
+    return _Rank(rel_path=row[0], file_id=row[1], name_key=row[2])
+
+
+def _rekey(connection: sqlite3.Connection, root_id: int, old: str, new: str) -> None:
+    connection.execute(_REKEY, (bindable(new), root_id, bindable(old)))
+
+
+def _demote(connection: sqlite3.Connection, root_id: int, base: str, occupant: _Rank) -> None:
+    """Move the entry holding the plain key *base* to the key it earns as a loser."""
+    single = occupant.single_key(base)
+    row = connection.execute(_SELECT_OCCUPANT, (root_id, bindable(single))).fetchone()
+    if row is None:
+        _rekey(connection, root_id, base, single)
+        return
+    holder = _Rank(rel_path=row[0], file_id=row[1], name_key=row[2])
+    if occupant.sibling_order() < holder.sibling_order():
+        _rekey(connection, root_id, single, holder.double_key(base))
+        _rekey(connection, root_id, base, single)
+        return
+    _rekey(connection, root_id, base, occupant.double_key(base))
+
+
+def create_snapshot(output: Path, *, force: bool) -> SnapshotWriter:
+    """Start a snapshot store that :meth:`SnapshotWriter.finish` puts at the absolute *output*.
+
+    Checks, in this order: *output* is a directory or another non-regular file (refused with or
+    without *force*); *output* exists and *force* is not set. Then it removes a leftover
+    ``<output>.partial``, creates the database there (mode 0600 on POSIX) with the schema.
+    *output* itself is not touched until ``finish``.
+
+    Args:
+        output: Absolute path of the snapshot file.
+        force: Whether an existing snapshot file may be replaced.
+
+    Returns:
+        The writer of the new snapshot.
+
+    Raises:
+        StoreAccessError: *output* is not usable, or the file cannot be created (the
+            ``sqlite3.Error`` is the ``__cause__``).
+        OutputExistsError: *output* exists and *force* is not set.
+    """
+    partial = output.with_name(output.name + PARTIAL_SUFFIX)
+    prepare_output(output, partial, force=force)
+    connection = open_writer(partial)
+    try:
+        connection.executescript(_SCHEMA)
+        make_private(partial)
+    except sqlite3.Error as exc:
+        connection.close()
+        partial.unlink(missing_ok=True)
+        raise store_error(exc, partial) from exc
+    except SysdeltaError:
+        connection.close()
+        partial.unlink(missing_ok=True)
+        raise
+    return SnapshotWriter(connection, output=output, partial=partial)
+
+
+def _text(value: object) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"expected text, found {type(value).__name__}")
+    return value
+
+
+def _optional_text(value: object) -> str | None:
+    return None if value is None else _text(value)
+
+
+def _optional_int(value: object) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"expected an integer, found {type(value).__name__}")
+    return value
+
+
+def _optional_exe_type(value: object) -> ExeType | None:
+    return None if value is None else ExeType(_text(value))
+
+
+def _record_from_row(row: sqlite3.Row) -> FileRecord:
+    """Decode one ``files`` row; ``ValueError`` when a column holds a value it cannot hold."""
+    return FileRecord(
+        rel_path=_text(row["rel_path"]),
+        kind=EntryKind(_text(row["kind"])),
+        size=_optional_int(row["size"]),
+        mode=_optional_int(row["mode"]),
+        uid=_optional_int(row["uid"]),
+        gid=_optional_int(row["gid"]),
+        owner=_optional_text(row["owner"]),
+        group=_optional_text(row["grp"]),
+        win_attributes=_optional_int(row["win_attributes"]),
+        reparse_tag=_optional_int(row["reparse_tag"]),
+        link_target=_optional_text(row["link_target"]),
+        file_id=_optional_text(row["file_id"]),
+        name_key=_optional_text(row["name_key"]),
+        nlink=_optional_int(row["nlink"]),
+        mtime_ns=_optional_int(row["mtime_ns"]),
+        ctime_ns=_optional_int(row["ctime_ns"]),
+        atime_ns=_optional_int(row["atime_ns"]),
+        birth_ns=_optional_int(row["birth_ns"]),
+        acl_hash=_optional_text(row["acl_hash"]),
+        acl_text=_optional_text(row["acl_text"]),
+        exe_type=_optional_exe_type(row["exe_type"]),
+        signature=_optional_text(row["signature"]),
+        hash_state=HashState(_text(row["hash_state"])),
+        content_hash=_optional_text(row["content_hash"]),
+        text_content=_optional_text(row["text_content"]),
+        error=_optional_text(row["error"]),
+    )
+
+
+def _json_value(text: str) -> object:
+    value: object = json.loads(text)
+    return value
+
+
+def _options_from_json(text: str) -> SnapshotOptions:
+    value = _json_value(text)
+    if not isinstance(value, dict):
+        raise ValueError("options is not a JSON object")
+    # json.loads builds an object's keys as str and its values as JSON values.
+    options = cast("dict[str, object]", value)
+    return SnapshotOptions(
+        max_hash_size=_optional_int(options.get("max_hash_size")),
+        keep_text_under=_optional_int(options.get("keep_text_under")),
+        one_file_system=_flag(options.get("one_file_system")),
+        signatures=_flag(options.get("signatures")),
+        excludes=_text_list(options.get("excludes")),
+        system=_flag(options.get("system")),
+    )
+
+
+def _flag(value: object) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError("expected true or false")
+    return value
+
+
+def _text_list(value: object) -> tuple[str, ...]:
+    if not isinstance(value, list):
+        raise ValueError("expected a JSON array")
+    # json.loads builds an array as a list of JSON values.
+    return tuple(_text(item) for item in cast("list[object]", value))
+
+
+def _meta_from_rows(rows: dict[str, str]) -> SnapshotMeta:
+    """Decode the ``meta`` rows; ``KeyError`` or ``ValueError`` when one is missing or invalid."""
+    if rows["format"] != _FORMAT_NAME:
+        raise ValueError(f"format is {rows['format']!r}")
+    return SnapshotMeta(
+        tool_version=rows["tool_version"],
+        host=rows["host"],
+        os=rows["os"],
+        os_release=rows["os_release"],
+        started_utc=rows["started_utc"],
+        finished_utc=rows["finished_utc"],
+        hash_algorithm=HashAlgorithm(rows["hash_algorithm"]),
+        options=_options_from_json(rows["options"]),
+        self_paths=_text_list(_json_value(rows["self_paths"])),
+        atime_policy=rows["atime_policy"],
+    )
+
+
+def _root_from_row(row: sqlite3.Row) -> StoredRoot:
+    capabilities = _text_list(_json_value(_text(row["capabilities"])))
+    info = RootInfo(
+        label=_text(row["label"]),
+        source_kind=SourceKind(_text(row["source_kind"])),
+        os_path=_text(row["os_path"]),
+        fs_type=_optional_text(row["fs_type"]),
+        case_insensitive=bool(_optional_int(row["case_insensitive"])),
+        capabilities=frozenset(Capability(value) for value in capabilities),
+    )
+    entries = _optional_int(row["entries"]) or 0
+    errors = _optional_int(row["errors"]) or 0
+    return StoredRoot(root_id=_optional_int(row["root_id"]) or 0, info=info, entries=entries, errors=errors)
+
+
+class SnapshotReader:
+    """Read access to a finished snapshot; a context manager that closes the file on exit.
+
+    Built by :func:`open_snapshot`. ``meta`` is read when the file is opened; entries are
+    streamed from a cursor and never collected into a list.
+    """
+
+    def __init__(self, connection: sqlite3.Connection, *, path: Path, meta: SnapshotMeta) -> None:
+        """Take over an open, already validated read-only *connection* to *path*."""
+        self._connection = connection
+        self._path = path
+        self.meta = meta
+
+    def __enter__(self) -> Self:
+        """Return the reader itself."""
+        return self
+
+    def __exit__(
+        self, exc_type: type[BaseException] | None, exc: BaseException | None, traceback: TracebackType | None
+    ) -> None:
+        """Close the file."""
+        self.close()
+
+    def close(self) -> None:
+        """Close the file; safe to call twice."""
+        self._connection.close()
+
+    def roots(self) -> tuple[StoredRoot, ...]:
+        """Every root of the snapshot, ordered by ``root_id``.
+
+        Raises:
+            StoreFormatError: A root row holds a value it cannot hold.
+            StoreAccessError: The file cannot be read.
+        """
+        rows = tuple(self._rows(_SELECT_ROOTS, ()))
+        try:
+            return tuple(_root_from_row(row) for row in rows)
+        except ValueError as exc:
+            raise StoreFormatError(f"{self._path}: invalid root row: {exc}") from exc
+
+    def files(self, label: str | None = None) -> Iterator[tuple[str, FileRecord]]:
+        """Yield ``(root label, record)`` ordered by root label, then ``match_key``.
+
+        Args:
+            label: Only the entries of the root with this label; None for every root.
+
+        Raises:
+            StoreFormatError: A row holds a value it cannot hold.
+            StoreAccessError: The file cannot be read.
+        """
+        if label is None:
+            rows = self._rows(_SELECT_FILES, ())
+        else:
+            rows = self._rows(_SELECT_FILES_OF_LABEL, (bindable(label),))
+        for row in rows:
+            yield _text(row["stored_label"]), self._decode(row)
+
+    def root_files(self, root_id: int) -> Iterator[tuple[str, FileRecord]]:
+        """Yield ``(stored match_key, record)`` of one root in ascending ``match_key`` order.
+
+        The stored key carries any collision suffix; it is read, never recomputed.
+
+        Raises:
+            StoreFormatError: A row holds a value it cannot hold.
+            StoreAccessError: The file cannot be read.
+        """
+        for row in self._rows(_SELECT_ROOT_FILES, (root_id,)):
+            yield _text(row["match_key"]), self._decode(row)
+
+    def _decode(self, row: sqlite3.Row) -> FileRecord:
+        try:
+            return _record_from_row(row)
+        except ValueError as exc:
+            raise StoreFormatError(f"{self._path}: invalid entry row: {exc}") from exc
+
+    def _rows(self, sql: str, parameters: tuple[object, ...]) -> Iterator[sqlite3.Row]:
+        try:
+            cursor = self._connection.execute(sql, parameters)
+            yield from cursor
+        except sqlite3.Error as exc:
+            raise store_error(exc, self._path) from exc
+
+
+def _read_meta(connection: sqlite3.Connection, path: Path) -> SnapshotMeta:
+    try:
+        rows = {_text(key): _text(value) for key, value in connection.execute(_SELECT_META)}
+    except sqlite3.Error as exc:
+        raise store_error(exc, path) from exc
+    except ValueError as exc:
+        raise StoreFormatError(f"{path}: invalid snapshot metadata: {exc}") from exc
+    try:
+        return _meta_from_rows(rows)
+    except KeyError as exc:
+        raise StoreFormatError(f"{path}: the snapshot metadata has no {exc} entry") from exc
+    except ValueError as exc:
+        raise StoreFormatError(f"{path}: invalid snapshot metadata: {exc}") from exc
+
+
+def _validated_meta(connection: sqlite3.Connection, path: Path) -> SnapshotMeta:
+    application_id, user_version = read_identity(connection, path)
+    if application_id != SNAPSHOT_APPLICATION_ID:
+        raise StoreFormatError(f"{path}: not a sysdelta snapshot")
+    if user_version != SNAPSHOT_SCHEMA_VERSION:
+        raise SchemaVersionError(
+            f"{path}: snapshot schema version {user_version} is not supported (expected {SNAPSHOT_SCHEMA_VERSION})"
+        )
+    return _read_meta(connection, path)
+
+
+def open_snapshot(path: Path) -> SnapshotReader:
+    """Open the finished snapshot at the absolute *path* for reading.
+
+    Args:
+        path: Absolute path of a ``.sdsnap`` file.
+
+    Returns:
+        A reader; use it as a context manager or call ``close()``.
+
+    Raises:
+        StoreFormatError: The file is not a SQLite database, not a snapshot store, or its
+            metadata is invalid; the message names *path*.
+        SchemaVersionError: The store's schema version is not supported.
+        StoreAccessError: The file cannot be opened or read.
+    """
+    connection = open_reader(path)
+    connection.row_factory = sqlite3.Row
+    try:
+        meta = _validated_meta(connection, path)
+    except SysdeltaError:
+        connection.close()
+        raise
+    return SnapshotReader(connection, path=path, meta=meta)
+
+
+__all__ = [
+    "PARTIAL_SUFFIX",
+    "SNAPSHOT_APPLICATION_ID",
+    "SNAPSHOT_SCHEMA_VERSION",
+    "SnapshotReader",
+    "SnapshotWriter",
+    "create_snapshot",
+    "open_snapshot",
+]
