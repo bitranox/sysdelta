@@ -205,6 +205,8 @@ The snapshot commands `snap`, `diff`, `show` and `export` use four of these:
 
 Entries `snap` could not read do not change its exit code: each is stored with the exception's
 class name in its `error` column, counted per root, and reported by one `entry_errors` warning.
+A directory whose listing fails part way keeps the entries read before the failure, and its own
+row carries the error.
 An interrupt keeps the mapping of the root command (130 for Ctrl+C); the partial output file is
 removed. A file a worker thread is already hashing when Ctrl+C arrives is read to its end first,
 so on a very large file the interrupt takes effect only after that read.
@@ -317,8 +319,11 @@ The demo runs lib_log_rich's own demo runtime: it does not read the configuratio
 ### Output files of snap, diff and export
 
 `snap`, `diff` and `export` make every path they receive absolute (`os.path.abspath`, no symlink
-followed), write to `<output>.partial` and rename it onto the output only when complete; on any
-failure the partial file is removed and an earlier output stays as it was. The written file is
+followed), write to a partial file of their own, `<output>.<random hex>.partial`, created
+exclusively in the output's directory, and rename it onto the output only when complete; on any
+failure only that partial file is removed and an earlier output stays as it was. Two runs on one
+output each write their own partial file, and the last rename wins. A partial file left by a
+crashed run is never removed by another run. The written file is
 mode 0600 on POSIX. Before writing, the output is refused (exit 1):
 
 - when it is a directory, or exists and is not a regular file (a FIFO, a device node, a socket),
@@ -496,13 +501,14 @@ file whose application id is not the expected one (`StoreFormatError`) or whose
   `finished_utc` (`YYYY-MM-DDTHH:MM:SS.ffffffZ`), `hash_algorithm`, `atime_policy`
   (`o_noatime_where_permitted` on Linux, else `not_guaranteed`), `options` (JSON:
   `max_hash_size`, `keep_text_under`, `one_file_system`, `signatures`, `excludes`, `system`),
-  `self_paths` (JSON list: the output and its `.partial` name).
+  `self_paths` (JSON list: the output and this run's partial file name).
 - `roots`: `root_id`, `label` (unique), `source_kind` (`live` or `path`), `os_path`, `fs_type`,
   `case_insensitive`, `capabilities` (JSON list), `entries`, `errors`.
 - `files`, primary key `(root_id, match_key)`: `match_key`, `rel_path` (`/` separators, `.` for
   the root itself), `kind` (`file`, `dir`, `symlink`, `other`), `size`, `mode`, `uid`, `gid`,
   `owner`, `grp`, `win_attributes`, `reparse_tag`, `link_target`, `file_id`, `name_key`,
-  `nlink`, `mtime_ns`, `ctime_ns`, `atime_ns`, `birth_ns` (integer nanoseconds), `acl_hash`,
+  `nlink`, `mtime_ns`, `ctime_ns`, `atime_ns`, `birth_ns` (integer nanoseconds; NULL for a time
+  outside the signed 64-bit range), `acl_hash`,
   `acl_text`, `exe_type` (`pe`, `elf`, `macho`, `script`), `signature`, `hash_state` (`hashed`,
   `disabled`, `skipped_size`, `not_applicable`, `error`), `content_hash`, `text_content`,
   `error`. A field the root's source cannot provide is NULL.

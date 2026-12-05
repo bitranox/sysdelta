@@ -30,7 +30,15 @@ from sysdelta.domain.errors import (
     StoreFormatError,
     SysdeltaError,
 )
-from sysdelta.domain.records import FileRecord, RootInfo, SnapshotMeta, SnapshotOptions
+from sysdelta.domain.records import (
+    TIME_NS_MAX,
+    TIME_NS_MIN,
+    FileRecord,
+    RootInfo,
+    SnapshotMeta,
+    SnapshotOptions,
+    stored_time_ns,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -202,3 +210,18 @@ def test_store_errors_share_one_base(error_class: type[Exception]) -> None:
 def test_schema_version_error_is_a_store_format_error() -> None:
     """An unsupported schema version is reported as a store format problem."""
     assert issubclass(SchemaVersionError, StoreFormatError)
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (TIME_NS_MAX, TIME_NS_MAX),
+        (TIME_NS_MIN, TIME_NS_MIN),
+        (TIME_NS_MAX + 1, None),
+        (TIME_NS_MIN - 1, None),
+        (0, 0),
+    ],
+)
+def test_a_time_is_kept_only_when_it_fits_64_bits(value: int, expected: int | None) -> None:
+    assert stored_time_ns(value) == expected

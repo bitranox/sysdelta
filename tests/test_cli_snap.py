@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import dataclasses
+import errno
+import functools
 import json
 import os
 import sqlite3
@@ -11,17 +13,21 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from fs_walk_helpers import set_far_future_times
 from lib_layered_config import Config, ConfigError
 
 from sysdelta.adapters import cli as cli_mod
 from sysdelta.adapters.cli.main import main
-from sysdelta.adapters.fs.roots import absolute_path
-from sysdelta.adapters.store.snapshot import open_snapshot
+from sysdelta.adapters.fs.content import read_content
+from sysdelta.adapters.fs.roots import absolute_path, describe_root, host_facts
+from sysdelta.adapters.fs.walker import make_walker
+from sysdelta.adapters.store.snapshot import create_snapshot, open_snapshot
+from sysdelta.application.snapshot import SnapshotPorts, take_snapshot
 from sysdelta.composition import AppServices, build_production, build_testing
 from sysdelta.domain.enums import HashState, SourceKind
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Generator
 
     from click.testing import CliRunner, Result
 
@@ -376,8 +382,11 @@ def test_an_output_inside_the_root_warns_and_is_not_recorded(cli_runner: CliRunn
     assert human.stdout.startswith("Snapshot written: ")
     records = _records(inside)
     assert "out.sdsnap" not in records
-    assert "out.sdsnap.partial" not in records
-    assert _meta(inside).self_paths == (str(inside), str(inside) + ".partial")
+    assert [name for name in records if name.startswith("out.sdsnap")] == []
+    self_paths = _meta(inside).self_paths
+    assert self_paths[0] == str(inside)
+    assert self_paths[1].startswith(str(inside) + ".")
+    assert self_paths[1].endswith(".partial")
 
 
 @pytest.mark.os_agnostic
@@ -510,3 +519,56 @@ def _row_count_after(runner: CliRunner, tree: Path, output: Path) -> int:
     )
     assert result.exit_code == 0, result.output
     return _row_count(output)
+
+
+@pytest.mark.os_agnostic
+def test_a_time_beyond_64_bits_does_not_stop_the_snapshot(cli_runner: CliRunner, tree: Path, output: Path) -> None:
+    set_far_future_times(tree / "a.txt")
+
+    result = _snap(cli_runner, "-o", str(output), "--path", str(tree), "--json")
+
+    assert result.exit_code == 0, result.output
+    envelope = _envelope(result)
+    assert envelope["ok"] is True
+    assert envelope["data"]["entries"] == 4
+    stored = _records(output)["a.txt"]
+    assert (stored.mtime_ns, stored.atime_ns) == (None, None)
+    assert stored.error is None
+
+
+def _failing_listing(directory: Path) -> Callable[[str], Generator[os.DirEntry[str]]]:
+    """A listing that raises EIO in *directory* after its first entry, like a disk error."""
+    failing = str(directory)
+
+    def list_directory(path: str) -> Generator[os.DirEntry[str]]:
+        with os.scandir(path) as entries:
+            for number, entry in enumerate(entries):
+                if path == failing and number == 1:
+                    raise OSError(errno.EIO, "Input/output error")
+                yield entry
+
+    return list_directory
+
+
+@pytest.mark.os_agnostic
+def test_an_error_while_listing_a_directory_is_counted_and_the_run_succeeds(
+    cli_runner: CliRunner, tree: Path, output: Path
+) -> None:
+    (tree / "sub" / "c.txt").write_text("gamma\n", encoding="utf-8")
+    ports = SnapshotPorts(
+        describe_root=describe_root,
+        walk_files=make_walker(list_directory=_failing_listing(tree / "sub")),
+        read_content=read_content,
+        create_snapshot=create_snapshot,
+        host_facts=host_facts,
+    )
+    services = dataclasses.replace(build_testing(), take_snapshot=functools.partial(take_snapshot, ports=ports))
+
+    result = _snap(cli_runner, "-o", str(output), "--path", str(tree), "--json", obj=lambda: services)
+
+    assert result.exit_code == 0, result.output
+    assert _envelope(result)["data"]["errors"] == 1
+    assert _codes(result) == ["entry_errors"]
+    records = _records(output)
+    assert records["sub"].error == "OSError"
+    assert records["a.txt"].error is None

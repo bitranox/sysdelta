@@ -5,8 +5,10 @@ by label; the entries of a paired root are paired by their stored ``match_key`` 
 two streams, each in ascending key order, so nothing is joined in SQL and memory holds one row
 of each side and one batch of output rows, whatever the size of the snapshots.
 
-The diff is written to ``<output>.partial`` and renamed onto ``<output>`` only when complete; on
-any failure the partial file is removed, so the output name never holds a half-written diff.
+The diff is written to a partial file of its own (see
+:func:`~sysdelta.adapters.store.connection.create_partial`) and renamed onto ``<output>`` only
+when complete; on any failure that partial file is removed, so the output name never holds a
+half-written diff and another run writing the same output is never disturbed.
 
 Example:
     >>> hex(DIFF_APPLICATION_ID)
@@ -28,8 +30,8 @@ from ...domain.enums import DiffCategory, EntryKind, HashAlgorithm, NoticeCode
 from ...domain.errors import RootMismatchError, StoreAccessError
 from ...domain.paths import absolute_key, display_path, is_filesystem_root, safe_text
 from ...domain.volatile import is_volatile
-from .connection import bindable, make_private, open_writer, prepare_output, store_error
-from .snapshot import PARTIAL_SUFFIX, open_snapshot
+from .connection import bindable, create_partial, open_writer, prepare_output, store_error
+from .snapshot import open_snapshot
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Iterator
@@ -401,7 +403,7 @@ def _refuse_an_input_as_output(request: DiffRequest) -> None:
 
 
 def _create(partial: Path) -> sqlite3.Connection:
-    """Create the diff database at *partial* with its schema, private to its owner on POSIX."""
+    """Create the diff database with its schema in the empty, private file *partial*."""
     connection = open_writer(partial)
     try:
         connection.executescript(_SCHEMA)
@@ -412,12 +414,15 @@ def _create(partial: Path) -> sqlite3.Connection:
 
 
 def _write_output(request: DiffRequest, inputs: _Inputs) -> dict[_TallyKey, int]:
-    """Write the diff to ``<output>.partial`` and rename it onto the output; nothing is left on failure."""
-    partial = request.output.with_name(request.output.name + PARTIAL_SUFFIX)
-    prepare_output(request.output, partial, force=request.force)
-    connection = _create(partial)
+    """Write the diff to its own partial file and rename it onto the output; nothing is left on failure."""
+    prepare_output(request.output, force=request.force)
+    partial = create_partial(request.output)
     try:
-        make_private(partial)
+        connection = _create(partial)
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        raise
+    try:
         try:
             tally = _write(connection, request, inputs)
         except sqlite3.Error as exc:

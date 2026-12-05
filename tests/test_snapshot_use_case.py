@@ -28,6 +28,7 @@ class FakeSink:
     """Counts what the use case writes and how it ends."""
 
     produced: list[int]
+    partial_path: Path
     batches: list[int] = field(default_factory=list[int])
     roots: list[RootInfo] = field(default_factory=list[RootInfo])
     written: int = 0
@@ -107,7 +108,7 @@ class Harness:
         self.created.append((output, force))
         if self.create_error is not None:
             raise self.create_error
-        self.sink = FakeSink(produced=self.produced)
+        self.sink = FakeSink(produced=self.produced, partial_path=output.with_name(output.name + ".run1.partial"))
         return self.sink
 
     def host_facts(self) -> tuple[str, str, str]:
@@ -225,7 +226,7 @@ def test_meta_carries_the_options_and_self_paths() -> None:
     assert meta.tool_version == "9.9.9"
     assert (meta.host, meta.os, meta.os_release) == ("host-a", "linux", "Linux-test")
     assert meta.hash_algorithm is HashAlgorithm.XXH3
-    assert meta.self_paths == (OUTPUT, OUTPUT + ".partial")
+    assert meta.self_paths == (OUTPUT, OUTPUT + ".run1.partial")
     assert meta.atime_policy == "o_noatime_where_permitted"
     assert meta.options.max_hash_size == 1000
     assert meta.options.keep_text_under == 500
@@ -242,7 +243,7 @@ def test_meta_carries_the_options_and_self_paths() -> None:
     )
     assert harness.walked[0].excludes == ("*.log", "!keep.log")
     assert harness.walked[0].one_file_system
-    assert harness.walked[0].skip_keys == frozenset({OUTPUT, OUTPUT + ".partial"})
+    assert harness.walked[0].skip_keys == frozenset({OUTPUT, OUTPUT + ".run1.partial"})
 
 
 @pytest.mark.os_agnostic
@@ -257,7 +258,7 @@ def test_skip_keys_are_folded_with_each_roots_case_sensitivity() -> None:
 
     take_snapshot(request, ports=harness.ports())
 
-    assert harness.walked[0].skip_keys == frozenset({"/opt/out/snap.sdsnap", "/opt/out/snap.sdsnap.partial"})
+    assert harness.walked[0].skip_keys == frozenset({"/opt/out/snap.sdsnap", "/opt/out/snap.sdsnap.run1.partial"})
 
 
 @pytest.mark.os_agnostic

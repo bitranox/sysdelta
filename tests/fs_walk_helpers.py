@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import os
+from typing import TYPE_CHECKING, Final
+
+import pytest
 
 from sysdelta.adapters.fs.roots import describe_root
 from sysdelta.adapters.fs.walker import walk_files
@@ -44,6 +47,23 @@ def walk_records(
     return {record.rel_path: record for _, record in items}
 
 
+#: 2300-01-01T00:00:00Z in seconds: in nanoseconds it does not fit a signed 64-bit integer.
+YEAR_2300_SECONDS: Final = 10_413_792_000
+#: The largest value a signed 64-bit integer holds.
+INT64_MAX: Final = 2**63 - 1
+
+
+def set_far_future_times(path: Path) -> None:
+    """Move *path*'s access and modification times to the year 2300, or skip the test.
+
+    A filesystem that cannot store such a time keeps a smaller one; then the case under test
+    does not exist there.
+    """
+    os.utime(path, (YEAR_2300_SECONDS, YEAR_2300_SECONDS))
+    if path.stat().st_mtime_ns <= INT64_MAX:
+        pytest.skip("this filesystem cannot store a time beyond the signed 64-bit nanosecond range")
+
+
 def make_files(base: Path, *rel_paths: str) -> None:
     """Create each ``/``-separated relative path as a small file, with its parents."""
     for rel in rel_paths:
@@ -52,4 +72,12 @@ def make_files(base: Path, *rel_paths: str) -> None:
         target.write_text("x", encoding="utf-8")
 
 
-__all__ = ["make_files", "root_of", "walk_items", "walk_records"]
+__all__ = [
+    "INT64_MAX",
+    "YEAR_2300_SECONDS",
+    "make_files",
+    "root_of",
+    "set_far_future_times",
+    "walk_items",
+    "walk_records",
+]

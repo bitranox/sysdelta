@@ -25,12 +25,15 @@ and writes every difference; `show` and `export` read either result back. The st
   reader tells the kind of a file from the application id, never from its name. Every
   connection is opened through a `file:` URI and runs with a 256 KiB page cache; no connection
   attaches a second database.
-- **Written under `<output>.partial`, renamed when complete.** The writer runs with the rollback
+- **Written under a partial file of its own, renamed when complete.** The writer runs with the rollback
   journal off and without syncs, which is safe only because nothing but the finished file ever
   carries the output name: the partial file is renamed onto the output after the last row and
-  the metadata are written, and removed on any failure. A leftover `.partial` file from a
-  crashed run is removed by the next run that writes the same output. The written file is mode
-  0600 on POSIX, because a snapshot can hold kept file contents and the names and ACLs of a
+  the metadata are written, and removed on any failure. Each run creates its partial file
+  exclusively (`O_CREAT | O_EXCL`) under a name of its own, `<output>.<random hex>.partial`, so
+  two runs writing one output never touch each other's file and the last rename wins. A
+  partial file left by a crashed run stays: no run removes one, because a partial file of a
+  run still working looks the same. The written file is mode 0600 on POSIX, set when the
+  partial file is created, because a snapshot can hold kept file contents and the names and ACLs of a
   whole system. An existing output that is a directory or not a regular file is refused even
   with `--force`, and so is an output that is one of the command's own input stores.
 - **CSV and JSON Lines are export formats only.** `export` writes the rows of a store to either

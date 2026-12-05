@@ -50,8 +50,6 @@ if TYPE_CHECKING:
 #: ``keep_text_under`` up to 16 MiB, ``batch_rows`` such files would otherwise sit in memory.
 BATCH_TEXT_MAX_BYTES: Final = 64 * 1024 * 1024
 
-#: Suffix of the file a snapshot is written to before it is put in place.
-_PARTIAL_SUFFIX: Final = ".partial"
 _LINUX_ATIME_POLICY: Final = "o_noatime_where_permitted"
 _OTHER_ATIME_POLICY: Final = "not_guaranteed"
 _SIGNATURES_MESSAGE: Final = "signature status is not available from this source yet; it is recorded as not comparable"
@@ -157,9 +155,9 @@ def _describe_roots(request: SnapshotRequest, ports: SnapshotPorts) -> tuple[Roo
     return tuple(infos)
 
 
-def _self_paths(request: SnapshotRequest) -> tuple[str, str]:
-    output = str(request.output)
-    return (output, output + _PARTIAL_SUFFIX)
+def _self_paths(request: SnapshotRequest, sink: SnapshotSink) -> tuple[str, str]:
+    """The files this run writes: the output and the sink's own partial file."""
+    return (str(request.output), str(sink.partial_path))
 
 
 def _is_inside(path: str, root: RootInfo) -> bool:
@@ -196,7 +194,8 @@ class _RootWalker:
 
     def _walk_plan(self, info: RootInfo) -> WalkPlan:
         skip_keys = frozenset(
-            absolute_key(path, case_insensitive=info.case_insensitive) for path in _self_paths(self._request)
+            absolute_key(path, case_insensitive=info.case_insensitive)
+            for path in _self_paths(self._request, self._sink)
         )
         return WalkPlan(
             excludes=self._request.excludes, skip_keys=skip_keys, one_file_system=self._request.one_file_system
@@ -285,7 +284,7 @@ class _RunFacts:
     started_utc: str
 
 
-def _meta(request: SnapshotRequest, facts: _RunFacts, *, finished_utc: str) -> SnapshotMeta:
+def _meta(request: SnapshotRequest, facts: _RunFacts, *, sink: SnapshotSink, finished_utc: str) -> SnapshotMeta:
     atime_policy = _LINUX_ATIME_POLICY if facts.os.startswith("linux") else _OTHER_ATIME_POLICY
     return SnapshotMeta(
         tool_version=request.tool_version,
@@ -296,7 +295,7 @@ def _meta(request: SnapshotRequest, facts: _RunFacts, *, finished_utc: str) -> S
         finished_utc=finished_utc,
         hash_algorithm=request.hash_algorithm,
         options=_options(request),
-        self_paths=_self_paths(request),
+        self_paths=_self_paths(request, sink),
         atime_policy=atime_policy,
     )
 
@@ -359,7 +358,7 @@ def take_snapshot(request: SnapshotRequest, *, ports: SnapshotPorts) -> Snapshot
         summaries = _walk_all(walker, infos, workers=request.hash_workers)
         notices = _notices(request, summaries)
         finished_utc = _utc_now()
-        sink.finish(_meta(request, facts, finished_utc=finished_utc))
+        sink.finish(_meta(request, facts, sink=sink, finished_utc=finished_utc))
     except BaseException:
         sink.abort()
         raise

@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, cast
 
 import pytest
 
-from sysdelta.adapters.store.connection import CACHE_SIZE_KIB, open_reader, open_writer
+from sysdelta.adapters.store.connection import CACHE_SIZE_KIB, create_partial, open_reader, open_writer
 from sysdelta.adapters.store.snapshot import (
     PARTIAL_SUFFIX,
     SNAPSHOT_APPLICATION_ID,
@@ -352,7 +352,8 @@ def test_a_missing_parent_directory_is_a_store_access_error(tmp_path: Path) -> N
     with pytest.raises(StoreAccessError) as caught:
         create_snapshot(output, force=False)
     assert str(output) in str(caught.value)
-    assert isinstance(caught.value.__cause__, sqlite3.Error)
+    # The partial file is created before SQLite opens it, so the OS reports the missing directory.
+    assert isinstance(caught.value.__cause__, FileNotFoundError)
 
 
 @pytest.mark.os_agnostic
@@ -364,7 +365,7 @@ def test_an_output_that_is_a_directory_is_a_store_access_error(tmp_path: Path, f
         create_snapshot(output, force=force)
     assert str(output) in str(caught.value)
     assert caught.value.__cause__ is None
-    assert not (tmp_path / ("s.sdsnap" + PARTIAL_SUFFIX)).exists()
+    assert sorted(entry.name for entry in tmp_path.iterdir()) == ["s.sdsnap"]
 
 
 @pytest.mark.os_posix
@@ -386,7 +387,7 @@ def test_the_snapshot_file_is_private_to_its_owner(tmp_path: Path) -> None:
     old_umask = os.umask(0o022)
     try:
         writer = create_snapshot(tmp_path / "s.sdsnap", force=False)
-        partial_mode = stat.S_IMODE((tmp_path / ("s.sdsnap" + PARTIAL_SUFFIX)).stat().st_mode)
+        partial_mode = stat.S_IMODE(writer.partial_path.stat().st_mode)
         writer.add_root(_root())
         writer.finish(_meta())
     finally:
@@ -454,7 +455,9 @@ def test_root_counters_count_rows_and_errors(tmp_path: Path) -> None:
 def test_nothing_but_the_partial_file_exists_before_finish(tmp_path: Path) -> None:
     writer = create_snapshot(tmp_path / "s.sdsnap", force=False)
     writer.add_files(writer.add_root(_root()), [_file("a")])
-    assert sorted(entry.name for entry in tmp_path.iterdir()) == ["s.sdsnap" + PARTIAL_SUFFIX]
+    assert [entry.name for entry in tmp_path.iterdir()] == [writer.partial_path.name]
+    assert writer.partial_path.name.startswith("s.sdsnap.")
+    assert writer.partial_path.name.endswith(PARTIAL_SUFFIX)
     writer.abort()
 
 
@@ -478,10 +481,13 @@ def test_abort_removes_the_partial_file_and_is_idempotent(tmp_path: Path) -> Non
 
 
 @pytest.mark.os_agnostic
-def test_a_leftover_partial_file_is_replaced(tmp_path: Path) -> None:
-    (tmp_path / ("s.sdsnap" + PARTIAL_SUFFIX)).write_bytes(b"leftover")
+def test_a_partial_file_of_another_run_is_left_alone(tmp_path: Path) -> None:
+    # It may belong to a run that is still writing; a crash's leftover looks the same.
+    other = tmp_path / ("s.sdsnap.0123456789abcdef" + PARTIAL_SUFFIX)
+    other.write_bytes(b"another run")
     _snapshot(tmp_path / "s.sdsnap", (_root(), [_file("a")]))
-    assert sorted(entry.name for entry in tmp_path.iterdir()) == ["s.sdsnap"]
+    assert sorted(entry.name for entry in tmp_path.iterdir()) == ["s.sdsnap", other.name]
+    assert other.read_bytes() == b"another run"
 
 
 @pytest.mark.os_agnostic
@@ -562,3 +568,71 @@ def test_the_reader_does_not_modify_the_file(tmp_path: Path) -> None:
         assert len(reader.roots()) == 2
     assert _sha256(path) == before
     assert sorted(entry.name for entry in tmp_path.iterdir()) == ["s.sdsnap"]
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("mtime_ns", [2**63, -(2**63) - 1])
+def test_a_value_sqlite_cannot_bind_is_a_store_access_error(tmp_path: Path, mtime_ns: int) -> None:
+    writer = create_snapshot(tmp_path / "s.sdsnap", force=False)
+    root_id = writer.add_root(_root())
+    record = FileRecord(rel_path="a", kind=EntryKind.FILE, mtime_ns=mtime_ns)
+    try:
+        with pytest.raises(StoreAccessError, match="cannot access the store") as caught:
+            writer.add_files(root_id, [record])
+    finally:
+        writer.abort()
+    assert isinstance(caught.value.__cause__, OverflowError)
+
+
+def _labels(path: Path) -> list[str]:
+    with open_snapshot(path) as reader:
+        return [stored.info.label for stored in reader.roots()]
+
+
+@pytest.mark.os_agnostic
+def test_two_writers_of_one_output_each_put_their_own_file_in_place(tmp_path: Path) -> None:
+    output = tmp_path / "s.sdsnap"
+    first = create_snapshot(output, force=True)
+    second = create_snapshot(output, force=True)
+
+    first.add_root(_root("first"))
+    first.finish(_meta())
+    assert _labels(output) == ["first"]
+    second.add_root(_root("second"))
+    second.finish(_meta())
+
+    assert _labels(output) == ["second"]
+    assert sorted(entry.name for entry in tmp_path.iterdir()) == ["s.sdsnap"]
+
+
+@pytest.mark.os_agnostic
+def test_aborting_one_writer_leaves_another_writers_file_alone(tmp_path: Path) -> None:
+    output = tmp_path / "s.sdsnap"
+    first = create_snapshot(output, force=True)
+    second = create_snapshot(output, force=True)
+
+    second.abort()
+    first.add_root(_root("first"))
+    first.finish(_meta())
+
+    assert _labels(output) == ["first"]
+    assert sorted(entry.name for entry in tmp_path.iterdir()) == ["s.sdsnap"]
+
+
+@pytest.mark.os_posix
+def test_a_partial_file_is_private_and_writable_whatever_the_umask(tmp_path: Path) -> None:
+    old_umask = os.umask(0o277)
+    try:
+        partial = create_partial(tmp_path / "s.sdsnap")
+    finally:
+        os.umask(old_umask)
+    assert stat.S_IMODE(partial.stat().st_mode) == 0o600
+    assert partial.read_bytes() == b""
+    assert partial.parent == tmp_path
+
+
+@pytest.mark.os_agnostic
+def test_each_partial_file_has_its_own_name(tmp_path: Path) -> None:
+    names = {create_partial(tmp_path / "s.sdsnap").name for _ in range(20)}
+    assert len(names) == 20
+    assert sorted(entry.name for entry in tmp_path.iterdir()) == sorted(names)

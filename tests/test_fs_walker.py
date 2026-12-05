@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import gc
 import hashlib
 import os
@@ -13,7 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
-from fs_walk_helpers import make_files, root_of, walk_items, walk_records
+from fs_walk_helpers import make_files, root_of, set_far_future_times, walk_items, walk_records
 
 from sysdelta.adapters.fs.walker import make_walker, walk_files
 from sysdelta.application.models import WalkPlan
@@ -21,6 +22,8 @@ from sysdelta.domain.enums import EntryKind, HashState
 from sysdelta.domain.paths import absolute_key
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Generator
+
     from sysdelta.application.ports import WalkFiles
 
     # Static conformance: the adapters satisfy the port they implement.
@@ -33,10 +36,13 @@ _NO_SYMLINKS_ON_WINDOWS = pytest.mark.skipif(
 
 
 @pytest.mark.os_agnostic
-def test_the_root_row_comes_first_and_is_a_directory(tmp_path: Path) -> None:
+def test_a_directory_row_follows_its_own_entries_and_precedes_its_subdirectories(tmp_path: Path) -> None:
+    # The row waits for the end of its listing, so an error part-way can still be set on it.
     make_files(tmp_path, "a.txt", "sub/b.txt")
     items = walk_items(tmp_path)
-    os_path, record = items[0]
+    order = [record.rel_path for _, record in items]
+    assert order.index("a.txt") < order.index(".") < order.index("sub/b.txt")
+    os_path, record = items[order.index(".")]
     assert record.rel_path == "."
     assert record.kind is EntryKind.DIR
     assert os_path == root_of(tmp_path).os_path
@@ -285,3 +291,46 @@ def test_pending_work_does_not_grow_with_the_file_count(tmp_path: Path) -> None:
         tracemalloc.stop()
     assert count == 2001
     assert peak < 2 * 1024 * 1024
+
+
+@pytest.mark.os_agnostic
+def test_a_time_beyond_64_bits_is_recorded_as_none(tmp_path: Path) -> None:
+    make_files(tmp_path, "future.txt", "plain.txt")
+    set_far_future_times(tmp_path / "future.txt")
+
+    records = walk_records(tmp_path)
+
+    future = records["future.txt"]
+    assert (future.mtime_ns, future.atime_ns) == (None, None)
+    assert future.error is None
+    assert future.size == 1
+    assert records["plain.txt"].mtime_ns is not None
+
+
+def _listing_failing_in(directory: Path, *, after: int) -> Callable[[str], Generator[os.DirEntry[str]]]:
+    """A directory listing that raises EIO in *directory* after *after* entries, like a disk error."""
+    failing = str(directory)
+
+    def list_directory(path: str) -> Generator[os.DirEntry[str]]:
+        with os.scandir(path) as entries:
+            for number, entry in enumerate(entries):
+                if path == failing and number == after:
+                    raise OSError(errno.EIO, "Input/output error")
+                yield entry
+
+    return list_directory
+
+
+@pytest.mark.os_agnostic
+def test_an_error_while_listing_a_directory_marks_its_row_and_the_walk_goes_on(tmp_path: Path) -> None:
+    make_files(tmp_path, "bad/one.txt", "bad/two.txt", "bad/three.txt", "good/a.txt", "good/b.txt", "top.txt")
+    walker = make_walker(list_directory=_listing_failing_in(tmp_path / "bad", after=1))
+
+    records = walk_records(tmp_path, walker=walker)
+
+    assert records["bad"].error == "OSError"
+    assert records["bad"].kind is EntryKind.DIR
+    assert len([name for name in records if name.startswith("bad/")]) == 1
+    assert {"good/a.txt", "good/b.txt", "top.txt"} <= set(records)
+    assert records["."].error is None
+    assert records["good"].error is None

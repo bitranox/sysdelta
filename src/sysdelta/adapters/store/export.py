@@ -12,9 +12,10 @@ so records end with ``\r\n``; the header holds the column names, None is an empt
 run it as a formula; numbers are never prefixed. JSON Lines is ``utf-8`` without a byte order
 mark, one object per line ending in ``\n``, keys in column order, non-ASCII written as itself.
 
-The file is written to ``<output>.partial``, private to its owner on POSIX (it can hold file
-names and ACLs of the whole system), and renamed onto the output only when complete; on any
-failure the partial file is removed.
+The file is written to a partial file of its own (see
+:func:`~sysdelta.adapters.store.connection.create_partial`), private to its owner on POSIX (it
+can hold file names and ACLs of the whole system), and renamed onto the output only when
+complete; on any failure that partial file is removed.
 
 Example:
     >>> _csv_field("rel_path", "=cmd"), _csv_field("mtime_ns", -5), _csv_field("changed", ["a", "b"])
@@ -31,8 +32,7 @@ from typing import TYPE_CHECKING, Final, assert_never, cast
 from ...application.models import DIFF_COLUMNS, SNAPSHOT_COLUMNS, ExportResult, RowQuery
 from ...domain.enums import ExportFormat, StoreKind
 from ...domain.errors import StoreAccessError
-from .connection import make_private, prepare_output
-from .snapshot import PARTIAL_SUFFIX
+from .connection import create_partial, prepare_output
 from .view import open_store
 
 if TYPE_CHECKING:
@@ -48,8 +48,6 @@ _TEXT_COLUMNS: Final = frozenset({"root", "path", "rel_path", "link_target", "ow
 _FORMULA_STARTS: Final = ("=", "+", "-", "@", "\t", "\r")
 #: Joins the field names of ``changed`` in a CSV field.
 _CHANGED_SEPARATOR: Final = ";"
-#: Mode of the partial file when it is created, before :func:`make_private` pins it.
-_CREATE_MODE: Final = 0o600
 
 
 def _csv_field(column: str, value: object) -> str:
@@ -92,11 +90,9 @@ def _columns(kind: StoreKind) -> tuple[str, ...]:
 
 
 def _write(partial: Path, view: StoreView, fmt: ExportFormat) -> int:
-    """Create *partial* privately and write every row of *view* into it in *fmt*."""
+    """Write every row of *view* in *fmt* into the empty, private file *partial*."""
     columns = _columns(view.kind)
     rows = view.rows(RowQuery(all_rows=True))
-    partial.touch(mode=_CREATE_MODE, exist_ok=False)
-    make_private(partial)
     if fmt is ExportFormat.CSV:
         with partial.open("w", encoding="utf-8-sig", newline="") as handle:
             return _write_csv(handle, columns, rows)
@@ -120,8 +116,8 @@ def _refuse_the_source_as_output(source: Path, output: Path) -> None:
 
 
 def _write_output(output: Path, view: StoreView, fmt: ExportFormat) -> int:
-    """Write to ``<output>.partial`` and rename it onto *output*; nothing is left on failure."""
-    partial = output.with_name(output.name + PARTIAL_SUFFIX)
+    """Write to a partial file of this run and rename it onto *output*; nothing is left on failure."""
+    partial = create_partial(output)
     try:
         try:
             rows = _write(partial, view, fmt)
@@ -158,7 +154,7 @@ def export_store(source: Path, output: Path, *, fmt: ExportFormat, force: bool) 
             file, the source itself, or cannot be written.
     """
     _refuse_the_source_as_output(source, output)
-    prepare_output(output, output.with_name(output.name + PARTIAL_SUFFIX), force=force)
+    prepare_output(output, force=force)
     view = open_store(source)
     try:
         kind = view.kind

@@ -1,8 +1,10 @@
 r"""The ``.sdsnap`` snapshot store: one SQLite file holding the roots, the entries and the metadata.
 
-A snapshot is written to ``<output>.partial`` and renamed onto ``<output>`` by
-:meth:`SnapshotWriter.finish`, so a finished snapshot is always one complete file and a failed
-run never leaves a half-written one under the output name.
+A snapshot is written to a partial file of its own (``<output>.<random hex>.partial``, see
+:func:`~sysdelta.adapters.store.connection.create_partial`) and renamed onto ``<output>`` by
+:meth:`SnapshotWriter.finish`, so a finished snapshot is always one complete file, a failed run
+never leaves a half-written one under the output name, and two runs writing one output never
+write into each other's file.
 
 Stored keys. Entries are paired across two snapshots by ``match_key`` (the relative path,
 case-folded on a case-insensitive root). Two entries of one root can share that key; the one
@@ -36,8 +38,9 @@ from ...domain.errors import SchemaVersionError, StoreAccessError, StoreFormatEr
 from ...domain.paths import match_key, safe_text
 from ...domain.records import FileRecord, RootInfo, SnapshotMeta, SnapshotOptions
 from .connection import (
+    PARTIAL_SUFFIX,
     bindable,
-    make_private,
+    create_partial,
     open_reader,
     open_writer,
     prepare_output,
@@ -54,8 +57,6 @@ if TYPE_CHECKING:
 SNAPSHOT_APPLICATION_ID: Final = 1396986673
 #: ``PRAGMA user_version`` of the schema this release writes and reads.
 SNAPSHOT_SCHEMA_VERSION: Final = 1
-#: Suffix of the file a snapshot is written to before it is renamed into place.
-PARTIAL_SUFFIX: Final = ".partial"
 
 _FORMAT_NAME: Final = "sdsnap"
 _KEY_SEPARATOR: Final = "\x1f"
@@ -268,7 +269,7 @@ def _meta_rows(meta: SnapshotMeta) -> tuple[tuple[str, object], ...]:
 
 
 class SnapshotWriter:
-    """Writes one snapshot to ``<output>.partial`` and renames it onto ``<output>`` when finished.
+    """Writes one snapshot to its own partial file and renames it onto ``<output>`` when finished.
 
     Satisfies :class:`~sysdelta.application.ports.SnapshotSink`. Built by :func:`create_snapshot`.
     """
@@ -279,6 +280,11 @@ class SnapshotWriter:
         self._output = output
         self._partial = partial
         self._finished = False
+
+    @property
+    def partial_path(self) -> Path:
+        """The file this writer writes; it becomes the output at :meth:`finish`."""
+        return self._partial
 
     def _open(self) -> sqlite3.Connection:
         if self._connection is None:
@@ -320,6 +326,10 @@ class SnapshotWriter:
             connection.commit()
         except sqlite3.Error as exc:
             raise store_error(exc, self._partial) from exc
+        except OverflowError as exc:
+            # Binding an integer beyond 64 bits raises this, not a sqlite3.Error; the walker
+            # keeps such times out, so only another producer of records can get here.
+            raise StoreAccessError(f"{self._partial}: cannot access the store: {exc}") from exc
 
     def _case_insensitive(self, connection: sqlite3.Connection, root_id: int) -> bool:
         row = connection.execute(_SELECT_CASE, (root_id,)).fetchone()
@@ -370,7 +380,7 @@ class SnapshotWriter:
         self._finished = True
 
     def abort(self) -> None:
-        """Close the file and delete ``<output>.partial``; safe to call twice and after ``finish``."""
+        """Close the file and delete this writer's partial file; safe to call twice and after ``finish``."""
         if self._connection is not None:
             self._connection.close()
             self._connection = None
@@ -423,9 +433,10 @@ def create_snapshot(output: Path, *, force: bool) -> SnapshotWriter:
     """Start a snapshot store that :meth:`SnapshotWriter.finish` puts at the absolute *output*.
 
     Checks, in this order: *output* is a directory or another non-regular file (refused with or
-    without *force*); *output* exists and *force* is not set. Then it removes a leftover
-    ``<output>.partial``, creates the database there (mode 0600 on POSIX) with the schema.
-    *output* itself is not touched until ``finish``.
+    without *force*); *output* exists and *force* is not set. Then it creates a partial file of
+    its own beside *output* (exclusively, mode 0600 on POSIX, before SQLite opens it) and the
+    database with the schema in it. A partial file another run left or still writes is not
+    touched. *output* itself is not touched until ``finish``.
 
     Args:
         output: Absolute path of the snapshot file.
@@ -436,23 +447,22 @@ def create_snapshot(output: Path, *, force: bool) -> SnapshotWriter:
 
     Raises:
         StoreAccessError: *output* is not usable, or the file cannot be created (the
-            ``sqlite3.Error`` is the ``__cause__``).
+            ``OSError`` or ``sqlite3.Error`` is the ``__cause__``).
         OutputExistsError: *output* exists and *force* is not set.
     """
-    partial = output.with_name(output.name + PARTIAL_SUFFIX)
-    prepare_output(output, partial, force=force)
-    connection = open_writer(partial)
+    prepare_output(output, force=force)
+    partial = create_partial(output)
+    try:
+        connection = open_writer(partial)
+    except SysdeltaError:
+        partial.unlink(missing_ok=True)
+        raise
     try:
         connection.executescript(_SCHEMA)
-        make_private(partial)
     except sqlite3.Error as exc:
         connection.close()
         partial.unlink(missing_ok=True)
         raise store_error(exc, partial) from exc
-    except SysdeltaError:
-        connection.close()
-        partial.unlink(missing_ok=True)
-        raise
     return SnapshotWriter(connection, output=output, partial=partial)
 
 

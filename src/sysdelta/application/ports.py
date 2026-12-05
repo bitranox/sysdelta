@@ -37,10 +37,15 @@ if TYPE_CHECKING:
 class SnapshotSink(Protocol):
     """Receives the roots and entries of one snapshot and makes the finished file appear.
 
-    ``add_root`` returns the root's number (1, 2, ... in call order); ``add_files`` stores a
-    batch of entries of that root; ``finish`` writes the metadata and puts the file in place;
-    ``abort`` discards everything written so far and may be called twice or after ``finish``.
+    ``partial_path`` is the file the sink writes until ``finish`` puts it in place (unique to
+    this run, so the walk can leave it out); ``add_root`` returns the root's number (1, 2, ...
+    in call order); ``add_files`` stores a batch of entries of that root; ``finish`` writes the
+    metadata and puts the file in place; ``abort`` discards everything written so far and may
+    be called twice or after ``finish``.
     """
+
+    @property
+    def partial_path(self) -> Path: ...
 
     def add_root(self, info: RootInfo) -> int: ...
 

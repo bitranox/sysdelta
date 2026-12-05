@@ -5,6 +5,10 @@ pending directories (at most the sibling directories along the current path), on
 ``scandir`` iterator and the owner and group name caches; nothing grows with the number of
 files. It never follows a symlink or a Windows junction below the root.
 
+A directory's row is yielded after its listing has ended, so an error that ends the listing
+part-way (a disk error on one entry, a directory removed while it is read) can still be set on
+it: the entries read before the error are kept, and the walk goes on with the other directories.
+
 Exclude rules have ``.gitignore`` syntax and are evaluated with :class:`igittigitt.IgnoreParser`.
 On a case-insensitive root the rules and the candidate paths are case-folded first. igittigitt
 matches through wcmatch, which ignores case on Windows on its own, so on Windows an exclude rule
@@ -18,6 +22,7 @@ Example:
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import stat
@@ -30,7 +35,7 @@ from igittigitt import IgnoreParser
 from ...domain.acl import format_posix_acl
 from ...domain.enums import Capability, EntryKind
 from ...domain.paths import absolute_key, safe_text
-from ...domain.records import FileRecord
+from ...domain.records import FileRecord, stored_time_ns
 from ...domain.volatile import DEFAULT_EXCLUDE_PATTERNS, PSEUDO_FS_PATTERNS
 
 if sys.platform != "win32":
@@ -38,7 +43,7 @@ if sys.platform != "win32":
     import pwd
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Generator, Iterator
 
     from ...application.models import WalkPlan
     from ...application.ports import WalkFiles
@@ -46,6 +51,8 @@ if TYPE_CHECKING:
 
     #: Returns the device of the entry at a path from its stat result.
     DeviceOf = Callable[[str, os.stat_result], int]
+    #: Lists one directory; an ``OSError`` may come when it is opened or from any later entry.
+    ListDirectory = Callable[[str], Generator[os.DirEntry[str]]]
 
 #: The extended attribute that holds a file's POSIX access ACL on Linux.
 POSIX_ACL_XATTR: Final = "system.posix_acl_access"
@@ -110,6 +117,7 @@ class _Walk:
     plan: WalkPlan
     parser: IgnoreParser
     device_of: DeviceOf
+    list_directory: ListDirectory
     root_device: int | None
     names: _NameCache
 
@@ -129,13 +137,16 @@ class _Walk:
         return self.root_device is None or self.device_of(os_path, result) == self.root_device
 
 
-def make_walker(*, device_of: DeviceOf | None = None) -> WalkFiles:
+def make_walker(*, device_of: DeviceOf | None = None, list_directory: ListDirectory | None = None) -> WalkFiles:
     """Return a walker whose notion of a filesystem boundary comes from *device_of*.
 
     Args:
         device_of: Returns the device of the entry at a path from its stat result; the
             default is ``stat_result.st_dev``. A test passes its own to place a boundary
             inside a temporary directory.
+        list_directory: Lists the entries of one directory; the default streams
+            :func:`os.scandir`. A test passes its own to fail part-way through a listing, which
+            a real filesystem does not do on demand.
 
     Returns:
         A function satisfying the ``WalkFiles`` port.
@@ -145,13 +156,16 @@ def make_walker(*, device_of: DeviceOf | None = None) -> WalkFiles:
         True
     """
     chosen: DeviceOf = device_of if device_of is not None else _st_dev
+    lister: ListDirectory = list_directory if list_directory is not None else _scandir
 
     def walk(root: RootInfo, *, plan: WalkPlan) -> Iterator[tuple[str, FileRecord]]:
         """Yield ``(os_path, record)`` for the root and every entry below it the plan keeps.
 
-        The first item is the root itself (followed if it is a symlink). Errors never stop the
-        walk: a directory that cannot be listed is a row with ``error`` set and no children,
-        and an entry whose stat fails is an ``OTHER`` row carrying only its path and error.
+        A directory's row comes after its own entries, so the root's row (followed if it is a
+        symlink) comes after the entries directly below it. Errors never stop the walk: a
+        directory that cannot be listed, or whose listing fails part-way, is a row with
+        ``error`` set that keeps the entries read before the error; an entry whose stat fails
+        is an ``OTHER`` row carrying only its path and error.
 
         Args:
             root: The root to walk.
@@ -161,12 +175,14 @@ def make_walker(*, device_of: DeviceOf | None = None) -> WalkFiles:
             A generator of the entry's real path as the operating system spells it and its record;
             nothing is read before the first item is requested.
         """
-        return _walk_root(root, plan=plan, device_of=chosen)
+        return _walk_root(root, plan=plan, device_of=chosen, list_directory=lister)
 
     return walk
 
 
-def _walk_root(root: RootInfo, *, plan: WalkPlan, device_of: DeviceOf) -> Iterator[tuple[str, FileRecord]]:
+def _walk_root(
+    root: RootInfo, *, plan: WalkPlan, device_of: DeviceOf, list_directory: ListDirectory
+) -> Iterator[tuple[str, FileRecord]]:
     try:
         result = os.stat(root.os_path)
     except OSError as exc:
@@ -177,6 +193,7 @@ def _walk_root(root: RootInfo, *, plan: WalkPlan, device_of: DeviceOf) -> Iterat
         plan=plan,
         parser=_exclude_parser(root, plan),
         device_of=device_of,
+        list_directory=list_directory,
         root_device=device_of(root.os_path, result) if plan.one_file_system else None,
         names=_NameCache(),
     )
@@ -190,18 +207,32 @@ def _walk_root(root: RootInfo, *, plan: WalkPlan, device_of: DeviceOf) -> Iterat
 
 
 def _list_directory(walk: _Walk, pending: _Pending, stack: list[_Pending]) -> Iterator[tuple[str, FileRecord]]:
-    """Yield *pending*'s row, then its entries; push its subdirectories onto *stack*."""
-    try:
-        entries = os.scandir(pending.os_path)
-    except OSError as exc:
-        yield pending.os_path, replace(pending.record, error=type(exc).__name__)
-        return
-    yield pending.os_path, pending.record
-    with entries:
-        for entry in entries:
+    """Yield *pending*'s entries, then its row; push its subdirectories onto *stack*.
+
+    The row comes last because a generator cannot change a row it has already yielded, and an
+    error can end the listing at any entry. Only the listing's own errors are caught here;
+    ``_visit`` handles the errors of one entry.
+    """
+    error: str | None = None
+    with contextlib.closing(walk.list_directory(pending.os_path)) as entries:
+        while True:
+            try:
+                entry = next(entries)
+            except StopIteration:
+                break
+            except OSError as exc:
+                error = type(exc).__name__
+                break
             item = _visit(walk, entry, pending.raw_rel, stack)
             if item is not None:
                 yield item
+    yield pending.os_path, pending.record if error is None else replace(pending.record, error=error)
+
+
+def _scandir(path: str) -> Generator[os.DirEntry[str]]:
+    """Stream the entries of the directory at *path*, closing the ``scandir`` handle at the end."""
+    with os.scandir(path) as entries:
+        yield from entries
 
 
 def _visit(
@@ -254,9 +285,9 @@ def _describe(walk: _Walk, os_path: str, raw_rel: str, result: os.stat_result) -
         file_id=str(result.st_ino),
         name_key=_name_key(raw_rel, rel_path),
         nlink=result.st_nlink,
-        mtime_ns=result.st_mtime_ns,
+        mtime_ns=stored_time_ns(result.st_mtime_ns),
         ctime_ns=ownership.ctime_ns,
-        atime_ns=result.st_atime_ns,
+        atime_ns=stored_time_ns(result.st_atime_ns),
         birth_ns=_birth_ns(result) if Capability.BIRTH_TIME in walk.root.capabilities else None,
         acl_hash=acl.hash,
         acl_text=acl.text,
@@ -322,7 +353,7 @@ def _ownership(result: os.stat_result, names: _NameCache) -> _Ownership:
         gid=result.st_gid,
         owner=names.user(result.st_uid),
         group=names.group(result.st_gid),
-        ctime_ns=result.st_ctime_ns,
+        ctime_ns=stored_time_ns(result.st_ctime_ns),
     )
 
 
@@ -334,7 +365,7 @@ def _win_fields(result: os.stat_result) -> _WinFields:
 
 def _birth_ns(result: os.stat_result) -> int | None:
     value: object = getattr(result, "st_birthtime_ns", None)
-    return value if isinstance(value, int) else None
+    return stored_time_ns(value) if isinstance(value, int) else None
 
 
 def _link_target(os_path: str) -> str | None:

@@ -603,22 +603,24 @@ def test_the_written_diff_is_private(tmp_path: Path) -> None:
 @pytest.mark.os_agnostic
 def test_no_partial_file_is_left(tmp_path: Path) -> None:
     output = _pair(tmp_path, [_file("a")], [_file("a", size=3)])
-    leftover = output.with_name(output.name + PARTIAL_SUFFIX)
 
     assert output.is_file()
-    assert not leftover.exists()
+    assert list(tmp_path.glob("*" + PARTIAL_SUFFIX)) == []
 
 
 @pytest.mark.os_agnostic
-def test_a_leftover_partial_file_is_replaced(tmp_path: Path) -> None:
+def test_a_partial_file_of_another_run_is_left_alone(tmp_path: Path) -> None:
+    # It may belong to a run that is still writing; a crash's leftover looks the same.
     output = tmp_path / "out.sddiff"
-    output.with_name(output.name + PARTIAL_SUFFIX).write_text("stale", encoding="utf-8")
+    other = output.with_name(output.name + ".0123456789abcdef" + PARTIAL_SUFFIX)
+    other.write_text("another run", encoding="utf-8")
     old = _one_root(tmp_path / "old.sdsnap", [_file("a")])
     new = _one_root(tmp_path / "new.sdsnap", [_file("a", size=3)])
 
     _diff(old, new, output)
 
-    assert sorted(entry.name for entry in tmp_path.iterdir()) == ["new.sdsnap", "old.sdsnap", "out.sddiff"]
+    assert sorted(entry.name for entry in tmp_path.iterdir()) == ["new.sdsnap", "old.sdsnap", "out.sddiff", other.name]
+    assert other.read_text(encoding="utf-8") == "another run"
 
 
 @pytest.mark.os_agnostic

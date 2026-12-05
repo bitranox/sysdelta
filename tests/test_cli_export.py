@@ -323,7 +323,7 @@ def test_force_overwrites(cli_runner: CliRunner, snapshot: Path, tmp_path: Path)
 
     assert result.exit_code == 0, result.output
     assert len(_read_jsonl(output)) == 3
-    assert not output.with_name(output.name + PARTIAL_SUFFIX).exists()
+    assert list(output.parent.glob(output.name + ".*" + PARTIAL_SUFFIX)) == []
 
 
 @pytest.mark.os_agnostic
@@ -424,7 +424,7 @@ def test_a_failure_mid_stream_leaves_no_output_and_no_partial(
     assert result.exit_code == 1, result.output
     assert (envelope["ok"], envelope["error"]["type"]) == (False, "StoreFormatError")
     assert not output.exists()
-    assert not output.with_name(output.name + PARTIAL_SUFFIX).exists()
+    assert list(output.parent.glob(output.name + ".*" + PARTIAL_SUFFIX)) == []
 
 
 # The store function itself: the output refusals the CLI cannot reach through click.
