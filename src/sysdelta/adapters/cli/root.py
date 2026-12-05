@@ -125,6 +125,7 @@ def _register_commands() -> None:
         cli_config,
         cli_config_deploy,
         cli_config_generate_examples,
+        cli_diff,
         cli_fail,
         cli_hello,
         cli_info,
@@ -141,6 +142,7 @@ def _register_commands() -> None:
         cli_config_generate_examples,
         cli_logdemo,
         cli_snap,
+        cli_diff,
     ):
         cli.add_command(cmd)
 

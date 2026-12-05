@@ -1,6 +1,6 @@
 """Strictly-typed wrappers for rich_click's partially-typed decorators and helpers.
 
-rich_click ships ``py.typed``, but its ``option`` and ``version_option``
+rich_click ships ``py.typed``, but its ``option``, ``version_option`` and ``argument``
 decorators are typed with a partially-unknown return, so the strict type checker
 reports ``reportUnknownMemberType`` at every call site. click's own decorators
 are fully typed, but they default the parameter class to ``click.Option`` rather
@@ -36,6 +36,7 @@ _CommandDecorator = Callable[[Callable[..., Any]], Callable[..., Any]]
 class _RichClickDecorators(Protocol):
     """rich_click's decorator and helper surface, declared with complete types."""
 
+    argument: Callable[..., _CommandDecorator]
     option: Callable[..., _CommandDecorator]
     version_option: Callable[..., _CommandDecorator]
     get_current_context: Callable[[], click.Context]
@@ -44,6 +45,11 @@ class _RichClickDecorators(Protocol):
 # ``cast`` is type-only; at runtime these forward to rich_click's own members,
 # so ``RichOption``/``RichArgument``/``RichContext`` behavior is unchanged.
 _click = cast("_RichClickDecorators", click)
+
+
+def argument(*param_decls: str, **attrs: Any) -> _CommandDecorator:
+    """Typed wrapper over :func:`rich_click.argument`. See module docstring."""
+    return _click.argument(*param_decls, **attrs)
 
 
 def option(*param_decls: str, **attrs: Any) -> _CommandDecorator:
@@ -68,4 +74,4 @@ def get_current_context() -> click.Context:
     return _click.get_current_context()
 
 
-__all__ = ["get_current_context", "option", "version_option"]
+__all__ = ["argument", "get_current_context", "option", "version_option"]

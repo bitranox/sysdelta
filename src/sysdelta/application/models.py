@@ -13,9 +13,10 @@ from typing import TYPE_CHECKING, Final
 from ..domain.enums import HashAlgorithm, SourceKind
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from pathlib import Path
 
-    from ..domain.enums import NoticeCode
+    from ..domain.enums import DiffCategory, NoticeCode
     from ..domain.records import RootInfo
 
 #: The columns of a snapshot row as ``show`` and ``export`` stream them, in this order.
@@ -221,10 +222,90 @@ class SnapshotResult:
     notices: tuple[Notice, ...]
 
 
+#: The columns of a diff row as ``show`` and ``export`` stream them, in this order.
+DIFF_COLUMNS: Final = (
+    "root",
+    "path",
+    "rel_path",
+    "category",
+    "noise",
+    "volatile",
+    "changed",
+    "old_kind",
+    "new_kind",
+    "old_size",
+    "new_size",
+    "old_mtime_ns",
+    "new_mtime_ns",
+    "old_hash",
+    "new_hash",
+)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DiffRequest:
+    """Everything one diff run needs.
+
+    Attributes:
+        old: Absolute path of the earlier snapshot.
+        new: Absolute path of the later snapshot.
+        output: Absolute path of the diff file to write.
+        tool_version: The version recorded in the diff's metadata.
+        force: Replace an existing output.
+        batch_rows: The most rows written in one batch.
+    """
+
+    old: Path
+    new: Path
+    output: Path
+    tool_version: str
+    force: bool = False
+    batch_rows: int = 1000
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DiffRootSummary:
+    """One root label of a finished diff.
+
+    Attributes:
+        label: The root's label.
+        paired: Whether both snapshots hold the label.
+        not_comparable: The capabilities present on exactly one side, sorted, then
+            ``"content_hash"`` when the content hashes cannot be compared; empty when unpaired.
+    """
+
+    label: str
+    paired: bool
+    not_comparable: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DiffResult:
+    """What a finished diff run reports.
+
+    Attributes:
+        output: The diff file.
+        changes: How many rows the file holds.
+        tally: Row counts keyed by ``(category, noise, volatile)``.
+        roots: One summary per root label, in ascending label order.
+        notices: The warnings, in the order they were produced.
+    """
+
+    output: Path
+    changes: int
+    tally: Mapping[tuple[DiffCategory, bool, bool], int]
+    roots: tuple[DiffRootSummary, ...]
+    notices: tuple[Notice, ...]
+
+
 __all__ = [
+    "DIFF_COLUMNS",
     "KEEP_TEXT_MAX_BYTES",
     "SNAPSHOT_COLUMNS",
     "ContentPlan",
+    "DiffRequest",
+    "DiffResult",
+    "DiffRootSummary",
     "Notice",
     "RootRequest",
     "RootSummary",

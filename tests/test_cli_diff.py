@@ -1,0 +1,489 @@
+"""The ``diff`` command, driven through the real CLI on snapshots the real ``snap`` command took."""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import os
+import sqlite3
+import stat
+from typing import TYPE_CHECKING, Any
+
+import pytest
+from lib_layered_config import Config
+
+from sysdelta.adapters import cli as cli_mod
+from sysdelta.adapters.cli.main import main
+from sysdelta.adapters.fs.roots import absolute_path
+from sysdelta.composition import build_production, build_testing
+from sysdelta.domain.enums import DiffCategory
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
+
+    from click.testing import CliRunner, Result
+
+    from sysdelta.composition import AppServices
+
+CATEGORY_VALUES = [category.value for category in DiffCategory]
+
+
+@pytest.fixture
+def tree(tmp_path: Path) -> Path:
+    root = tmp_path / "tree"
+    (root / "sub").mkdir(parents=True)
+    (root / "keep.txt").write_text("control\n", encoding="utf-8")
+    (root / "gone.txt").write_text("to be deleted\n", encoding="utf-8")
+    (root / "grow.txt").write_text("short\n", encoding="utf-8")
+    (root / "same.txt").write_text("aaaa\n", encoding="utf-8")
+    (root / "sub" / "b.txt").write_text("beta\n", encoding="utf-8")
+    return root
+
+
+def _snap(runner: CliRunner, output: Path, *args: str) -> None:
+    result = runner.invoke(cli_mod.cli, ["snap", "-o", str(output), *args], obj=build_testing)
+    assert result.exit_code == 0, result.output
+
+
+def _diff(runner: CliRunner, *args: str) -> Result:
+    return runner.invoke(cli_mod.cli, ["diff", *args], obj=build_testing)
+
+
+def _envelope(result: Result) -> dict[str, Any]:
+    data: dict[str, Any] = json.loads(result.stdout)
+    return data
+
+
+def _rows(path: Path, sql: str = "SELECT * FROM changes ORDER BY change_id") -> list[sqlite3.Row]:
+    connection = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
+    connection.row_factory = sqlite3.Row
+    try:
+        return list(connection.execute(sql))
+    finally:
+        connection.close()
+
+
+def _by_rel_path(path: Path) -> dict[str, sqlite3.Row]:
+    return {row["rel_path"]: row for row in _rows(path)}
+
+
+def _is_absent_or_atime_only(row: sqlite3.Row | None) -> bool:
+    """True when an entry has no row, or only an access-time row (the first snap's read sets atime
+    where O_NOATIME is not available)."""
+    if row is None:
+        return True
+    return row["category"] == "metadata" and json.loads(row["changed"]) == ["atime_ns"]
+
+
+def _bump_mtime(path: Path, before: os.stat_result) -> None:
+    """Move *path*'s mtime one second past *before*, so a coarse clock cannot hide the rewrite."""
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000_000))
+
+
+def _before_and_after(runner: CliRunner, tree: Path, tmp_path: Path, *snap_args: str) -> tuple[Path, Path]:
+    before = tmp_path / "before.sdsnap"
+    _snap(runner, before, "--path", f"t={tree}", *snap_args)
+    return before, tmp_path / "after.sdsnap"
+
+
+@pytest.mark.os_agnostic
+def test_diff_reports_added_deleted_modified_and_silent(cli_runner: CliRunner, tree: Path, tmp_path: Path) -> None:
+    before, after = _before_and_after(cli_runner, tree, tmp_path)
+    (tree / "new.txt").write_text("fresh\n", encoding="utf-8")
+    (tree / "gone.txt").unlink()
+    grow_stat = (tree / "grow.txt").stat()
+    (tree / "grow.txt").write_text("a much longer content\n", encoding="utf-8")
+    _bump_mtime(tree / "grow.txt", grow_stat)
+    same_stat = (tree / "same.txt").stat()
+    (tree / "same.txt").write_text("bbbb\n", encoding="utf-8")
+    os.utime(tree / "same.txt", ns=(same_stat.st_atime_ns, same_stat.st_mtime_ns))
+    _snap(cli_runner, after, "--path", f"t={tree}")
+    output = tmp_path / "out.sddiff"
+
+    result = _diff(cli_runner, str(before), str(after), "-o", str(output), "--json")
+    rows = _by_rel_path(output)
+
+    assert result.exit_code == 0, result.output
+    assert _envelope(result)["ok"] is True
+    assert {name: rows[name]["category"] for name in ("new.txt", "gone.txt", "grow.txt", "same.txt")} == {
+        "new.txt": "added",
+        "gone.txt": "deleted",
+        "grow.txt": "modified",
+        "same.txt": "silent",
+    }
+    assert _is_absent_or_atime_only(rows.get("keep.txt"))
+
+
+@pytest.mark.os_agnostic
+def test_a_touched_file_is_metadata(cli_runner: CliRunner, tree: Path, tmp_path: Path) -> None:
+    before, after = _before_and_after(cli_runner, tree, tmp_path)
+    _bump_mtime(tree / "keep.txt", (tree / "keep.txt").stat())
+    _snap(cli_runner, after, "--path", f"t={tree}")
+    output = tmp_path / "out.sddiff"
+
+    result = _diff(cli_runner, str(before), str(after), "-o", str(output))
+    row = _by_rel_path(output)["keep.txt"]
+
+    assert result.exit_code == 0, result.output
+    assert row["category"] == "metadata"
+    assert "mtime_ns" in json.loads(row["changed"])
+
+
+@pytest.mark.os_agnostic
+def test_a_file_replaced_by_a_directory_is_type_changed(cli_runner: CliRunner, tree: Path, tmp_path: Path) -> None:
+    before, after = _before_and_after(cli_runner, tree, tmp_path)
+    (tree / "keep.txt").unlink()
+    (tree / "keep.txt").mkdir()
+    _snap(cli_runner, after, "--path", f"t={tree}")
+    output = tmp_path / "out.sddiff"
+
+    result = _diff(cli_runner, str(before), str(after), "-o", str(output))
+    row = _by_rel_path(output)["keep.txt"]
+
+    assert result.exit_code == 0, result.output
+    assert (row["category"], row["old_kind"], row["new_kind"]) == ("type_changed", "file", "dir")
+
+
+def _changed_tree_diff(runner: CliRunner, tree: Path, tmp_path: Path, *diff_args: str) -> tuple[Result, Path]:
+    before, after = _before_and_after(runner, tree, tmp_path)
+    (tree / "new.txt").write_text("fresh\n", encoding="utf-8")
+    (tree / "gone.txt").unlink()
+    _snap(runner, after, "--path", f"t={tree}")
+    output = tmp_path / "out.sddiff"
+    return _diff(runner, str(before), str(after), "-o", str(output), *diff_args), output
+
+
+@pytest.mark.os_agnostic
+def test_the_summary_counts_match_the_file(cli_runner: CliRunner, tree: Path, tmp_path: Path) -> None:
+    result, output = _changed_tree_diff(cli_runner, tree, tmp_path, "--json")
+    data = _envelope(result)["data"]
+    visible = _rows(
+        output,
+        "SELECT category, COUNT(*) AS n FROM changes WHERE noise = 0 AND volatile = 0 AND category != 'self' "
+        "GROUP BY category",
+    )
+    (total,) = _rows(output, "SELECT COUNT(*) AS n FROM changes")
+
+    assert result.exit_code == 0, result.output
+    assert data["summary"] == dict.fromkeys(CATEGORY_VALUES, 0) | {row["category"]: row["n"] for row in visible}
+    assert data["changes"] == total["n"]
+    assert data["output"] == absolute_path(str(output))
+    assert data["roots"] == [{"label": "t", "paired": True, "not_comparable": []}]
+    assert set(data["hidden"]) == {"self", "noise", "volatile"}
+
+
+@pytest.mark.os_agnostic
+def test_the_first_snapshot_inside_the_tree_is_hidden_as_self(
+    cli_runner: CliRunner, tree: Path, tmp_path: Path
+) -> None:
+    before = tree / "before.sdsnap"
+    _snap(cli_runner, before, "--path", f"t={tree}")
+    after = tmp_path / "after.sdsnap"
+    _snap(cli_runner, after, "--path", f"t={tree}")
+    output = tmp_path / "out.sddiff"
+
+    hidden = _diff(cli_runner, str(before), str(after), "-o", str(output), "--json")
+    shown = _diff(cli_runner, str(before), str(after), "-o", str(output), "--force", "--json", "--include", "self")
+    hidden_data, shown_data = _envelope(hidden)["data"], _envelope(shown)["data"]
+
+    assert (hidden.exit_code, shown.exit_code) == (0, 0), hidden.output + shown.output
+    assert _by_rel_path(output)["before.sdsnap"]["category"] == "self"
+    assert hidden_data["summary"]["added"] == 0
+    assert hidden_data["hidden"]["self"] >= 1
+    assert shown_data["summary"]["self"] >= 1
+
+
+@pytest.mark.os_agnostic
+def test_include_all_shows_every_group(cli_runner: CliRunner, tree: Path, tmp_path: Path) -> None:
+    before = tree / "before.sdsnap"
+    _snap(cli_runner, before, "--path", f"t={tree}")
+    cache = tree / "sub" / ".cache"
+    cache.mkdir()
+    (cache / "x").write_text("cached\n", encoding="utf-8")
+    after = tmp_path / "after.sdsnap"
+    _snap(cli_runner, after, "--path", f"t={tree}")
+    output = tmp_path / "out.sddiff"
+
+    result = _diff(cli_runner, str(before), str(after), "-o", str(output), "--json", "--include", "all")
+    data = _envelope(result)["data"]
+
+    assert result.exit_code == 0, result.output
+    assert sum(data["summary"].values()) == data["changes"]
+    assert data["hidden"]["self"] >= 1
+    assert data["hidden"]["volatile"] >= 1
+
+
+@pytest.mark.os_agnostic
+def test_the_written_file_does_not_depend_on_include(cli_runner: CliRunner, tree: Path, tmp_path: Path) -> None:
+    result, output = _changed_tree_diff(cli_runner, tree, tmp_path)
+    other = tmp_path / "other.sddiff"
+    before, after = tmp_path / "before.sdsnap", tmp_path / "after.sdsnap"
+
+    again = _diff(cli_runner, str(before), str(after), "-o", str(other), "--include", "all")
+
+    assert (result.exit_code, again.exit_code) == (0, 0)
+    query = "SELECT root, match_key, category, noise, volatile, changed FROM changes"
+    assert _rows(output, query) == _rows(other, query)
+
+
+@pytest.mark.os_agnostic
+def test_human_output_lists_every_category(cli_runner: CliRunner, tree: Path, tmp_path: Path) -> None:
+    result, output = _changed_tree_diff(cli_runner, tree, tmp_path)
+    lines = result.stdout.splitlines()
+
+    assert result.exit_code == 0, result.output
+    assert lines[0] == f"Diff written: {absolute_path(str(output))}"
+    for value in CATEGORY_VALUES:
+        matching = [line.split() for line in lines if line.split()[:1] == [value]]
+        assert len(matching) == 1, value
+        assert matching[0][1].isdigit()
+        assert len(matching[0]) == 2
+    assert sum(1 for line in lines if line.startswith("hidden: ")) == 1
+
+
+@pytest.mark.os_agnostic
+def test_human_summary_lines_have_the_pinned_format(cli_runner: CliRunner, tree: Path, tmp_path: Path) -> None:
+    human, _output = _changed_tree_diff(cli_runner, tree, tmp_path)
+    json_result = _diff(
+        cli_runner,
+        str(tmp_path / "before.sdsnap"),
+        str(tmp_path / "after.sdsnap"),
+        "-o",
+        str(tmp_path / "other.sddiff"),
+        "--json",
+    )
+    data = _envelope(json_result)["data"]
+    added = data["summary"]["added"]
+    hidden = data["hidden"]
+
+    assert added >= 1
+    assert f"{'added':<13}{added}" in human.stdout.splitlines()
+    assert f"hidden: self {hidden['self']}, noise {hidden['noise']}, volatile {hidden['volatile']}" in (
+        human.stdout.splitlines()
+    )
+
+
+@pytest.mark.os_linux
+def test_ignore_case_snapshots_pair_renamed_paths(cli_runner: CliRunner, tmp_path: Path) -> None:
+    def run(name: str, *flags: str) -> dict[str, str]:
+        base = tmp_path / name
+        root = base / "tree"
+        (root / "Dir").mkdir(parents=True)
+        (root / "Dir" / "File.txt").write_text("x\n", encoding="utf-8")
+        _snap(cli_runner, base / "a.sdsnap", "--path", f"t={root}", *flags)
+        (root / "Dir").rename(root / "dir")
+        (root / "dir" / "File.txt").rename(root / "dir" / "file.txt")
+        _snap(cli_runner, base / "b.sdsnap", "--path", f"t={root}", *flags)
+        output = base / "out.sddiff"
+        result = _diff(cli_runner, str(base / "a.sdsnap"), str(base / "b.sdsnap"), "-o", str(output))
+        assert result.exit_code == 0, result.output
+        return {row["rel_path"]: row["category"] for row in _rows(output) if row["category"] in {"added", "deleted"}}
+
+    assert run("folded", "--ignore-case") == {}
+    assert run("exact", "--no-ignore-case") == {
+        "Dir": "deleted",
+        "Dir/File.txt": "deleted",
+        "dir": "added",
+        "dir/file.txt": "added",
+    }
+
+
+@pytest.mark.os_agnostic
+def test_an_input_that_is_a_directory_is_a_usage_error(cli_runner: CliRunner, tree: Path, tmp_path: Path) -> None:
+    before, _after = _before_and_after(cli_runner, tree, tmp_path)
+    output = tmp_path / "out.sddiff"
+
+    result = _diff(cli_runner, str(before), str(tree), "-o", str(output))
+
+    assert result.exit_code == 2, result.output
+    assert "is not a file" in result.stderr
+    assert result.stdout == ""
+    assert not output.exists()
+
+
+@pytest.mark.os_agnostic
+def test_a_missing_input_is_a_usage_error(cli_runner: CliRunner, tree: Path, tmp_path: Path) -> None:
+    before, _after = _before_and_after(cli_runner, tree, tmp_path)
+    output = tmp_path / "out.sddiff"
+
+    result = _diff(cli_runner, str(tmp_path / "missing.sdsnap"), str(before), "-o", str(output), "--json")
+
+    assert result.exit_code == 2, result.output
+    assert "missing.sdsnap" in result.stderr
+    assert result.stdout == ""
+    assert not output.exists()
+
+
+@pytest.mark.os_agnostic
+def test_a_non_snapshot_input_exits_1(cli_runner: CliRunner, tree: Path, tmp_path: Path) -> None:
+    before, _after = _before_and_after(cli_runner, tree, tmp_path)
+    bogus = tmp_path / "bogus.sdsnap"
+    bogus.write_text("plain text, not a store\n" * 100, encoding="utf-8")
+    output = tmp_path / "out.sddiff"
+
+    result = _diff(cli_runner, str(bogus), str(before), "-o", str(output), "--json")
+    envelope = _envelope(result)
+
+    assert result.exit_code == 1, result.output
+    assert (envelope["ok"], envelope["command"], envelope["error"]["type"]) == (False, "diff", "StoreFormatError")
+    assert not output.exists()
+
+
+@pytest.mark.os_agnostic
+def test_an_existing_output_exits_1(cli_runner: CliRunner, tree: Path, tmp_path: Path) -> None:
+    before, _after = _before_and_after(cli_runner, tree, tmp_path)
+    output = tmp_path / "out.sddiff"
+    output.write_text("keep me", encoding="utf-8")
+
+    result = _diff(cli_runner, str(before), str(before), "-o", str(output))
+
+    assert result.exit_code == 1, result.output
+    assert result.stderr.startswith("Error: ")
+    assert "--force" in result.stderr
+    assert output.read_text(encoding="utf-8") == "keep me"
+
+
+@pytest.mark.os_agnostic
+def test_an_output_that_is_a_directory_exits_1_even_with_force(
+    cli_runner: CliRunner, tree: Path, tmp_path: Path
+) -> None:
+    before, _after = _before_and_after(cli_runner, tree, tmp_path)
+    output = tmp_path / "out.sddiff"
+    output.mkdir()
+
+    result = _diff(cli_runner, str(before), str(before), "-o", str(output), "--force", "--json")
+
+    assert result.exit_code == 1, result.output
+    assert _envelope(result)["error"]["type"] == "StoreAccessError"
+    assert output.is_dir()
+
+
+@pytest.mark.os_posix
+def test_the_diff_file_is_private(cli_runner: CliRunner, tree: Path, tmp_path: Path) -> None:
+    result, output = _changed_tree_diff(cli_runner, tree, tmp_path)
+
+    assert result.exit_code == 0, result.output
+    assert stat.S_IMODE(output.stat().st_mode) == 0o600
+
+
+def _three_root_snapshots(runner: CliRunner, tmp_path: Path) -> tuple[Path, Path]:
+    dirs = {name: tmp_path / name for name in ("zz", "aa", "mm")}
+    for directory in dirs.values():
+        directory.mkdir()
+    old, new = tmp_path / "old.sdsnap", tmp_path / "new.sdsnap"
+    _snap(runner, old, "--path", f"zz={dirs['zz']}", "--path", f"aa={dirs['aa']}")
+    _snap(runner, new, "--path", f"mm={dirs['mm']}")
+    return old, new
+
+
+@pytest.mark.os_agnostic
+def test_unpaired_root_warnings_are_in_label_order(cli_runner: CliRunner, tmp_path: Path) -> None:
+    old, new = _three_root_snapshots(cli_runner, tmp_path)
+
+    result = _diff(cli_runner, str(old), str(new), "-o", str(tmp_path / "out.sddiff"))
+    warnings = [line for line in result.stderr.splitlines() if line.startswith("Warning: ")]
+
+    assert result.exit_code == 0, result.output
+    assert warnings == [
+        "Warning: root aa exists only in the old snapshot; all its entries are reported as deleted",
+        "Warning: root mm exists only in the new snapshot; all its entries are reported as added",
+        "Warning: root zz exists only in the old snapshot; all its entries are reported as deleted",
+    ]
+
+
+@pytest.mark.os_agnostic
+def test_unpaired_roots_warn(cli_runner: CliRunner, tmp_path: Path) -> None:
+    old, new = _three_root_snapshots(cli_runner, tmp_path)
+
+    result = _diff(cli_runner, str(old), str(new), "-o", str(tmp_path / "out.sddiff"), "--json")
+    envelope = _envelope(result)
+
+    assert result.exit_code == 0, result.output
+    assert [warning["code"] for warning in envelope["warnings"]] == ["unpaired_root"] * 3
+    assert envelope["data"]["roots"] == [
+        {"label": "aa", "paired": False, "not_comparable": []},
+        {"label": "mm", "paired": False, "not_comparable": []},
+        {"label": "zz", "paired": False, "not_comparable": []},
+    ]
+    assert result.stderr == ""
+
+
+@pytest.mark.os_agnostic
+def test_a_root_mismatch_exits_1_naming_the_options(cli_runner: CliRunner, tree: Path, tmp_path: Path) -> None:
+    old, new = tmp_path / "old.sdsnap", tmp_path / "new.sdsnap"
+    _snap(cli_runner, old, "--path", f"t={tree}", "--ignore-case")
+    _snap(cli_runner, new, "--path", f"t={tree}", "--no-ignore-case")
+
+    result = _diff(cli_runner, str(old), str(new), "-o", str(tmp_path / "out.sddiff"), "--json")
+    error = _envelope(result)["error"]
+
+    assert result.exit_code == 1, result.output
+    assert error["type"] == "RootMismatchError"
+    assert "--ignore-case" in error["message"]
+    assert "--no-ignore-case" in error["message"]
+
+
+@pytest.mark.os_agnostic
+def test_an_unknown_include_group_is_a_usage_error(cli_runner: CliRunner, tree: Path, tmp_path: Path) -> None:
+    before, _after = _before_and_after(cli_runner, tree, tmp_path)
+
+    result = _diff(cli_runner, str(before), str(before), "-o", str(tmp_path / "out.sddiff"), "--include", "bogus")
+
+    assert result.exit_code == 2, result.output
+    assert "bogus" in result.stderr
+
+
+@pytest.mark.os_agnostic
+def test_a_relative_output_is_made_absolute(
+    cli_runner: CliRunner, tree: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before, _after = _before_and_after(cli_runner, tree, tmp_path)
+    monkeypatch.chdir(tmp_path)
+
+    result = _diff(cli_runner, "before.sdsnap", str(before), "-o", "rel.sddiff", "--json")
+
+    assert result.exit_code == 0, result.output
+    assert _envelope(result)["data"]["output"] == absolute_path(str(tmp_path / "rel.sddiff"))
+    assert (tmp_path / "rel.sddiff").is_file()
+
+
+def _with_config(config: Config) -> Callable[[], AppServices]:
+    def get_config(**_kwargs: Any) -> Config:
+        return config
+
+    return lambda: dataclasses.replace(build_testing(), get_config=get_config)
+
+
+@pytest.mark.os_agnostic
+def test_diff_settings_from_the_configuration_reach_the_run(tree: Path, tmp_path: Path) -> None:
+    before, after = tmp_path / "before.sdsnap", tmp_path / "after.sdsnap"
+    snapped = main(["snap", "-o", str(before), "--path", str(tree)], services_factory=build_testing)
+    (tree / "new.txt").write_text("fresh\n", encoding="utf-8")
+    snapped_again = main(["snap", "-o", str(after), "--path", str(tree)], services_factory=build_testing)
+    factory = _with_config(Config({"diff": {"batch_rows": 1}}, {}))
+
+    code = main(["diff", str(before), str(after), "-o", str(tmp_path / "o.sddiff")], services_factory=factory)
+
+    assert (snapped, snapped_again, code) == (0, 0, 0)
+    assert _by_rel_path(tmp_path / "o.sddiff")["new.txt"]["category"] == "added"
+
+
+@pytest.mark.os_agnostic
+def test_an_invalid_diff_setting_exits_78_before_the_inputs_are_checked(cli_runner: CliRunner, tmp_path: Path) -> None:
+    factory = _with_config(Config({"diff": {"batch_rows": 0}}, {}))
+    output = tmp_path / "out.sddiff"
+
+    result = cli_runner.invoke(
+        cli_mod.cli, ["diff", str(tmp_path / "missing-a"), str(tmp_path / "missing-b"), "-o", str(output)], obj=factory
+    )
+
+    assert result.exit_code == 78, result.output
+    assert result.stderr.startswith("Error: diff.batch_rows: ")
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.os_agnostic
+def test_production_wiring_has_the_diff_service() -> None:
+    assert callable(build_production().diff_snapshots)
+    assert callable(build_testing().diff_snapshots)

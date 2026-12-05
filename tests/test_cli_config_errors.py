@@ -52,6 +52,7 @@ UNREADABLE = PermissionError(13, "Permission denied", "/etc/xdg/app/config.toml"
 NEEDS_CONFIG: dict[str, list[str]] = {
     "config": ["config"],
     "snap": ["snap", "-o", "out.sdsnap", "--path", "."],
+    "diff": ["diff", "old.sdsnap", "new.sdsnap", "-o", "out.sddiff"],
 }
 RUNS_WITHOUT_CONFIG: dict[str, list[str]] = {
     "config-deploy": ["config-deploy", "--target", "user"],

@@ -19,6 +19,7 @@ from ..adapters.fs.walker import walk_files
 
 # Logging services
 from ..adapters.logging.setup import check_logging_config, init_logging
+from ..adapters.store.diff import diff_snapshots
 from ..adapters.store.snapshot import create_snapshot
 from ..application.snapshot import SnapshotPorts, take_snapshot
 
@@ -28,6 +29,7 @@ if TYPE_CHECKING:
     from ..application.ports import (
         CheckLoggingConfig,
         DeployConfiguration,
+        DiffSnapshots,
         DisplayConfig,
         GetConfig,
         GetDefaultConfigPath,
@@ -37,6 +39,7 @@ if TYPE_CHECKING:
     )
 
     _assert_list_system_roots: ListSystemRoots = list_system_roots
+    _assert_diff_snapshots: DiffSnapshots = diff_snapshots
     _assert_get_config: GetConfig = get_config
     _assert_get_default_config_path: GetDefaultConfigPath = get_default_config_path
     _assert_deploy_configuration: DeployConfiguration = deploy_configuration
@@ -57,6 +60,7 @@ class AppServices:
     check_logging_config: CheckLoggingConfig
     take_snapshot: TakeSnapshot
     list_system_roots: ListSystemRoots
+    diff_snapshots: DiffSnapshots
 
 
 def _snapshot_use_case() -> TakeSnapshot:
@@ -86,6 +90,7 @@ def build_production() -> AppServices:
         check_logging_config=check_logging_config,
         take_snapshot=_snapshot_use_case(),
         list_system_roots=list_system_roots,
+        diff_snapshots=diff_snapshots,
     )
 
 
@@ -113,6 +118,7 @@ def build_testing() -> AppServices:
         check_logging_config=check_logging_config_in_memory,
         take_snapshot=_snapshot_use_case(),
         list_system_roots=list_system_roots,
+        diff_snapshots=diff_snapshots,
     )
 
 

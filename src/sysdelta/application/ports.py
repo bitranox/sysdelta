@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 
     from ..domain.enums import DeployTarget, OutputFormat, SourceKind
     from ..domain.records import FileRecord, RootInfo, SnapshotMeta
-    from .models import ContentPlan, SnapshotRequest, SnapshotResult, WalkPlan
+    from .models import ContentPlan, DiffRequest, DiffResult, SnapshotRequest, SnapshotResult, WalkPlan
 
 
 class SnapshotSink(Protocol):
@@ -86,6 +86,12 @@ class TakeSnapshot(Protocol):
     """Take one snapshot as ``request`` describes and report how it went."""
 
     def __call__(self, request: SnapshotRequest) -> SnapshotResult: ...
+
+
+class DiffSnapshots(Protocol):
+    """Compare two snapshots as ``request`` describes, write the diff file and report how it went."""
+
+    def __call__(self, request: DiffRequest) -> DiffResult: ...
 
 
 class GetConfig(Protocol):
@@ -153,6 +159,7 @@ __all__ = [
     "CreateSnapshot",
     "DeployConfiguration",
     "DescribeRoot",
+    "DiffSnapshots",
     "DisplayConfig",
     "GetConfig",
     "GetDefaultConfigPath",

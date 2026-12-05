@@ -1,0 +1,651 @@
+"""The ``.sddiff`` store: pinned schema and the diff rules, on snapshots built with exact records."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import sqlite3
+import stat
+import sys
+from typing import TYPE_CHECKING, Any
+
+import pytest
+from snapshot_factory import root_info, write_snapshot
+
+from sysdelta.adapters.store.diff import DIFF_APPLICATION_ID, DIFF_SCHEMA_VERSION, diff_snapshots
+from sysdelta.adapters.store.snapshot import PARTIAL_SUFFIX
+from sysdelta.application.models import DIFF_COLUMNS, DiffRequest
+from sysdelta.domain.enums import Capability, DiffCategory, EntryKind, HashAlgorithm, HashState
+from sysdelta.domain.errors import OutputExistsError, RootMismatchError, StoreAccessError, StoreFormatError
+from sysdelta.domain.records import FileRecord
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+    from pathlib import Path
+
+    from sysdelta.application.models import DiffResult
+    from sysdelta.application.ports import DiffSnapshots
+    from sysdelta.domain.records import RootInfo
+
+    # Static conformance: the adapter satisfies the port it implements.
+    _assert_diff_snapshots: DiffSnapshots = diff_snapshots
+
+ROOT = "/opt/data"
+SHARP_S = "stra" + chr(0xDF) + "e"
+
+PINNED_CHANGES_COLUMNS = (
+    ("change_id", "INTEGER", 0, 1),
+    ("root", "TEXT", 1, 0),
+    ("match_key", "TEXT", 1, 0),
+    ("rel_path", "TEXT", 1, 0),
+    ("path", "TEXT", 1, 0),
+    ("category", "TEXT", 1, 0),
+    ("noise", "INTEGER", 1, 0),
+    ("volatile", "INTEGER", 1, 0),
+    ("changed", "TEXT", 1, 0),
+    ("old_kind", "TEXT", 0, 0),
+    ("new_kind", "TEXT", 0, 0),
+    ("old_size", "INTEGER", 0, 0),
+    ("new_size", "INTEGER", 0, 0),
+    ("old_mtime_ns", "INTEGER", 0, 0),
+    ("new_mtime_ns", "INTEGER", 0, 0),
+    ("old_hash", "TEXT", 0, 0),
+    ("new_hash", "TEXT", 0, 0),
+)
+PINNED_ROOTS_COLUMNS = (
+    ("label", "TEXT", 1, 1),
+    ("old_os_path", "TEXT", 0, 0),
+    ("new_os_path", "TEXT", 0, 0),
+    ("case_insensitive", "INTEGER", 1, 0),
+    ("not_comparable", "TEXT", 1, 0),
+)
+PINNED_META_COLUMNS = (("key", "TEXT", 1, 1), ("value", "TEXT", 1, 0))
+PINNED_META_KEYS = {
+    "format",
+    "schema_version",
+    "tool_version",
+    "created_utc",
+    "old_snapshot",
+    "new_snapshot",
+    "self_paths",
+}
+SNAPSHOT_REF_KEYS = {"path", "host", "started_utc", "finished_utc", "hash_algorithm", "tool_version"}
+
+
+def _file(rel_path: str, **fields: Any) -> FileRecord:
+    values: dict[str, Any] = {"kind": EntryKind.FILE, "size": 1, "mtime_ns": 10, "atime_ns": 10}
+    values.update(fields)
+    return FileRecord(rel_path=rel_path, **values)
+
+
+def _dir(rel_path: str, **fields: Any) -> FileRecord:
+    values: dict[str, Any] = {"kind": EntryKind.DIR, "mtime_ns": 10, "atime_ns": 10}
+    values.update(fields)
+    return FileRecord(rel_path=rel_path, **values)
+
+
+def _hashed(rel_path: str, digest: str) -> FileRecord:
+    return _file(rel_path, hash_state=HashState.HASHED, content_hash=digest)
+
+
+def _snap(
+    path: Path,
+    roots: Mapping[RootInfo, Sequence[FileRecord]],
+    *,
+    hash_algorithm: HashAlgorithm = HashAlgorithm.SHA256,
+    self_paths: tuple[str, ...] = (),
+) -> Path:
+    return write_snapshot(path, roots, hash_algorithm=hash_algorithm, self_paths=self_paths)
+
+
+def _one_root(path: Path, records: Sequence[FileRecord], **kwargs: Any) -> Path:
+    return _snap(path, {root_info("data", ROOT): records}, **kwargs)
+
+
+def _diff(old: Path, new: Path, output: Path, **kwargs: Any) -> DiffResult:
+    request = DiffRequest(old=old, new=new, output=output, tool_version="9.9.9", **kwargs)
+    return diff_snapshots(request)
+
+
+def _rows(path: Path, sql: str = "SELECT * FROM changes ORDER BY change_id") -> list[sqlite3.Row]:
+    connection = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
+    connection.row_factory = sqlite3.Row
+    try:
+        return list(connection.execute(sql))
+    finally:
+        connection.close()
+
+
+def _categories(path: Path) -> dict[str, str]:
+    return {row["rel_path"]: row["category"] for row in _rows(path)}
+
+
+def _pair(tmp_path: Path, old: Sequence[FileRecord], new: Sequence[FileRecord], **kwargs: Any) -> Path:
+    output = tmp_path / "out.sddiff"
+    _diff(_one_root(tmp_path / "old.sdsnap", old, **kwargs), _one_root(tmp_path / "new.sdsnap", new, **kwargs), output)
+    return output
+
+
+def _table_info(path: Path, table: str) -> tuple[tuple[str, str, int, int], ...]:
+    rows = _rows(path, f"PRAGMA table_info({table})")
+    return tuple((row["name"], row["type"], row["notnull"], row["pk"]) for row in rows)
+
+
+@pytest.mark.os_agnostic
+def test_a_diff_has_the_pinned_schema(tmp_path: Path) -> None:
+    output = _pair(tmp_path, [_file("a")], [_file("a")])
+
+    identity = (_rows(output, "PRAGMA application_id")[0][0], _rows(output, "PRAGMA user_version")[0][0])
+    indexes = {row["name"] for row in _rows(output, "SELECT name FROM sqlite_master WHERE type = 'index'")}
+
+    assert identity == (DIFF_APPLICATION_ID, DIFF_SCHEMA_VERSION) == (0x53444431, 1)
+    assert _table_info(output, "meta") == PINNED_META_COLUMNS
+    assert _table_info(output, "roots") == PINNED_ROOTS_COLUMNS
+    assert _table_info(output, "changes") == PINNED_CHANGES_COLUMNS
+    assert "changes_category" in indexes
+
+
+@pytest.mark.os_agnostic
+def test_the_pinned_diff_columns_are_columns_of_the_changes_table(tmp_path: Path) -> None:
+    output = _pair(tmp_path, [_file("a")], [_file("a")])
+
+    columns = {name for name, _type, _notnull, _pk in _table_info(output, "changes")}
+
+    assert set(DIFF_COLUMNS) <= columns
+    assert len(set(DIFF_COLUMNS)) == len(DIFF_COLUMNS) == 15
+
+
+@pytest.mark.os_agnostic
+def test_diff_meta_holds_exactly_the_pinned_keys(tmp_path: Path) -> None:
+    old = _one_root(tmp_path / "old.sdsnap", [_file("a")], self_paths=("/opt/x.sdsnap", "/opt/b.sdsnap"))
+    new = _one_root(tmp_path / "new.sdsnap", [_file("a")], self_paths=("/opt/b.sdsnap", "/opt/a.sdsnap"))
+    output = tmp_path / "out.sddiff"
+    _diff(old, new, output)
+
+    meta = {row["key"]: row["value"] for row in _rows(output, "SELECT key, value FROM meta")}
+    old_ref = json.loads(meta["old_snapshot"])
+
+    assert set(meta) == PINNED_META_KEYS
+    assert (meta["format"], meta["schema_version"], meta["tool_version"]) == ("sddiff", "1", "9.9.9")
+    assert meta["created_utc"].endswith("Z")
+    assert len(meta["created_utc"]) == len("2026-01-01T00:00:00.000000Z")
+    assert set(old_ref) == SNAPSHOT_REF_KEYS == set(json.loads(meta["new_snapshot"]))
+    assert old_ref["path"] == str(old)
+    assert (old_ref["host"], old_ref["hash_algorithm"], old_ref["tool_version"]) == ("example-host", "sha256", "0.0.0")
+    assert json.loads(meta["self_paths"]) == ["/opt/a.sdsnap", "/opt/b.sdsnap", "/opt/x.sdsnap"]
+
+
+@pytest.mark.os_agnostic
+def test_each_category_is_produced_by_its_own_change(tmp_path: Path) -> None:
+    old = [
+        _file("deleted"),
+        _hashed("modified", "aa"),
+        _hashed("silent", "aa"),
+        _file("metadata"),
+        _file("typechange"),
+        _file("unchanged"),
+    ]
+    new = [
+        _file("added"),
+        _file("modified", size=2, mtime_ns=20, hash_state=HashState.HASHED, content_hash="bb"),
+        _hashed("silent", "bb"),
+        _file("metadata", mtime_ns=20),
+        _dir("typechange"),
+        _file("unchanged"),
+    ]
+
+    output = _pair(tmp_path, old, new)
+
+    assert _categories(output) == {
+        "added": "added",
+        "deleted": "deleted",
+        "modified": "modified",
+        "silent": "silent",
+        "metadata": "metadata",
+        "typechange": "type_changed",
+    }
+
+
+@pytest.mark.os_agnostic
+def test_changed_lists_the_sorted_field_names(tmp_path: Path) -> None:
+    new = _file("a", size=2, mtime_ns=20, atime_ns=30, hash_state=HashState.HASHED, content_hash="bb")
+    output = _pair(tmp_path, [_hashed("a", "aa")], [new])
+
+    (row,) = _rows(output)
+
+    assert json.loads(row["changed"]) == ["atime_ns", "content_hash", "mtime_ns", "size"]
+    assert (row["noise"], row["volatile"]) == (0, 0)
+
+
+@pytest.mark.os_agnostic
+def test_a_row_carries_both_sides_and_the_display_path(tmp_path: Path) -> None:
+    new = _file("sub/a", size=2, mtime_ns=20, hash_state=HashState.HASHED, content_hash="bb")
+    output = _pair(tmp_path, [_file("sub/a", hash_state=HashState.HASHED, content_hash="aa")], [new])
+
+    (row,) = _rows(output)
+
+    assert (row["root"], row["match_key"], row["rel_path"], row["path"]) == ("data", "sub/a", "sub/a", ROOT + "/sub/a")
+    assert (row["old_kind"], row["new_kind"], row["old_size"], row["new_size"]) == ("file", "file", 1, 2)
+    assert (row["old_mtime_ns"], row["new_mtime_ns"], row["old_hash"], row["new_hash"]) == (10, 20, "aa", "bb")
+
+
+@pytest.mark.os_agnostic
+def test_rows_are_ordered_by_root_then_key(tmp_path: Path) -> None:
+    roots_old = {root_info("zeta", "/opt/z"): [_file("b"), _file("a")], root_info("alpha", "/opt/a"): [_file("y")]}
+    roots_new = {root_info("alpha", "/opt/a"): [_file("x")], root_info("zeta", "/opt/z"): [_file("c")]}
+    output = tmp_path / "out.sddiff"
+    _diff(_snap(tmp_path / "old.sdsnap", roots_old), _snap(tmp_path / "new.sdsnap", roots_new), output)
+
+    order = [(row["root"], row["match_key"]) for row in _rows(output)]
+
+    assert order == [("alpha", "x"), ("alpha", "y"), ("zeta", "a"), ("zeta", "b"), ("zeta", "c")]
+    assert [row["change_id"] for row in _rows(output)] == sorted(row["change_id"] for row in _rows(output))
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("case_insensitive", "expected"),
+    [(True, {}), (False, {"Dir": "deleted", "Dir/File.txt": "deleted", "dir": "added", "dir/file.txt": "added"})],
+    ids=["insensitive", "sensitive-control"],
+)
+def test_a_case_insensitive_root_pairs_names_that_differ_in_case(
+    tmp_path: Path, case_insensitive: bool, expected: dict[str, str]
+) -> None:
+    info = root_info("data", ROOT, case_insensitive=case_insensitive)
+    old = _snap(tmp_path / "old.sdsnap", {info: [_dir("Dir"), _file("Dir/File.txt")]})
+    new = _snap(tmp_path / "new.sdsnap", {info: [_dir("dir"), _file("dir/file.txt")]})
+    output = tmp_path / "out.sddiff"
+
+    _diff(old, new, output)
+
+    assert _categories(output) == expected
+
+
+@pytest.mark.os_agnostic
+def test_colliding_names_diff_without_a_key_clash(tmp_path: Path) -> None:
+    info = root_info("data", ROOT, case_insensitive=True)
+    old = _snap(
+        tmp_path / "old.sdsnap", {info: [_file("strasse", size=1, mtime_ns=10), _file(SHARP_S, size=2, mtime_ns=20)]}
+    )
+    new = _snap(tmp_path / "new.sdsnap", {info: [_file(SHARP_S, size=3, mtime_ns=30)]})
+    output = tmp_path / "out.sddiff"
+
+    _diff(old, new, output)
+    rows = [(r["match_key"], r["rel_path"], r["category"], r["old_size"], r["new_size"]) for r in _rows(output)]
+
+    assert rows == [
+        ("strasse", SHARP_S, "modified", 1, 3),
+        ("strasse\x1f" + SHARP_S, SHARP_S, "deleted", 2, None),
+    ]
+
+
+@pytest.mark.os_agnostic
+def test_a_capability_on_one_side_only_is_not_comparable_and_never_a_change(tmp_path: Path) -> None:
+    old = _snap(
+        tmp_path / "old.sdsnap",
+        {root_info("data", ROOT, capabilities=frozenset({Capability.MODE})): [_file("a", mode=0o644)]},
+    )
+    new = _snap(tmp_path / "new.sdsnap", {root_info("data", ROOT): [_file("a", mode=0o600)]})
+    output = tmp_path / "out.sddiff"
+
+    result = _diff(old, new, output)
+    (root_row,) = _rows(output, "SELECT * FROM roots")
+
+    assert _rows(output) == []
+    assert "mode" in json.loads(root_row["not_comparable"])
+    assert result.roots[0].not_comparable == ("mode",)
+
+
+@pytest.mark.os_agnostic
+def test_a_capability_on_both_sides_is_compared(tmp_path: Path) -> None:
+    info = root_info("data", ROOT, capabilities=frozenset({Capability.MODE}))
+    old = _snap(tmp_path / "old.sdsnap", {info: [_file("a", mode=0o644)]})
+    new = _snap(tmp_path / "new.sdsnap", {info: [_file("a", mode=0o600)]})
+    output = tmp_path / "out.sddiff"
+
+    _diff(old, new, output)
+
+    assert [json.loads(row["changed"]) for row in _rows(output)] == [["mode"]]
+
+
+@pytest.mark.os_agnostic
+def test_different_hash_algorithms_make_hashes_not_comparable(tmp_path: Path) -> None:
+    old = _one_root(tmp_path / "old.sdsnap", [_hashed("a", "aa")], hash_algorithm=HashAlgorithm.SHA256)
+    new = _one_root(tmp_path / "new.sdsnap", [_hashed("a", "bb")], hash_algorithm=HashAlgorithm.XXH3)
+    output = tmp_path / "out.sddiff"
+
+    _diff(old, new, output)
+    (root_row,) = _rows(output, "SELECT * FROM roots")
+
+    assert _rows(output) == []
+    assert json.loads(root_row["not_comparable"]) == ["content_hash"]
+
+
+@pytest.mark.os_agnostic
+def test_no_hash_on_both_sides_makes_hashes_not_comparable(tmp_path: Path) -> None:
+    output = _pair(tmp_path, [_file("a")], [_file("a")], hash_algorithm=HashAlgorithm.NONE)
+
+    (root_row,) = _rows(output, "SELECT * FROM roots")
+
+    assert json.loads(root_row["not_comparable"]) == ["content_hash"]
+
+
+@pytest.mark.os_agnostic
+def test_not_comparable_lists_capabilities_sorted_then_content_hash(tmp_path: Path) -> None:
+    capabilities = frozenset({Capability.MODE, Capability.ACL, Capability.NLINK})
+    old = _snap(tmp_path / "old.sdsnap", {root_info("data", ROOT, capabilities=capabilities): [_file("a")]})
+    new_info = root_info("data", ROOT, capabilities=frozenset({Capability.NLINK}))
+    new = _snap(tmp_path / "new.sdsnap", {new_info: [_file("a")]}, hash_algorithm=HashAlgorithm.BLAKE3)
+    output = tmp_path / "out.sddiff"
+
+    _diff(old, new, output)
+    (root_row,) = _rows(output, "SELECT * FROM roots")
+
+    assert json.loads(root_row["not_comparable"]) == ["acl", "mode", "content_hash"]
+
+
+@pytest.mark.os_agnostic
+def test_an_unpaired_root_reports_all_its_entries_and_warns(tmp_path: Path) -> None:
+    roots_old = {root_info("data", ROOT): [_file("a")], root_info("gone", "/opt/gone"): [_dir("."), _file("g")]}
+    roots_new = {root_info("data", ROOT): [_file("a")], root_info("fresh", "/opt/fresh"): [_file("f")]}
+    output = tmp_path / "out.sddiff"
+
+    result = _diff(_snap(tmp_path / "old.sdsnap", roots_old), _snap(tmp_path / "new.sdsnap", roots_new), output)
+    roots = {row["label"]: row for row in _rows(output, "SELECT * FROM roots")}
+
+    assert [(row["root"], row["rel_path"], row["category"]) for row in _rows(output)] == [
+        ("fresh", "f", "added"),
+        ("gone", ".", "deleted"),
+        ("gone", "g", "deleted"),
+    ]
+    assert (roots["gone"]["old_os_path"], roots["gone"]["new_os_path"]) == ("/opt/gone", None)
+    assert (roots["fresh"]["old_os_path"], roots["fresh"]["new_os_path"]) == (None, "/opt/fresh")
+    assert json.loads(roots["gone"]["not_comparable"]) == []
+    assert [notice.message for notice in result.notices] == [
+        "root fresh exists only in the new snapshot; all its entries are reported as added",
+        "root gone exists only in the old snapshot; all its entries are reported as deleted",
+    ]
+    assert [(summary.label, summary.paired) for summary in result.roots] == [
+        ("data", True),
+        ("fresh", False),
+        ("gone", False),
+    ]
+
+
+@pytest.mark.os_agnostic
+def test_a_root_captured_with_two_case_settings_is_refused(tmp_path: Path) -> None:
+    old = _snap(tmp_path / "old.sdsnap", {root_info("data", ROOT, case_insensitive=True): [_file("a")]})
+    new = _snap(tmp_path / "new.sdsnap", {root_info("data", ROOT, case_insensitive=False): [_file("a")]})
+    output = tmp_path / "out.sddiff"
+
+    with pytest.raises(RootMismatchError) as caught:
+        _diff(old, new, output)
+
+    assert "data" in str(caught.value)
+    assert "--ignore-case" in str(caught.value)
+    assert "--no-ignore-case" in str(caught.value)
+    assert sorted(entry.name for entry in tmp_path.iterdir()) == ["new.sdsnap", "old.sdsnap"]
+
+
+@pytest.mark.os_agnostic
+def test_the_earlier_snapshot_file_is_self(tmp_path: Path) -> None:
+    old = _one_root(tmp_path / "old.sdsnap", [_dir("."), _file("a")], self_paths=(ROOT + "/before.sdsnap",))
+    new = _one_root(tmp_path / "new.sdsnap", [_dir("."), _file("a"), _file("before.sdsnap")])
+    output = tmp_path / "out.sddiff"
+
+    _diff(old, new, output)
+
+    assert _categories(output) == {"before.sdsnap": "self"}
+
+
+@pytest.mark.os_agnostic
+def test_the_parent_directory_of_a_self_path_is_self_when_only_times_changed(tmp_path: Path) -> None:
+    self_paths = (ROOT + "/sub/before.sdsnap",)
+    old = _one_root(tmp_path / "old.sdsnap", [_dir("sub")], self_paths=self_paths)
+    new = _one_root(tmp_path / "new.sdsnap", [_dir("sub", mtime_ns=20, atime_ns=20), _file("sub/before.sdsnap")])
+    output = tmp_path / "out.sddiff"
+
+    _diff(old, new, output)
+    rows = {row["rel_path"]: (row["category"], json.loads(row["changed"])) for row in _rows(output)}
+
+    assert rows == {"sub": ("self", ["atime_ns", "mtime_ns"]), "sub/before.sdsnap": ("self", [])}
+
+
+@pytest.mark.os_agnostic
+def test_a_real_file_added_beside_the_snapshot_is_still_added(tmp_path: Path) -> None:
+    self_paths = (ROOT + "/before.sdsnap",)
+    old = _one_root(tmp_path / "old.sdsnap", [_dir(".")], self_paths=self_paths)
+    new = _one_root(tmp_path / "new.sdsnap", [_dir(".", mtime_ns=20), _file("before.sdsnap"), _file("real.txt")])
+    output = tmp_path / "out.sddiff"
+
+    _diff(old, new, output)
+
+    assert _categories(output) == {".": "self", "before.sdsnap": "self", "real.txt": "added"}
+
+
+@pytest.mark.os_agnostic
+def test_self_keys_follow_each_root_s_case_setting(tmp_path: Path) -> None:
+    folded = root_info("folded", "/opt/ci", case_insensitive=True)
+    exact = root_info("exact", "/opt/cs")
+    self_paths = ("/OPT/CI/out.sdsnap", "/OPT/CS/out.sdsnap")
+    old = _snap(tmp_path / "old.sdsnap", {folded: [], exact: []}, self_paths=self_paths)
+    new = _snap(tmp_path / "new.sdsnap", {folded: [_file("out.sdsnap")], exact: [_file("out.sdsnap")]})
+    output = tmp_path / "out.sddiff"
+
+    _diff(old, new, output)
+
+    assert {row["root"]: row["category"] for row in _rows(output)} == {"exact": "added", "folded": "self"}
+
+
+@pytest.mark.os_agnostic
+def test_volatile_is_flagged_for_a_cache_path(tmp_path: Path) -> None:
+    output = _pair(tmp_path, [], [_file("sub/.cache/x")])
+
+    (row,) = _rows(output)
+
+    assert (row["category"], row["volatile"]) == ("added", 1)
+
+
+@pytest.mark.os_agnostic
+def test_a_plain_path_is_not_volatile(tmp_path: Path) -> None:
+    output = _pair(tmp_path, [], [_file("sub/cached/x")])
+
+    (row,) = _rows(output)
+
+    assert (row["category"], row["volatile"]) == ("added", 0)
+
+
+@pytest.mark.os_agnostic
+def test_an_atime_only_change_is_stored_as_noise(tmp_path: Path) -> None:
+    output = _pair(tmp_path, [_file("a")], [_file("a", atime_ns=99)])
+
+    (row,) = _rows(output)
+
+    assert (row["category"], row["noise"], json.loads(row["changed"])) == ("metadata", 1, ["atime_ns"])
+
+
+@pytest.mark.os_agnostic
+def test_the_tally_counts_rows_per_category_noise_and_volatile(tmp_path: Path) -> None:
+    old = [_file("a"), _file("b")]
+    new = [_file("a", atime_ns=99), _file("b", atime_ns=99), _file("c"), _file("x/.cache/y")]
+
+    output = tmp_path / "out.sddiff"
+    result = _diff(_one_root(tmp_path / "old.sdsnap", old), _one_root(tmp_path / "new.sdsnap", new), output)
+
+    assert dict(result.tally) == {
+        (DiffCategory.METADATA, True, False): 2,
+        (DiffCategory.ADDED, False, False): 1,
+        (DiffCategory.ADDED, False, True): 1,
+    }
+    assert result.changes == len(_rows(output)) == 4
+    assert result.output == output
+
+
+@pytest.mark.os_agnostic
+def test_rows_are_written_in_batches_of_any_size(tmp_path: Path) -> None:
+    old = [_file(f"f{index:03d}") for index in range(25)]
+    new = [_file(f"f{index:03d}", size=2) for index in range(25)]
+    old_path = _one_root(tmp_path / "old.sdsnap", old)
+    new_path = _one_root(tmp_path / "new.sdsnap", new)
+
+    small = _diff(old_path, new_path, tmp_path / "small.sddiff", batch_rows=1)
+    large = _diff(old_path, new_path, tmp_path / "large.sddiff", batch_rows=1000)
+
+    assert small.changes == large.changes == 25
+    assert [row["rel_path"] for row in _rows(tmp_path / "small.sddiff")] == [f"f{index:03d}" for index in range(25)]
+
+
+def _fingerprint(path: Path) -> tuple[str, int]:
+    return hashlib.sha256(path.read_bytes()).hexdigest(), path.stat().st_mtime_ns
+
+
+@pytest.mark.os_agnostic
+def test_the_inputs_are_not_modified(tmp_path: Path) -> None:
+    old = _one_root(tmp_path / "old.sdsnap", [_file("a"), _file("b")])
+    new = _one_root(tmp_path / "new.sdsnap", [_file("a", size=5), _file("c")])
+    before = (_fingerprint(old), _fingerprint(new))
+
+    _diff(old, new, tmp_path / "out.sddiff")
+
+    assert (_fingerprint(old), _fingerprint(new)) == before
+
+
+@pytest.mark.os_agnostic
+def test_a_diff_file_is_refused_as_an_input(tmp_path: Path) -> None:
+    output = _pair(tmp_path, [_file("a")], [_file("a")])
+    new = tmp_path / "new.sdsnap"
+
+    with pytest.raises(StoreFormatError, match="not a sysdelta snapshot"):
+        _diff(output, new, tmp_path / "again.sddiff")
+
+
+@pytest.mark.os_agnostic
+def test_a_file_that_is_not_a_database_is_refused_as_an_input(tmp_path: Path) -> None:
+    bogus = tmp_path / "bogus.sdsnap"
+    bogus.write_bytes(b"this is not a database at all, just text" * 100)
+    new = _one_root(tmp_path / "new.sdsnap", [_file("a")])
+
+    with pytest.raises(StoreFormatError, match="not a SQLite database"):
+        _diff(bogus, new, tmp_path / "out.sddiff")
+
+    assert not (tmp_path / "out.sddiff").exists()
+
+
+@pytest.mark.os_agnostic
+def test_an_existing_output_is_refused_without_force(tmp_path: Path) -> None:
+    output = _pair(tmp_path, [_file("a")], [_file("a", size=3)])
+    old, new = tmp_path / "old.sdsnap", tmp_path / "new.sdsnap"
+    content = output.read_bytes()
+
+    with pytest.raises(OutputExistsError, match="--force"):
+        _diff(old, new, output)
+
+    assert output.read_bytes() == content
+
+
+@pytest.mark.os_agnostic
+def test_an_existing_output_is_replaced_with_force(tmp_path: Path) -> None:
+    output = tmp_path / "out.sddiff"
+    output.write_text("old content", encoding="utf-8")
+    old = _one_root(tmp_path / "old.sdsnap", [_file("a")])
+    new = _one_root(tmp_path / "new.sdsnap", [_file("a", size=3)])
+
+    result = _diff(old, new, output, force=True)
+
+    assert result.changes == len(_rows(output)) == 1
+
+
+@pytest.mark.os_agnostic
+def test_an_output_that_is_a_directory_is_refused_even_with_force(tmp_path: Path) -> None:
+    old = _one_root(tmp_path / "old.sdsnap", [_file("a")])
+    new = _one_root(tmp_path / "new.sdsnap", [_file("a")])
+    output = tmp_path / "out.sddiff"
+    output.mkdir()
+
+    with pytest.raises(StoreAccessError, match="is a directory"):
+        _diff(old, new, output, force=True)
+
+
+@pytest.mark.os_posix
+def test_an_output_that_is_not_a_regular_file_is_refused_even_with_force(tmp_path: Path) -> None:
+    old = _one_root(tmp_path / "old.sdsnap", [_file("a")])
+    new = _one_root(tmp_path / "new.sdsnap", [_file("a")])
+    output = tmp_path / "out.sddiff"
+    if sys.platform != "win32":
+        os.mkfifo(output)
+
+    with pytest.raises(StoreAccessError, match="not a regular file"):
+        _diff(old, new, output, force=True)
+
+    assert stat.S_ISFIFO(output.stat().st_mode)
+
+
+@pytest.mark.os_agnostic
+def test_an_output_that_is_an_input_is_refused_even_with_force(tmp_path: Path) -> None:
+    old = _one_root(tmp_path / "old.sdsnap", [_file("a")])
+    new = _one_root(tmp_path / "new.sdsnap", [_file("a", size=3)])
+    before = _fingerprint(old)
+
+    with pytest.raises(StoreAccessError, match="is one of the inputs"):
+        _diff(old, new, old, force=True)
+
+    assert _fingerprint(old) == before
+
+
+@pytest.mark.os_posix
+def test_the_written_diff_is_private(tmp_path: Path) -> None:
+    output = _pair(tmp_path, [_file("a")], [_file("a", size=3)])
+
+    assert stat.S_IMODE(output.stat().st_mode) == 0o600
+
+
+@pytest.mark.os_agnostic
+def test_no_partial_file_is_left(tmp_path: Path) -> None:
+    output = _pair(tmp_path, [_file("a")], [_file("a", size=3)])
+    leftover = output.with_name(output.name + PARTIAL_SUFFIX)
+
+    assert output.is_file()
+    assert not leftover.exists()
+
+
+@pytest.mark.os_agnostic
+def test_a_leftover_partial_file_is_replaced(tmp_path: Path) -> None:
+    output = tmp_path / "out.sddiff"
+    output.with_name(output.name + PARTIAL_SUFFIX).write_text("stale", encoding="utf-8")
+    old = _one_root(tmp_path / "old.sdsnap", [_file("a")])
+    new = _one_root(tmp_path / "new.sdsnap", [_file("a", size=3)])
+
+    _diff(old, new, output)
+
+    assert sorted(entry.name for entry in tmp_path.iterdir()) == ["new.sdsnap", "old.sdsnap", "out.sddiff"]
+
+
+@pytest.mark.os_agnostic
+# The other input's stream is still open when one fails; it must be closed before its file is.
+@pytest.mark.filterwarnings("error::pytest.PytestUnraisableExceptionWarning")
+def test_a_failure_while_writing_leaves_no_partial_file(tmp_path: Path) -> None:
+    old = _one_root(tmp_path / "old.sdsnap", [_file("a"), _file("b")])
+    new = _one_root(tmp_path / "new.sdsnap", [_file("a"), _file("b", size=3)])
+    connection = sqlite3.connect(new.as_uri(), uri=True)
+    try:
+        connection.execute("UPDATE files SET kind = 'bogus' WHERE rel_path = 'b'")
+        connection.commit()
+    finally:
+        connection.close()
+    output = tmp_path / "out.sddiff"
+
+    with pytest.raises(StoreFormatError, match="invalid entry row"):
+        _diff(old, new, output, batch_rows=1)
+
+    assert sorted(entry.name for entry in tmp_path.iterdir()) == ["new.sdsnap", "old.sdsnap"]
+
+
+@pytest.mark.os_agnostic
+def test_a_missing_input_is_an_access_error(tmp_path: Path) -> None:
+    old = _one_root(tmp_path / "old.sdsnap", [_file("a")])
+
+    with pytest.raises(StoreAccessError, match=r"missing\.sdsnap"):
+        _diff(old, tmp_path / "missing.sdsnap", tmp_path / "out.sddiff")
+
+    assert sorted(entry.name for entry in tmp_path.iterdir()) == ["old.sdsnap"]
