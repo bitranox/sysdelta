@@ -24,7 +24,6 @@ Example:
 
 from __future__ import annotations
 
-import contextlib
 import csv
 import json
 from typing import TYPE_CHECKING, Final, assert_never, cast
@@ -32,7 +31,7 @@ from typing import TYPE_CHECKING, Final, assert_never, cast
 from ...application.models import DIFF_COLUMNS, SNAPSHOT_COLUMNS, ExportResult, RowQuery
 from ...domain.enums import ExportFormat, StoreKind
 from ...domain.errors import StoreAccessError
-from .connection import create_partial, prepare_output
+from .connection import prepare_output, refuse_output_among, write_via_partial
 from .view import open_store
 
 if TYPE_CHECKING:
@@ -103,35 +102,16 @@ def _write(partial: Path, view: StoreView, fmt: ExportFormat) -> int:
     assert_never(fmt)
 
 
-def _refuse_the_source_as_output(source: Path, output: Path) -> None:
-    """Refuse an output that is the source: replacing it would destroy the store being read."""
-    try:
-        same = output.samefile(source)
-    except FileNotFoundError:
-        return
-    except OSError as exc:
-        raise StoreAccessError(f"{output}: cannot inspect the output path: {exc}") from exc
-    if same:
-        raise StoreAccessError(f"{output}: the output path is the input store")
-
-
 def _write_output(output: Path, view: StoreView, fmt: ExportFormat) -> int:
     """Write to a partial file of this run and rename it onto *output*; nothing is left on failure."""
-    partial = create_partial(output)
-    try:
+
+    def write(partial: Path) -> int:
         try:
-            rows = _write(partial, view, fmt)
+            return _write(partial, view, fmt)
         except OSError as exc:
             raise StoreAccessError(f"{output}: cannot write the export: {exc}") from exc
-        try:
-            partial.replace(output)
-        except OSError as exc:
-            raise StoreAccessError(f"{output}: cannot put the export in place: {exc}") from exc
-    except BaseException:
-        with contextlib.suppress(OSError):
-            partial.unlink(missing_ok=True)
-        raise
-    return rows
+
+    return write_via_partial(output, write, what="export")
 
 
 def export_store(source: Path, output: Path, *, fmt: ExportFormat, force: bool) -> ExportResult:
@@ -153,7 +133,7 @@ def export_store(source: Path, output: Path, *, fmt: ExportFormat, force: bool) 
         StoreAccessError: *source* cannot be read, or *output* is a directory, not a regular
             file, the source itself, or cannot be written.
     """
-    _refuse_the_source_as_output(source, output)
+    refuse_output_among(output, (source,), message="the output path is the input store")
     prepare_output(output, force=force)
     view = open_store(source)
     try:

@@ -27,7 +27,6 @@ Example:
 
 from __future__ import annotations
 
-import contextlib
 import json
 import sqlite3
 from dataclasses import dataclass
@@ -42,9 +41,11 @@ from .connection import (
     PARTIAL_SUFFIX,
     bindable,
     create_partial,
+    create_store,
+    discard_partial,
     open_reader,
-    open_writer,
     prepare_output,
+    put_in_place,
     read_identity,
     store_error,
 )
@@ -374,10 +375,7 @@ class SnapshotWriter:
             raise store_error(exc, self._partial) from exc
         connection.close()
         self._connection = None
-        try:
-            self._partial.replace(self._output)
-        except OSError as exc:
-            raise StoreAccessError(f"{self._output}: cannot put the snapshot in place: {exc}") from exc
+        put_in_place(self._partial, self._output, what="snapshot")
         self._finished = True
 
     def abort(self) -> None:
@@ -387,9 +385,7 @@ class SnapshotWriter:
             self._connection = None
         if self._finished:
             return
-        # abort runs while another error propagates; a failing delete must not replace it.
-        with contextlib.suppress(OSError):
-            self._partial.unlink(missing_ok=True)
+        discard_partial(self._partial)
 
 
 def _try_insert(connection: sqlite3.Connection, root_id: int, key: str, values: tuple[object, ...]) -> bool:
@@ -456,17 +452,9 @@ def create_snapshot(output: Path, *, force: bool) -> SnapshotWriter:
     prepare_output(output, force=force)
     partial = create_partial(output)
     try:
-        connection = open_writer(partial)
-        try:
-            connection.executescript(_SCHEMA)
-        except sqlite3.Error as exc:
-            raise store_error(exc, partial) from exc
-        except BaseException:
-            connection.close()
-            raise
+        connection = create_store(partial, _SCHEMA)
     except BaseException:
-        with contextlib.suppress(OSError):
-            partial.unlink(missing_ok=True)
+        discard_partial(partial)
         raise
     return SnapshotWriter(connection, output=output, partial=partial)
 

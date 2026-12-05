@@ -5,9 +5,14 @@ Every connection is opened through a ``file:`` URI built by ``Path.as_uri()``, s
 A writer runs without a rollback journal and without syncs: a store is written to a partial
 file of its own and only renamed into place once it is complete. :func:`create_partial` makes
 that file under a name no other run uses, so two runs writing the same output never touch each
-other's file, and whichever renames last leaves its complete store at the output. A crash leaves
-its partial file behind; no run removes one, because a partial file of a run that is still
-working looks exactly like one that a crash left.
+other's file, and whichever renames last leaves its complete store at the output. The partial
+file's whole life is kept here for every writer: :func:`write_via_partial` (or, for a writer
+spread over several calls, :func:`create_store`, :func:`put_in_place` and
+:func:`discard_partial`) removes the run's own partial file on any exception, ``KeyboardInterrupt``
+included, and a failing delete never replaces that exception. :func:`refuse_output_among` refuses
+an output that is one of the files the run reads. A crash leaves its partial file behind; no run
+removes another's, because a partial file of a run that is still working looks exactly like one
+that a crash left.
 
 No ``sqlite3`` exception leaves the store package: :func:`store_error` turns each into a
 :class:`~sysdelta.domain.errors.StoreFormatError` (the file is not a database) or a
@@ -16,17 +21,19 @@ No ``sqlite3`` exception leaves the store package: :func:`store_error` turns eac
 
 from __future__ import annotations
 
+import contextlib
 import os
 import secrets
 import sqlite3
 import stat
 import sys
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, TypeVar
 
 from ...domain.errors import OutputExistsError, StoreAccessError, StoreFormatError, SysdeltaError
 from ...domain.paths import safe_text
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Sequence
     from pathlib import Path
 
 #: Page cache of every connection, in KiB (``PRAGMA cache_size`` takes it negated).
@@ -273,15 +280,130 @@ def create_partial(output: Path) -> Path:
     raise StoreAccessError(f"{output}: cannot create a partial file: every name tried already exists")
 
 
+def create_store(partial: Path, schema: str) -> sqlite3.Connection:
+    """Open the empty partial file *partial* for writing and create *schema* in it.
+
+    Args:
+        partial: The file :func:`create_partial` made.
+        schema: The SQL script that creates the store's tables.
+
+    Returns:
+        The writer connection (see :func:`open_writer`).
+
+    Raises:
+        StoreFormatError: *partial* is not a database.
+        StoreAccessError: The file cannot be opened or the schema cannot be written.
+    """
+    connection = open_writer(partial)
+    try:
+        try:
+            connection.executescript(schema)
+        except sqlite3.Error as exc:
+            raise store_error(exc, partial) from exc
+    except BaseException:
+        connection.close()
+        raise
+    return connection
+
+
+def put_in_place(partial: Path, output: Path, *, what: str) -> None:
+    """Rename the complete partial file *partial* onto *output*.
+
+    Args:
+        partial: The written partial file.
+        output: The file it replaces.
+        what: What the file is (``snapshot``, ``diff``, ``export``), named in the error.
+
+    Raises:
+        StoreAccessError: The rename fails; the ``OSError`` is the ``__cause__``.
+    """
+    try:
+        partial.replace(output)
+    except OSError as exc:
+        raise StoreAccessError(f"{output}: cannot put the {what} in place: {exc}") from exc
+
+
+def discard_partial(partial: Path) -> None:
+    """Delete this run's partial file *partial*, if it is still there.
+
+    It runs while another error propagates, so a failure to delete is ignored: it must never
+    replace that error. The file is then left behind like a crash's leftover.
+
+    Args:
+        partial: The file :func:`create_partial` made for this run.
+    """
+    with contextlib.suppress(OSError):
+        partial.unlink(missing_ok=True)
+
+
+_T = TypeVar("_T")
+
+
+def write_via_partial(output: Path, write: Callable[[Path], _T], *, what: str) -> _T:
+    """Write *output* through a partial file of this run: create it, *write*, rename into place.
+
+    On any exception, ``KeyboardInterrupt`` included, the partial file is deleted (see
+    :func:`discard_partial`) and the exception propagates unchanged.
+
+    Args:
+        output: Absolute path of the file to put in place.
+        write: Writes the complete content into the empty partial file it is given and returns
+            what the caller reports; every handle on the file is closed when it returns.
+        what: What the file is, named in the rename error.
+
+    Returns:
+        What *write* returned.
+
+    Raises:
+        StoreAccessError: The partial file cannot be created or renamed onto *output*.
+    """
+    partial = create_partial(output)
+    try:
+        result = write(partial)
+        put_in_place(partial, output, what=what)
+    except BaseException:
+        discard_partial(partial)
+        raise
+    return result
+
+
+def refuse_output_among(output: Path, sources: Sequence[Path], *, message: str) -> None:
+    """Refuse an *output* that is one of the *sources*: replacing it would destroy what is read.
+
+    Args:
+        output: Absolute path of the file about to be written.
+        sources: The files the run reads.
+        message: The reason named after *output* in the error.
+
+    Raises:
+        StoreAccessError: *output* is the same file as a source, or cannot be inspected.
+    """
+    for source in sources:
+        try:
+            same = output.samefile(source)
+        except FileNotFoundError:
+            # Nothing at the output yet: it cannot be the same file as any source.
+            return
+        except OSError as exc:
+            raise StoreAccessError(f"{output}: cannot inspect the output path: {exc}") from exc
+        if same:
+            raise StoreAccessError(f"{output}: {message}")
+
+
 __all__ = [
     "CACHE_SIZE_KIB",
     "PARTIAL_SUFFIX",
     "bindable",
     "create_partial",
+    "create_store",
+    "discard_partial",
     "open_reader",
     "open_writer",
     "partial_name",
     "prepare_output",
+    "put_in_place",
     "read_identity",
+    "refuse_output_among",
     "store_error",
+    "write_via_partial",
 ]

@@ -38,7 +38,7 @@ moves or removes a module, a CLI option or a public name.
   - `content.py`  -  The content reader: hash, executable type and kept text of one regular file, read once in chunks
 - `src/sysdelta/adapters/store/`  -  SQLite stores:
   - `__init__.py`  -  Package marker
-  - `connection.py`  -  The only place that opens SQLite: connection helpers, error mapping (`store_error`), output preparation and the 0600 file mode
+  - `connection.py`  -  The only place that opens SQLite: connection helpers, error mapping (`store_error`), output preparation, the 0600 file mode, the partial-file lifecycle every writer shares (`write_via_partial`, `create_store`, `put_in_place`, `discard_partial`) and the output-is-an-input refusal (`refuse_output_among`)
   - `snapshot.py`  -  The `.sdsnap` writer (`create_snapshot`) and reader (`open_snapshot`)
   - `diff.py`  -  `diff_snapshots`: pairs two snapshots by root label and `match_key` and writes the `.sddiff` store
   - `view.py`  -  `open_store`: rows of a snapshot or a diff as mappings of the pinned columns, filtered by a `RowQuery`

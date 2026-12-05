@@ -17,7 +17,6 @@ Example:
 
 from __future__ import annotations
 
-import contextlib
 import json
 import sqlite3
 from dataclasses import dataclass
@@ -27,10 +26,10 @@ from typing import TYPE_CHECKING, Final
 from ...application.models import DiffResult, DiffRootSummary, Notice
 from ...domain.classify import classify_pair, explains_as_self
 from ...domain.enums import DiffCategory, EntryKind, HashAlgorithm, NoticeCode
-from ...domain.errors import RootMismatchError, StoreAccessError
+from ...domain.errors import RootMismatchError
 from ...domain.paths import absolute_key, display_path, is_filesystem_root, safe_text
 from ...domain.volatile import is_volatile
-from .connection import bindable, create_partial, open_writer, prepare_output, store_error
+from .connection import bindable, create_store, prepare_output, refuse_output_among, store_error, write_via_partial
 from .snapshot import open_snapshot
 
 if TYPE_CHECKING:
@@ -389,55 +388,20 @@ def _write(connection: sqlite3.Connection, request: DiffRequest, inputs: _Inputs
     return batch.tally
 
 
-def _refuse_an_input_as_output(request: DiffRequest) -> None:
-    """Refuse an output that is one of the inputs: replacing it would modify that input."""
-    for source in (request.old, request.new):
-        try:
-            same = request.output.samefile(source)
-        except FileNotFoundError:
-            return
-        except OSError as exc:
-            raise StoreAccessError(f"{request.output}: cannot inspect the output path: {exc}") from exc
-        if same:
-            raise StoreAccessError(f"{request.output}: the output path is one of the inputs")
-
-
-def _create(partial: Path) -> sqlite3.Connection:
-    """Create the diff database with its schema in the empty, private file *partial*."""
-    connection = open_writer(partial)
-    try:
-        connection.executescript(_SCHEMA)
-    except sqlite3.Error as exc:
-        connection.close()
-        raise store_error(exc, partial) from exc
-    return connection
-
-
 def _write_output(request: DiffRequest, inputs: _Inputs) -> dict[_TallyKey, int]:
     """Write the diff to its own partial file and rename it onto the output; nothing is left on failure."""
     prepare_output(request.output, force=request.force)
-    partial = create_partial(request.output)
-    try:
-        connection = _create(partial)
-    except BaseException:
-        partial.unlink(missing_ok=True)
-        raise
-    try:
+
+    def write(partial: Path) -> dict[_TallyKey, int]:
+        connection = create_store(partial, _SCHEMA)
         try:
-            tally = _write(connection, request, inputs)
+            return _write(connection, request, inputs)
         except sqlite3.Error as exc:
             raise store_error(exc, partial) from exc
-        connection.close()
-        try:
-            partial.replace(request.output)
-        except OSError as exc:
-            raise StoreAccessError(f"{request.output}: cannot put the diff in place: {exc}") from exc
-    except BaseException:
-        connection.close()
-        with contextlib.suppress(OSError):
-            partial.unlink(missing_ok=True)
-        raise
-    return tally
+        finally:
+            connection.close()
+
+    return write_via_partial(request.output, write, what="diff")
 
 
 def diff_snapshots(request: DiffRequest) -> DiffResult:
@@ -466,7 +430,7 @@ def diff_snapshots(request: DiffRequest) -> DiffResult:
         hashes_comparable = hash_algorithm == new.meta.hash_algorithm and hash_algorithm is not HashAlgorithm.NONE
         self_paths = tuple(sorted(set(old.meta.self_paths) | set(new.meta.self_paths)))
         pairs = _pair_roots(old, new, self_paths=self_paths, hashes_comparable=hashes_comparable)
-        _refuse_an_input_as_output(request)
+        refuse_output_among(request.output, (request.old, request.new), message="the output path is one of the inputs")
         tally = _write_output(request, _Inputs(old=old, new=new, pairs=pairs, self_paths=self_paths))
     return DiffResult(
         output=request.output,
