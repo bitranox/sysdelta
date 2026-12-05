@@ -5,6 +5,35 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Added
+
+- `sysdelta snap` records the entries of one or more directory trees (`--path DIR` or
+  `--path LABEL=DIR`, repeatable) or of the whole system (`--system`) into one `.sdsnap` SQLite
+  file (`-o`): metadata of every entry and, for regular files, a content hash
+  (`--hash sha256|xxh3|blake3|none`, `--max-hash-size`), the executable type and optionally the
+  text of small UTF-8 files (`--keep-text-under`, at most 16M). Further options: `--exclude`
+  (`.gitignore` syntax), `--one-file-system`, `--ignore-case/--no-ignore-case`, `--force`,
+  `--json`. Entries that cannot be read are recorded with their error and counted, and do not
+  fail the run.
+- `sysdelta diff OLD NEW -o FILE` compares two snapshots and writes every difference to one
+  `.sddiff` SQLite file, each classified as added, deleted, modified, silent (content changed,
+  mtime not), metadata, type_changed or self (the tool's own files). The summary hides
+  access-time-only noise, volatile cache and temp areas and the tool's own files unless
+  `--include noise|volatile|self|all` names them. Fields only one snapshot can provide are
+  reported as not comparable, never as a change. Options: `--force`, `--json`.
+- `sysdelta show FILE` lists the rows of a snapshot or a diff, filtered by `--category`,
+  `--include` (diff only), `--path GLOB` and `--limit N`, with `--json` for one JSON document.
+- `sysdelta export FILE --format csv|jsonl -o OUT` writes every row of a snapshot or a diff to
+  CSV (UTF-8 with a byte order mark, formula-like text prefixed with `'`) or JSON Lines; kept
+  text content is never exported. Options: `--force`, `--json`.
+- Configuration sections `[snapshot]` (`hash_workers`, `batch_rows`, `read_chunk_bytes`) and
+  `[diff]` (`batch_rows`), deployed as `config.d/50-snapshot.toml`; an invalid value stops `snap`
+  or `diff` with exit 78.
+- `snap`, `diff` and `export` write to `<output>.partial` and rename it into place when complete,
+  create the file with mode 0600 on POSIX, and refuse an output that is a directory or not a
+  regular file (even with `--force`); `diff` and `export` also refuse an output that is one of
+  their input files.
+
 ### Changed
 
 - The project is rebuilt from scratch as `sysdelta` (formerly `fingerprint`) on Python 3.15. The

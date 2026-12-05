@@ -273,8 +273,9 @@ def cli_config_deploy(
     - host: System-wide host config (requires privileges)
     - user: User-specific config (~/.config on Linux)
 
-    Every target gets config.toml plus config.d/40-layered-config.toml and
-    config.d/90-logging.toml (host: hosts/<hostname>.toml plus hosts/<hostname>.d/).
+    Every target gets config.toml plus config.d/40-layered-config.toml,
+    config.d/50-snapshot.toml and config.d/90-logging.toml (host:
+    hosts/<hostname>.toml plus hosts/<hostname>.d/).
 
     By default, existing files are not overwritten. With --force, a file whose
     content differs is replaced and the old one is kept as <name>.bak (numbered,

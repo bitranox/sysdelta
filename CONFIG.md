@@ -179,8 +179,8 @@ sysdelta config-deploy --target user --profile production
 sysdelta config-deploy --target user --profile production --force
 ```
 
-Every target receives `config.toml` plus `config.d/40-layered-config.toml` and
-`config.d/90-logging.toml` (the host target writes `hosts/{hostname}.toml` and
+Every target receives `config.toml` plus `config.d/40-layered-config.toml`,
+`config.d/50-snapshot.toml` and `config.d/90-logging.toml` (the host target writes `hosts/{hostname}.toml` and
 `hosts/{hostname}.d/`). With `--force`, a file whose content differs from the bundled one is
 replaced and the old file is kept as `<name>.bak` (numbered, `<name>.bak.1` and so on, when a
 backup already exists); a file whose content is already identical is left as it is, mode
@@ -507,6 +507,55 @@ sysdelta --env-file ./environments/staging.env config --format json
 ```
 
 The file must exist and be readable; Click validates this before the command runs.
+
+---
+
+## Snapshot and Diff Settings
+
+The `[snapshot]` and `[diff]` sections tune how `sysdelta snap` and `sysdelta diff` spread their
+work and how much they hold in memory at once. None of them changes what a snapshot or a diff
+contains. The bundled defaults are in `defaultconfig.d/50-snapshot.toml`, which `config-deploy`
+writes as `config.d/50-snapshot.toml`.
+
+| Key                         | Default   | Range          | Effect                                                                                                                                        |
+|-----------------------------|-----------|----------------|-----------------------------------------------------------------------------------------------------------------------------------------------|
+| `snapshot.hash_workers`     | `4`       | 1..64          | Threads reading file content (hash, executable type, kept text). More help on SSD and network storage, rarely on one disk.                    |
+| `snapshot.batch_rows`       | `1000`    | 1..100000      | The most entries written to the snapshot file in one batch. A batch is also written once its kept text reaches 64 MiB, whichever comes first. |
+| `snapshot.read_chunk_bytes` | `1048576` | 4096..67108864 | Bytes one read of a file takes (4 KiB to 64 MiB). Each thread holds one buffer of this size.                                                  |
+| `diff.batch_rows`           | `1000`    | 1..100000      | The most rows `diff` writes to the diff file in one batch.                                                                                    |
+
+```toml
+[snapshot]
+hash_workers = 4
+batch_rows = 1000
+read_chunk_bytes = 1048576
+
+[diff]
+batch_rows = 1000
+```
+
+Every value is a whole number. A value outside its range, a quoted number (`"8"`), a fraction, a
+boolean or an unknown key in either section stops `snap` or `diff` before it writes anything,
+with exit 78 and one line per problem naming the key:
+
+```text
+Error: snapshot.hash_workers: Input should be greater than or equal to 1
+Error: snapshot.workers: Extra inputs are not permitted
+```
+
+`show` and `export` read no configuration. The settings take the usual overrides:
+
+```bash
+# One run
+sysdelta --set snapshot.hash_workers=8 snap -o /tmp/demo/out.sdsnap --path /opt
+sysdelta --set diff.batch_rows=5000 diff /tmp/demo/before.sdsnap /tmp/demo/after.sdsnap -o /tmp/demo/changes.sddiff
+
+# Environment
+SYSDELTA___SNAPSHOT__HASH_WORKERS=8 sysdelta config --section snapshot
+```
+
+An unquoted number in an environment variable or `.env` arrives as an integer; a quoted one
+(`SYSDELTA___SNAPSHOT__HASH_WORKERS='"8"'`) is text and is refused.
 
 ---
 
