@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 
     from ..domain.enums import DeployTarget, OutputFormat, SourceKind
     from ..domain.records import FileRecord, RootInfo, SnapshotMeta
-    from .models import WalkPlan
+    from .models import ContentPlan, WalkPlan
 
 
 class SnapshotSink(Protocol):
@@ -63,6 +63,17 @@ class WalkFiles(Protocol):
     """Yield ``(os_path, record)`` for the root and every entry below it the plan keeps."""
 
     def __call__(self, root: RootInfo, *, plan: WalkPlan) -> Iterator[tuple[str, FileRecord]]: ...
+
+
+class ReadContent(Protocol):
+    """Return ``record`` with its content fields set from the regular file at ``path``.
+
+    Sets ``exe_type``, ``hash_state``, ``content_hash`` and ``text_content`` as ``plan`` says;
+    an entry that is not a regular file or already carries an error comes back unchanged, and a
+    failed open or read comes back as an error entry instead of raising.
+    """
+
+    def __call__(self, path: str, record: FileRecord, *, plan: ContentPlan) -> FileRecord: ...
 
 
 class ListSystemRoots(Protocol):
@@ -141,6 +152,7 @@ __all__ = [
     "GetDefaultConfigPath",
     "InitLogging",
     "ListSystemRoots",
+    "ReadContent",
     "SnapshotSink",
     "WalkFiles",
 ]
