@@ -663,3 +663,36 @@ def test_the_readers_do_not_load_kept_text(tmp_path: Path) -> None:
         one_root = [record.text_content for _key, record in reader.root_files(1)]
     assert (every_root, one_label, one_root) == ([None], [None], [None])
     assert _stored_texts(path) == {"kept.txt": "hello"}
+
+
+@pytest.mark.os_agnostic
+def test_an_interrupt_while_creating_the_store_leaves_no_partial_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ctrl-C between creating the partial file and the schema being written leaves nothing behind."""
+
+    def interrupted(*_args: object, **_kwargs: object) -> sqlite3.Connection:
+        raise KeyboardInterrupt
+
+    # sqlite3.connect is the external edge the store opens through; there is no seam inside it.
+    monkeypatch.setattr(sqlite3, "connect", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        create_snapshot(tmp_path / "s.sdsnap", force=False)
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.os_posix
+@pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0, reason="root deletes in a read-only directory; POSIX modes only"
+)
+def test_abort_does_not_raise_when_the_partial_file_cannot_be_deleted(tmp_path: Path) -> None:
+    """abort runs while another error propagates; a failing delete must not replace that error."""
+    folder = tmp_path / "out"
+    folder.mkdir()
+    writer = create_snapshot(folder / "s.sdsnap", force=False)
+    folder.chmod(0o500)
+    try:
+        writer.abort()
+    finally:
+        folder.chmod(0o700)
+    assert [entry.name for entry in folder.iterdir()] == [writer.partial_path.name]

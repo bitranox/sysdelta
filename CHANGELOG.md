@@ -35,7 +35,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   `[diff]` (`batch_rows`), deployed as `config.d/50-snapshot.toml`; an invalid value stops `snap`
   or `diff` with exit 78.
 - `snap`, `diff` and `export` write to a partial file of their own (`<output>.<random hex>.partial`,
-  created exclusively in the output's directory) and rename it into place when complete, so two
+  created exclusively in the output's directory), rename it into place when complete and delete
+  it on any failure, Ctrl-C included (a failing delete never hides the original error), so two
   runs on one output never share a file; the file is created with mode 0600 on POSIX, and refuse an output that is a directory or not a
   regular file (even with `--force`); `diff` and `export` also refuse an output that is one of
   their input files.

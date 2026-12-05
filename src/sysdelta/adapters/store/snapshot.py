@@ -27,6 +27,7 @@ Example:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sqlite3
 from dataclasses import dataclass
@@ -386,7 +387,9 @@ class SnapshotWriter:
             self._connection = None
         if self._finished:
             return
-        self._partial.unlink(missing_ok=True)
+        # abort runs while another error propagates; a failing delete must not replace it.
+        with contextlib.suppress(OSError):
+            self._partial.unlink(missing_ok=True)
 
 
 def _try_insert(connection: sqlite3.Connection, root_id: int, key: str, values: tuple[object, ...]) -> bool:
@@ -454,15 +457,17 @@ def create_snapshot(output: Path, *, force: bool) -> SnapshotWriter:
     partial = create_partial(output)
     try:
         connection = open_writer(partial)
-    except SysdeltaError:
-        partial.unlink(missing_ok=True)
+        try:
+            connection.executescript(_SCHEMA)
+        except sqlite3.Error as exc:
+            raise store_error(exc, partial) from exc
+        except BaseException:
+            connection.close()
+            raise
+    except BaseException:
+        with contextlib.suppress(OSError):
+            partial.unlink(missing_ok=True)
         raise
-    try:
-        connection.executescript(_SCHEMA)
-    except sqlite3.Error as exc:
-        connection.close()
-        partial.unlink(missing_ok=True)
-        raise store_error(exc, partial) from exc
     return SnapshotWriter(connection, output=output, partial=partial)
 
 
