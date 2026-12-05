@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import itertools
 import json
@@ -190,6 +191,7 @@ def test_meta_holds_exactly_the_pinned_keys(tmp_path: Path) -> None:
 
 @pytest.mark.os_agnostic
 def test_records_round_trip_through_the_reader(tmp_path: Path) -> None:
+    """Every field comes back, except kept text, which stays in the table (the readers skip it)."""
     full = FileRecord(
         rel_path="a/b.bin",
         kind=EntryKind.FILE,
@@ -224,7 +226,9 @@ def test_records_round_trip_through_the_reader(tmp_path: Path) -> None:
         records = [record for _, record in reader.files()]
         assert reader.meta == _meta()
         assert [stored.info for stored in reader.roots()] == [_root()]
-    assert sorted(records, key=lambda record: record.rel_path) == [minimal, full]
+    without_text = dataclasses.replace(full, text_content=None)
+    assert sorted(records, key=lambda record: record.rel_path) == [minimal, without_text]
+    assert _stored_texts(path) == {".": None, "a/b.bin": "hello"}
 
 
 @pytest.mark.os_agnostic
@@ -636,3 +640,26 @@ def test_each_partial_file_has_its_own_name(tmp_path: Path) -> None:
     names = {create_partial(tmp_path / "s.sdsnap").name for _ in range(20)}
     assert len(names) == 20
     assert sorted(entry.name for entry in tmp_path.iterdir()) == sorted(names)
+
+
+def _stored_texts(path: Path) -> dict[str, str | None]:
+    """The kept text of every stored entry, read straight from the ``files`` table."""
+    connection = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
+    try:
+        texts: dict[str, str | None] = dict(connection.execute("SELECT rel_path, text_content FROM files"))
+        return texts
+    finally:
+        connection.close()
+
+
+@pytest.mark.os_agnostic
+def test_the_readers_do_not_load_kept_text(tmp_path: Path) -> None:
+    """diff, show and export never use kept text, so reading a store leaves it on disk."""
+    kept = FileRecord(rel_path="kept.txt", kind=EntryKind.FILE, size=5, text_content="hello")
+    path = _snapshot(tmp_path / "s.sdsnap", (_root(), [kept]))
+    with open_snapshot(path) as reader:
+        every_root = [record.text_content for _label, record in reader.files()]
+        one_label = [record.text_content for _label, record in reader.files("data")]
+        one_root = [record.text_content for _key, record in reader.root_files(1)]
+    assert (every_root, one_label, one_root) == ([None], [None], [None])
+    assert _stored_texts(path) == {"kept.txt": "hello"}

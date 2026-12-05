@@ -19,7 +19,7 @@ from snapshot_factory import root_info, write_snapshot
 from sysdelta.adapters import cli as cli_mod
 from sysdelta.adapters.store.diff import diff_snapshots
 from sysdelta.adapters.store.export import export_store
-from sysdelta.adapters.store.snapshot import PARTIAL_SUFFIX, open_snapshot
+from sysdelta.adapters.store.snapshot import PARTIAL_SUFFIX
 from sysdelta.adapters.store.view import open_store
 from sysdelta.application.models import DIFF_COLUMNS, SNAPSHOT_COLUMNS, DiffRequest, RowQuery
 from sysdelta.composition import build_testing
@@ -254,8 +254,11 @@ def test_text_content_is_never_exported(cli_runner: CliRunner, tmp_path: Path) -
         cli_mod.cli, ["snap", "-o", str(source), "--path", str(tree), "--keep-text-under", "1K"], obj=build_testing
     )
     assert snap.exit_code == 0, snap.output
-    with open_snapshot(source) as reader:
-        kept = [record.text_content for _label, record in reader.files() if record.rel_path == "kept.txt"]
+    connection = sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)
+    try:
+        kept = [text for (text,) in connection.execute("SELECT text_content FROM files WHERE rel_path = 'kept.txt'")]
+    finally:
+        connection.close()
     assert kept == [f"before {marker} after\n"]
 
     for fmt in ("csv", "jsonl"):

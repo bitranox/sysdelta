@@ -514,7 +514,8 @@ file whose application id is not the expected one (`StoreFormatError`) or whose
   outside the signed 64-bit range), `acl_hash`,
   `acl_text`, `exe_type` (`pe`, `elf`, `macho`, `script`), `signature`, `hash_state` (`hashed`,
   `disabled`, `skipped_size`, `not_applicable`, `error`), `content_hash`, `text_content`,
-  `error`. A field the root's source cannot provide is NULL.
+  `error`. A field the root's source cannot provide is NULL. `text_content` is written by `snap`
+  only; `diff`, `show` and `export` never read it.
 
 `match_key` is `rel_path`, case-folded on a case-insensitive root. Two entries of one root that
 share a key keep both: the smallest by `(rel_path, file_id, name_key)` holds the plain key, the

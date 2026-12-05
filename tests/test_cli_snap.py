@@ -69,6 +69,16 @@ def _records(path: Path) -> dict[str, FileRecord]:
         return {record.rel_path: record for _label, record in reader.files()}
 
 
+def _stored_texts(path: Path) -> dict[str, str | None]:
+    """The kept text per entry, read from the table: the snapshot reader never loads it."""
+    connection = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
+    try:
+        texts: dict[str, str | None] = dict(connection.execute("SELECT rel_path, text_content FROM files"))
+        return texts
+    finally:
+        connection.close()
+
+
 def _row_count(path: Path) -> int:
     connection = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
     try:
@@ -351,9 +361,9 @@ def test_keep_text_under_stores_small_text_only(cli_runner: CliRunner, tree: Pat
     result = _snap(cli_runner, "-o", str(output), "--path", str(tree), "--keep-text-under", "10")
 
     assert result.exit_code == 0, result.output
-    records = _records(output)
-    assert records["a.txt"].text_content == "alpha\n"
-    assert records["big.txt"].text_content is None
+    texts = _stored_texts(output)
+    assert texts["a.txt"] == "alpha\n"
+    assert texts["big.txt"] is None
     assert _meta(output).options.keep_text_under == 10
 
 

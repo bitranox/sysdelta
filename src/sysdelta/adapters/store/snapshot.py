@@ -141,7 +141,7 @@ _SELECT_FILES: Final = (
     "files.uid, files.gid, files.owner, files.grp, files.win_attributes, files.reparse_tag, files.link_target, "
     "files.file_id, files.name_key, files.nlink, files.mtime_ns, files.ctime_ns, files.atime_ns, "
     "files.birth_ns, files.acl_hash, files.acl_text, files.exe_type, files.signature, files.hash_state, "
-    "files.content_hash, files.text_content, files.error "
+    "files.content_hash, files.error "
     "FROM files JOIN roots ON roots.root_id = files.root_id "
     "ORDER BY roots.label, files.match_key"
 )
@@ -150,14 +150,14 @@ _SELECT_FILES_OF_LABEL: Final = (
     "files.uid, files.gid, files.owner, files.grp, files.win_attributes, files.reparse_tag, files.link_target, "
     "files.file_id, files.name_key, files.nlink, files.mtime_ns, files.ctime_ns, files.atime_ns, "
     "files.birth_ns, files.acl_hash, files.acl_text, files.exe_type, files.signature, files.hash_state, "
-    "files.content_hash, files.text_content, files.error "
+    "files.content_hash, files.error "
     "FROM files JOIN roots ON roots.root_id = files.root_id WHERE roots.label = ? "
     "ORDER BY roots.label, files.match_key"
 )
 _SELECT_ROOT_FILES: Final = (
     "SELECT match_key, rel_path, kind, size, mode, uid, gid, owner, grp, win_attributes, reparse_tag, "
     "link_target, file_id, name_key, nlink, mtime_ns, ctime_ns, atime_ns, birth_ns, acl_hash, acl_text, "
-    "exe_type, signature, hash_state, content_hash, text_content, error "
+    "exe_type, signature, hash_state, content_hash, error "
     "FROM files WHERE root_id = ? ORDER BY match_key"
 )
 
@@ -489,7 +489,11 @@ def _optional_exe_type(value: object) -> ExeType | None:
 
 
 def _record_from_row(row: sqlite3.Row) -> FileRecord:
-    """Decode one ``files`` row; ``ValueError`` when a column holds a value it cannot hold."""
+    """Decode one ``files`` row; ``ValueError`` when a column holds a value it cannot hold.
+
+    ``text_content`` is left None: no reader (diff, show, export) uses kept text, and loading it
+    would read every stored text, up to 16 MiB per entry, for nothing.
+    """
     return FileRecord(
         rel_path=_text(row["rel_path"]),
         kind=EntryKind(_text(row["kind"])),
@@ -515,7 +519,6 @@ def _record_from_row(row: sqlite3.Row) -> FileRecord:
         signature=_optional_text(row["signature"]),
         hash_state=HashState(_text(row["hash_state"])),
         content_hash=_optional_text(row["content_hash"]),
-        text_content=_optional_text(row["text_content"]),
         error=_optional_text(row["error"]),
     )
 
@@ -630,6 +633,8 @@ class SnapshotReader:
     def files(self, label: str | None = None) -> Iterator[tuple[str, FileRecord]]:
         """Yield ``(root label, record)`` ordered by root label, then ``match_key``.
 
+        Kept text is not read: every record has ``text_content`` None.
+
         Args:
             label: Only the entries of the root with this label; None for every root.
 
@@ -646,6 +651,8 @@ class SnapshotReader:
 
     def root_files(self, root_id: int) -> Iterator[tuple[str, FileRecord]]:
         """Yield ``(stored match_key, record)`` of one root in ascending ``match_key`` order.
+
+        Kept text is not read: every record has ``text_content`` None.
 
         The stored key carries any collision suffix; it is read, never recomputed.
 
