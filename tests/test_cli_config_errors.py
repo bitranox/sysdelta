@@ -60,9 +60,10 @@ RUNS_WITHOUT_CONFIG: dict[str, list[str]] = {
     "info": ["info"],
 }
 #: Covered by their own tests below: one writes into a directory, one fails on purpose, one
-#: replaces the logging runtime. ``show`` needs an existing store file, so its run with a
-#: configuration that does not load is in ``tests/test_cli_show.py``.
-OTHER = ("config-generate-examples", "fail", "logdemo", "show")
+#: replaces the logging runtime. ``show`` and ``export`` need an existing store file, so their
+#: runs with a configuration that does not load are in ``tests/test_cli_show.py`` and
+#: ``tests/test_cli_export.py``.
+OTHER = ("config-generate-examples", "fail", "logdemo", "show", "export")
 
 
 def _failing_config(error: Exception) -> Callable[[], AppServices]:

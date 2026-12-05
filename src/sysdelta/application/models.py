@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
     from pathlib import Path
 
-    from ..domain.enums import DiffCategory, IncludeGroup, NoticeCode
+    from ..domain.enums import DiffCategory, ExportFormat, IncludeGroup, NoticeCode, StoreKind
     from ..domain.records import RootInfo
 
 #: The columns of a snapshot row as ``show`` and ``export`` stream them, in this order.
@@ -322,6 +322,23 @@ class RowQuery:
     all_rows: bool = False
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ExportResult:
+    """What a finished export reports.
+
+    Attributes:
+        output: The file written.
+        kind: Whether the exported store was a snapshot or a diff.
+        fmt: The format written.
+        rows: How many rows the file holds (the CSV header not counted).
+    """
+
+    output: Path
+    kind: StoreKind
+    fmt: ExportFormat
+    rows: int
+
+
 __all__ = [
     "DIFF_COLUMNS",
     "KEEP_TEXT_MAX_BYTES",
@@ -330,6 +347,7 @@ __all__ = [
     "DiffRequest",
     "DiffResult",
     "DiffRootSummary",
+    "ExportResult",
     "Notice",
     "RootRequest",
     "RootSummary",

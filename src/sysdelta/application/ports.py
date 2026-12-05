@@ -20,12 +20,13 @@ if TYPE_CHECKING:
 
     from lib_layered_config import Config
 
-    from ..domain.enums import DeployTarget, OutputFormat, SourceKind, StoreKind
+    from ..domain.enums import DeployTarget, ExportFormat, OutputFormat, SourceKind, StoreKind
     from ..domain.records import FileRecord, RootInfo, SnapshotMeta
     from .models import (
         ContentPlan,
         DiffRequest,
         DiffResult,
+        ExportResult,
         RowQuery,
         SnapshotRequest,
         SnapshotResult,
@@ -125,6 +126,16 @@ class OpenStore(Protocol):
     def __call__(self, path: Path) -> StoreView: ...
 
 
+class ExportStore(Protocol):
+    """Write every row of the store at ``source`` to ``output`` in ``fmt``; refuse an existing output unless ``force``.
+
+    Both paths are absolute. The rows are streamed in the store's own order, hidden diff rows
+    included; kept text content is never written.
+    """
+
+    def __call__(self, source: Path, output: Path, *, fmt: ExportFormat, force: bool) -> ExportResult: ...
+
+
 class GetConfig(Protocol):
     """Load layered configuration with application defaults."""
 
@@ -192,6 +203,7 @@ __all__ = [
     "DescribeRoot",
     "DiffSnapshots",
     "DisplayConfig",
+    "ExportStore",
     "GetConfig",
     "GetDefaultConfigPath",
     "InitLogging",
