@@ -248,7 +248,8 @@ def test_text_content_is_never_exported(cli_runner: CliRunner, tmp_path: Path) -
     marker = secrets.token_hex(16)
     tree = tmp_path / "tree"
     tree.mkdir()
-    (tree / "kept.txt").write_text(f"before {marker} after\n", encoding="utf-8")
+    # write_bytes, not write_text: text mode writes CRLF on Windows, and the stored text is the file's bytes.
+    (tree / "kept.txt").write_bytes(f"before {marker} after\n".encode())
     source = tmp_path / "s.sdsnap"
     snap = cli_runner.invoke(
         cli_mod.cli, ["snap", "-o", str(source), "--path", str(tree), "--keep-text-under", "1K"], obj=build_testing

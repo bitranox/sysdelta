@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from cli_text import flat
 from fs_walk_helpers import set_far_future_times
 from lib_layered_config import Config, ConfigError
 
@@ -40,8 +41,9 @@ DIGEST_LENGTHS = {"sha256": 64, "xxh3": 32, "blake3": 64}
 def tree(tmp_path: Path) -> Path:
     root = tmp_path / "tree"
     (root / "sub").mkdir(parents=True)
-    (root / "a.txt").write_text("alpha\n", encoding="utf-8")
-    (root / "sub" / "b.txt").write_text("beta\n", encoding="utf-8")
+    # write_bytes, not write_text: text mode writes CRLF on Windows, and the stored text is the file's bytes.
+    (root / "a.txt").write_bytes(b"alpha\n")
+    (root / "sub" / "b.txt").write_bytes(b"beta\n")
     return root
 
 
@@ -86,16 +88,6 @@ def _row_count(path: Path) -> int:
     finally:
         connection.close()
     return int(count)
-
-
-def _flat(text: str) -> str:
-    """The text with rich-click's box characters removed and whitespace collapsed.
-
-    A usage error is drawn in a box that wraps at the terminal width, so a long temporary path
-    moves the line breaks from machine to machine.
-    """
-    unboxed = "".join(" " if 0x2500 <= ord(char) <= 0x257F else char for char in text)
-    return " ".join(unboxed.split())
 
 
 def _codes(result: Result) -> list[str]:
@@ -157,8 +149,8 @@ def test_snap_without_a_root_or_system_is_a_usage_error(cli_runner: CliRunner, o
     result = _snap(cli_runner, "-o", str(output))
 
     assert result.exit_code == 2
-    assert "--path" in _flat(result.stderr)
-    assert "--system" in _flat(result.stderr)
+    assert "--path" in flat(result.stderr)
+    assert "--system" in flat(result.stderr)
     assert result.stdout == ""
     assert not output.exists()
 
@@ -168,8 +160,8 @@ def test_path_and_system_together_are_a_usage_error(cli_runner: CliRunner, tree:
     result = _snap(cli_runner, "-o", str(output), "--path", str(tree), "--system", "--json")
 
     assert result.exit_code == 2
-    assert "--path" in _flat(result.stderr)
-    assert "--system" in _flat(result.stderr)
+    assert "--path" in flat(result.stderr)
+    assert "--system" in flat(result.stderr)
     assert result.stdout == ""
     assert not output.exists()
 
@@ -179,7 +171,7 @@ def test_a_missing_output_option_is_a_usage_error(cli_runner: CliRunner, tree: P
     result = _snap(cli_runner, "--path", str(tree))
 
     assert result.exit_code == 2
-    assert "--output" in _flat(result.stderr)
+    assert "--output" in flat(result.stderr)
 
 
 @pytest.mark.os_agnostic
@@ -190,7 +182,7 @@ def test_a_root_that_is_not_a_directory_is_a_usage_error(
     result = _snap(cli_runner, "-o", str(output), "--path", str(tree / name))
 
     assert result.exit_code == 2
-    assert "is not a directory" in _flat(result.stderr)
+    assert "is not a directory" in flat(result.stderr)
     assert not output.exists()
 
 
@@ -241,7 +233,7 @@ def test_two_roots_with_one_label_are_a_usage_error(cli_runner: CliRunner, tree:
     result = _snap(cli_runner, "-o", str(out_dir / "out.sdsnap"), "--path", f"x={tree}", "--path", f"x={tree / 'sub'}")
 
     assert result.exit_code == 2
-    assert "duplicate root label 'x'" in _flat(result.stderr)
+    assert "duplicate root label 'x'" in flat(result.stderr)
     assert list(out_dir.iterdir()) == []
 
 
@@ -321,7 +313,7 @@ def test_an_unknown_hash_is_a_usage_error(cli_runner: CliRunner, tree: Path, out
     result = _snap(cli_runner, "-o", str(output), "--path", str(tree), "--hash", "md5")
 
     assert result.exit_code == 2
-    assert "--hash" in _flat(result.stderr)
+    assert "--hash" in flat(result.stderr)
     assert not output.exists()
 
 
@@ -331,8 +323,8 @@ def test_a_bad_size_is_a_usage_error(cli_runner: CliRunner, tree: Path, output: 
     result = _snap(cli_runner, "-o", str(output), "--path", str(tree), option, "1.5M")
 
     assert result.exit_code == 2
-    assert option in _flat(result.stderr)
-    assert "1.5M" in _flat(result.stderr)
+    assert option in flat(result.stderr)
+    assert "1.5M" in flat(result.stderr)
     assert not output.exists()
 
 
@@ -341,8 +333,8 @@ def test_keep_text_under_is_capped(cli_runner: CliRunner, tree: Path, output: Pa
     result = _snap(cli_runner, "-o", str(output), "--path", str(tree), "--keep-text-under", "17M")
 
     assert result.exit_code == 2
-    assert "--keep-text-under" in _flat(result.stderr)
-    assert "16M" in _flat(result.stderr)
+    assert "--keep-text-under" in flat(result.stderr)
+    assert "16M" in flat(result.stderr)
     assert not output.exists()
 
 

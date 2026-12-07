@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 import rich_click as click
+from cli_text import squeezed
 from click.testing import CliRunner
 from lib_layered_config import Config, ConfigError
 from snapshot_factory import root_info, write_snapshot
@@ -235,7 +236,7 @@ def test_a_missing_file_is_a_usage_error(cli_runner: CliRunner, tmp_path: Path) 
     result = _show(cli_runner, str(tmp_path / "missing.sdsnap"), "--json")
 
     assert result.exit_code == 2, result.output
-    assert "missing.sdsnap" in result.stderr
+    assert "missing.sdsnap" in squeezed(result.stderr)
     assert result.stdout == ""
 
 

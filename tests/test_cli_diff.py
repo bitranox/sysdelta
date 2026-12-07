@@ -10,6 +10,7 @@ import stat
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from cli_text import squeezed
 from lib_layered_config import Config
 
 from sysdelta.adapters import cli as cli_mod
@@ -310,7 +311,7 @@ def test_a_missing_input_is_a_usage_error(cli_runner: CliRunner, tree: Path, tmp
     result = _diff(cli_runner, str(tmp_path / "missing.sdsnap"), str(before), "-o", str(output), "--json")
 
     assert result.exit_code == 2, result.output
-    assert "missing.sdsnap" in result.stderr
+    assert "missing.sdsnap" in squeezed(result.stderr)
     assert result.stdout == ""
     assert not output.exists()
 
