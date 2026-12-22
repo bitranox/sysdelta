@@ -393,8 +393,10 @@ def other_partials(output: Path, *, own: Path) -> Iterator[Path]:
     nothing here removes one. Names are compared in the form
     :func:`~sysdelta.domain.paths.own_name_key` gives (Unicode-composed, case kept: the output's
     directory has no case rule of its own), so a file the filesystem lists in another Unicode
-    form, this run's own included, is judged as the name it was created with. The directory is
-    streamed, one entry at a time; only the files found are yielded, nothing is kept.
+    form, this run's own included, is judged as the name it was created with. A directory or a
+    symbolic link with such a name is no partial file: sysdelta writes only regular files there.
+    The directory is streamed, one entry at a time; only the files found are yielded, nothing is
+    kept.
 
     Args:
         output: Absolute path of the output.
@@ -412,7 +414,9 @@ def other_partials(output: Path, *, own: Path) -> Iterator[Path]:
     with os.scandir(output.parent) as entries:
         for entry in entries:
             key = own_name_key(entry.name, case_insensitive=False)
-            if key != own_key and partial_owner(key) == output_key:
+            if key == own_key or partial_owner(key) != output_key:
+                continue
+            if not entry.is_dir(follow_symlinks=False) and not entry.is_symlink():
                 yield output.with_name(entry.name)
 
 

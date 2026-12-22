@@ -57,6 +57,9 @@ SELF_DIRECTORY_FIELDS: Final = frozenset({"mtime_ns", "ctime_ns", "atime_ns"})
 #: A metadata change consisting of exactly this carries no information.
 _NOISE_ONLY: Final = ("atime_ns",)
 
+#: Kinds a partial file never has: the tool writes a partial file as a regular file.
+_NOT_PARTIAL_KINDS: Final = frozenset({EntryKind.DIR, EntryKind.SYMLINK})
+
 #: The time fields; a store of schema 1 kept one outside the signed 64-bit range as NULL.
 _TIME_FIELDS: Final = frozenset({"mtime_ns", "ctime_ns", "atime_ns", "birth_ns"})
 
@@ -203,18 +206,22 @@ def _differs(name: str, old: object, new: object) -> bool:
     return not (isinstance(known, int) and not fits_signed_64(known))
 
 
-def explains_as_self(*, abs_key: str, is_dir: bool, classification: Classification, self_keys: frozenset[str]) -> bool:
+def explains_as_self(
+    *, abs_key: str, kind: EntryKind, classification: Classification, self_keys: frozenset[str]
+) -> bool:
     """Tell whether a difference is the tool's own footprint.
 
     A self path itself is always explained, and so is a partial file of one
     (``<self path>.<16 hex>.partial``, see :func:`~sysdelta.domain.paths.partial_owner`): a run
-    that stopped leaves it beside its output, and a run still writing creates it there. Its
-    parent directory is explained only when nothing but its times changed, because writing a
-    file into a directory changes exactly those.
+    that stopped leaves it beside its output, and a run still writing creates it there. A
+    directory or a symbolic link with such a name is not one, since the tool writes only regular
+    files there; an entry of kind ``other`` is, because a partial file that vanished while it was
+    walked is stored as an error row of that kind. Its parent directory is explained only when
+    nothing but its times changed, because writing a file into a directory changes exactly those.
 
     Args:
         abs_key: The entry's key (see :func:`~sysdelta.domain.paths.self_key`).
-        is_dir: Whether the entry is a directory.
+        kind: The entry's kind (the side the row describes).
         classification: The entry's classification.
         self_keys: The keys of the files the tool wrote, made by the same function.
 
@@ -223,12 +230,14 @@ def explains_as_self(*, abs_key: str, is_dir: bool, classification: Classificati
 
     Example:
         >>> times = Classification(category=DiffCategory.METADATA, changed=("mtime_ns",), noise=False)
-        >>> explains_as_self(abs_key="/tmp", is_dir=True, classification=times, self_keys=frozenset({"/tmp/o"}))
+        >>> explains_as_self(abs_key="/tmp", kind=EntryKind.DIR, classification=times, self_keys=frozenset({"/tmp/o"}))
         True
     """
-    if abs_key in self_keys or partial_owner(abs_key) in self_keys:
+    if abs_key in self_keys:
         return True
-    if not is_dir or classification.category is not DiffCategory.METADATA:
+    if kind not in _NOT_PARTIAL_KINDS and partial_owner(abs_key) in self_keys:
+        return True
+    if kind is not EntryKind.DIR or classification.category is not DiffCategory.METADATA:
         return False
     if not set(classification.changed) <= SELF_DIRECTORY_FIELDS:
         return False

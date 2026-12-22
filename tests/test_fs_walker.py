@@ -381,20 +381,44 @@ def test_a_skip_path_matches_without_case_on_a_case_insensitive_root(tmp_path: P
     assert "keep.txt" in records
 
 
+#: A name a partial file of ``out.sdsnap`` has: ``<output>.<16 hex>.partial``.
+_PARTIAL_NAME = "out.sdsnap.0123456789abcdef.partial"
+
+
 @pytest.mark.os_agnostic
-def test_a_leftover_partial_of_a_skip_path_is_left_out(tmp_path: Path) -> None:
-    leftover = "out.sdsnap.0123456789abcdef.partial"
-    kept = (
-        "out.sdsnap.0123456789abcde.partial",
-        "other.sdsnap.0123456789abcdef.partial",
-        "sub/out.sdsnap.0123456789abcdef.partial",
-    )
-    make_files(tmp_path, leftover, *kept)
+def test_a_partial_named_file_that_is_not_a_skip_path_is_recorded(tmp_path: Path) -> None:
+    # Anyone who may write into a root could otherwise hide a file by naming it like a partial
+    # file of an output; only the run's own output and own partial file (its skip paths) are left out.
+    own_partial = "out.sdsnap.fedcba9876543210.partial"
+    make_files(tmp_path, "out.sdsnap", own_partial, _PARTIAL_NAME, "keep.txt")
+    skip = (str(tmp_path / "out.sdsnap"), str(tmp_path / own_partial))
+
+    records = walk_records(tmp_path, plan=WalkPlan(skip_paths=skip))
+
+    assert sorted(name for name in records if name.startswith(("out.", "keep"))) == ["keep.txt", _PARTIAL_NAME]
+    assert records[_PARTIAL_NAME].kind is EntryKind.FILE
+
+
+@pytest.mark.os_agnostic
+def test_a_directory_named_like_a_partial_file_is_recorded_and_descended(tmp_path: Path) -> None:
+    make_files(tmp_path, "out.sdsnap", f"{_PARTIAL_NAME}/inner.txt")
 
     records = walk_records(tmp_path, plan=WalkPlan(skip_paths=(str(tmp_path / "out.sdsnap"),)))
 
-    assert leftover not in records
-    assert [name for name in kept if name not in records] == []
+    assert sorted(name for name in records if name.startswith("out.")) == [_PARTIAL_NAME, f"{_PARTIAL_NAME}/inner.txt"]
+    assert records[_PARTIAL_NAME].kind is EntryKind.DIR
+
+
+@pytest.mark.os_posix
+def test_a_symlink_named_like_a_partial_file_is_recorded(tmp_path: Path) -> None:
+    # Creating a symlink on Windows needs a privilege a test cannot assume.
+    make_files(tmp_path, "out.sdsnap", "keep.txt")
+    (tmp_path / _PARTIAL_NAME).symlink_to(tmp_path / "keep.txt")
+
+    records = walk_records(tmp_path, plan=WalkPlan(skip_paths=(str(tmp_path / "out.sdsnap"),)))
+
+    assert _PARTIAL_NAME in records
+    assert records[_PARTIAL_NAME].kind is EntryKind.SYMLINK
 
 
 @pytest.mark.os_posix
@@ -419,8 +443,10 @@ def test_an_output_listed_in_decomposed_form_is_left_out_with_its_partial_files(
         pytest.skip("this filesystem normalises file names")
     nfc, nfd = "caf" + chr(0xE9), "cafe" + chr(0x301)
     make_files(tmp_path, f"{nfd}.sdsnap", f"{nfd}.sdsnap.0123456789abcdef.partial", "cafe.sdsnap")
+    # The skip paths are what snap gives: the output and its own partial file, both as typed.
+    skip = (str(tmp_path / f"{nfc}.sdsnap"), str(tmp_path / f"{nfc}.sdsnap.0123456789abcdef.partial"))
 
-    records = walk_records(tmp_path, plan=WalkPlan(skip_paths=(str(tmp_path / f"{nfc}.sdsnap"),)))
+    records = walk_records(tmp_path, plan=WalkPlan(skip_paths=skip))
 
     assert [name for name in records if name.startswith("caf")] == ["cafe.sdsnap"]
 

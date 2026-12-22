@@ -53,11 +53,14 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   warned about.
 - A partial file of an output (`<output>.<16 lowercase hex>.partial` in the output's directory),
   left by a run that was killed or written by a run still in progress, is sysdelta's own file:
-  `snap` records no row for one inside a scanned root, and `diff` reports one as `self`, not
-  `added`. `snap` names those beside its output in a `leftover_partials` warning (the count and
-  the first three paths) and never deletes them, because a partial file another run is still
-  writing looks exactly like a leftover. A directory that cannot be searched for them is named
-  in the same warning.
+  `diff` reports one as `self`, not `added`. `snap` leaves out only its own output and its own
+  current partial file (by identity) and records every other such file inside a scanned root as
+  a normal row, so a file someone names like a partial file cannot hide from the snapshot. A
+  directory or symbolic link with such a name is no partial file: it is recorded, descended and
+  diffed like any other entry. `snap` names the partial files beside its output in a
+  `leftover_partials` warning (the count of all of them and the first three paths) and never
+  deletes them, because a partial file another run is still writing looks exactly like a
+  leftover. A directory that cannot be searched for them is named in the same warning.
 - An output given through a symbolic link into a scanned root (`-o /opt/link/before.sdsnap` with
   `/opt/link` pointing into the root) is `self` in a later `diff`, not `added`: `snap` also
   records the output under the path its walk spells it as, in the snapshot's `self_paths`, and
@@ -94,7 +97,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   `; the finished <snapshot|diff|export> is kept as <path> (rename it yourself, or delete it)`,
   so a long run's work is no longer deleted at its last step. The exception type and the exit
   code (1) are unchanged. The kept file is not removed by any later run; the next `snap` of the
-  same output names it in its `leftover_partials` warning. A failure before the content is
+  same output names it in its `leftover_partials` warning, records it as a row when a scanned
+  root holds it, and a later `diff` shows that row as `self`. A failure before the content is
   complete, or Ctrl-C during the rename, still removes the partial file.
 - A store on a UNC path (`\\server\share\x.sdsnap`, `\\localhost\C$\...`) can be written and
   read: `snap`, `diff`, `show` and `export` failed on it with `StoreAccessError` ("invalid uri

@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Final
 
 from ...application.models import DiffResult, DiffRootSummary, Notice
 from ...domain.classify import classify_pair, explains_as_self
-from ...domain.enums import DiffCategory, EntryKind, EntrySetOption, HashOption, NoticeCode
+from ...domain.enums import DiffCategory, EntrySetOption, HashOption, NoticeCode
 from ...domain.errors import RootMismatchError
 from ...domain.paths import display_path, is_filesystem_root, safe_text, self_key
 from ...domain.records import differing_entry_set_options, differing_hash_options, fits_signed_64, hashes_comparable
@@ -381,7 +381,7 @@ def _category(pair: _RootPair, classification: Classification, *, path: str, rec
     abs_key = self_key(path, case_insensitive=pair.case_insensitive)
     is_self = explains_as_self(
         abs_key=abs_key,
-        is_dir=record.kind is EntryKind.DIR,
+        kind=record.kind,
         classification=classification,
         self_keys=pair.self_keys,
     )

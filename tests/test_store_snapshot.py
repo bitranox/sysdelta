@@ -490,6 +490,30 @@ def test_the_writer_lists_the_partial_files_of_its_output_other_than_its_own(tmp
     assert all((tmp_path / name).exists() for name in leftovers)
 
 
+@pytest.mark.os_agnostic
+def test_a_directory_named_like_a_partial_file_is_no_leftover(tmp_path: Path) -> None:
+    (tmp_path / "s.sdsnap.0123456789abcdef.partial").mkdir()
+    writer = create_snapshot(tmp_path / "s.sdsnap", force=True)
+
+    found = list(writer.leftover_partials())
+    writer.abort()
+
+    assert found == []
+
+
+@pytest.mark.os_posix
+def test_a_symlink_named_like_a_partial_file_is_no_leftover(tmp_path: Path) -> None:
+    # Creating a symlink on Windows needs a privilege a test cannot assume.
+    (tmp_path / "target").write_bytes(b"x")
+    (tmp_path / "s.sdsnap.0123456789abcdef.partial").symlink_to(tmp_path / "target")
+    writer = create_snapshot(tmp_path / "s.sdsnap", force=True)
+
+    found = list(writer.leftover_partials())
+    writer.abort()
+
+    assert found == []
+
+
 @pytest.mark.os_posix
 def test_a_decomposed_spelling_of_the_output_counts_for_the_leftovers_and_the_own_file(tmp_path: Path) -> None:
     # POSIX: the test renames the writer's open partial file, which Windows refuses.

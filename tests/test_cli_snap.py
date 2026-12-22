@@ -755,7 +755,9 @@ def test_a_leftover_partial_beside_the_output_is_warned_of_and_kept(
 
 
 @pytest.mark.os_agnostic
-def test_a_leftover_partial_inside_the_root_is_not_recorded(cli_runner: CliRunner, tree: Path) -> None:
+def test_a_leftover_partial_inside_the_root_is_recorded_and_warned_of(cli_runner: CliRunner, tree: Path) -> None:
+    # A file named like a partial file is recorded: anyone who may write into the root could
+    # otherwise hide a file from the snapshot by giving it such a name.
     output = tree / "out.sdsnap"
     (tree / _LEFTOVER).write_bytes(b"half a store")
 
@@ -763,7 +765,24 @@ def test_a_leftover_partial_inside_the_root_is_not_recorded(cli_runner: CliRunne
 
     assert result.exit_code == 0, result.output
     assert _codes(result) == ["output_inside_root", "leftover_partials"]
-    assert [name for name in _records(output) if name.startswith("out.sdsnap")] == []
+    assert [name for name in _records(output) if name.startswith("out.sdsnap")] == [_LEFTOVER]
+    assert _records(output)[_LEFTOVER].size == len(b"half a store")
+
+
+@pytest.mark.os_agnostic
+def test_a_directory_named_like_a_partial_file_is_recorded_and_not_warned_of(cli_runner: CliRunner, tree: Path) -> None:
+    output = tree / "out.sdsnap"
+    (tree / _LEFTOVER).mkdir()
+    (tree / _LEFTOVER / "inner.txt").write_bytes(b"inner\n")
+
+    result = _snap(cli_runner, "-o", str(output), "--path", str(tree), "--json")
+
+    assert result.exit_code == 0, result.output
+    assert _codes(result) == ["output_inside_root"]
+    assert [name for name in _records(output) if name.startswith("out.sdsnap")] == [
+        _LEFTOVER,
+        f"{_LEFTOVER}/inner.txt",
+    ]
 
 
 def _walker_acting_after(rel_path: str, action: Callable[[], None]) -> WalkFiles:
@@ -828,6 +847,31 @@ def test_a_failed_final_placement_keeps_the_finished_snapshot_and_the_next_run_w
     assert _codes(next_run) == ["leftover_partials"]
     assert str(kept[0]) in _envelope(next_run)["warnings"][0]["message"]
     assert kept[0].exists()
+
+
+@pytest.mark.os_agnostic
+def test_a_finished_snapshot_kept_inside_the_root_is_recorded_by_the_next_run_and_self_in_diff(
+    cli_runner: CliRunner, tree: Path, tmp_path: Path
+) -> None:
+    before = tmp_path / "before.sdsnap"
+    assert _snap(cli_runner, "-o", str(before), "--path", f"t={tree}").exit_code == 0
+    output = tree / "out.sdsnap"
+    services = _services_walking_with(_walker_acting_after("a.txt", output.mkdir))
+    failed = _snap(cli_runner, "-o", str(output), "--path", f"t={tree}", "--json", obj=lambda: services)
+    assert failed.exit_code == 1, failed.output
+    (kept,) = [entry for entry in tree.iterdir() if entry.name.startswith("out.sdsnap.")]
+    output.rmdir()
+
+    after = _snap(cli_runner, "-o", str(output), "--path", f"t={tree}", "--json")
+    diff = tmp_path / "out.sddiff"
+    compared = cli_runner.invoke(
+        cli_mod.cli, ["diff", str(before), str(output), "-o", str(diff), "--json"], obj=build_testing
+    )
+
+    assert (after.exit_code, compared.exit_code) == (0, 0), after.output + compared.output
+    assert [name for name in _records(output) if name.startswith("out.sdsnap")] == [kept.name]
+    assert _categories_by_rel_path(diff)[kept.name] == "self"
+    assert _envelope(compared)["data"]["summary"]["added"] == 0
 
 
 def _categories_by_rel_path(diff: Path) -> dict[str, str]:

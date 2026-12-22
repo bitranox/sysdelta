@@ -39,7 +39,7 @@ from igittigitt import IgnoreParser
 from ...application.models import WalkedEntry
 from ...domain.acl import format_posix_acl
 from ...domain.enums import Capability, EntryKind
-from ...domain.paths import own_name_key, partial_owner, safe_text
+from ...domain.paths import own_name_key, safe_text
 from ...domain.records import FileRecord
 from ...domain.volatile import DEFAULT_EXCLUDE_PATTERNS, PSEUDO_FS_PATTERNS, PSEUDO_FS_TYPES
 from .mountinfo import devices_of_types, read_mount_table
@@ -187,20 +187,20 @@ class _Walk:
         return name.casefold() if self.root.case_insensitive else name
 
     def is_self_file(self, os_path: str) -> bool:
-        """Whether the entry at *os_path* is one of the plan's skip paths, or a partial file of one, by identity.
+        """Whether the entry at *os_path* is one of the plan's skip paths, by name and directory identity.
 
-        A partial file of a skip path, ``<name>.<16 hex>.partial`` in the same directory, is a
-        leftover of a run that stopped or the file of a run still writing (see
-        :func:`~sysdelta.domain.paths.partial_owner`). Names are compared by
-        :func:`~sysdelta.domain.paths.own_name_key`, so an output the filesystem lists in another
-        Unicode form than the one the user typed still matches; excludes compare exactly. The
-        directory is looked up only when the name matches, which is rare, so a walk pays one
-        ``stat`` per such entry and nothing for the others.
+        The skip paths are the run's own output and its own partial file. Any other name, one
+        shaped like a partial file of the output (``<output>.<16 hex>.partial``) included, is
+        recorded: whoever may write into a root could otherwise hide a file from the snapshot by
+        giving it such a name, and a leftover of an earlier run is grouped as ``self`` by ``diff``
+        instead. Names are compared by :func:`~sysdelta.domain.paths.own_name_key`, so an output
+        the filesystem lists in another Unicode form than the one the user typed still matches;
+        excludes compare exactly. The directory is looked up only when the name matches, which
+        is rare, so a walk pays one ``stat`` per such entry and nothing for the others.
         """
         parent, name = os.path.split(os_path)
         folded = own_name_key(name, case_insensitive=self.root.case_insensitive)
-        owner = partial_owner(folded)
-        candidates = {item.directory for item in self.self_files if item.name in (folded, owner)}
+        candidates = {item.directory for item in self.self_files if item.name == folded}
         return bool(candidates) and _directory_identity(parent) in candidates
 
     def is_excluded(self, os_path: str, raw_rel: str, *, is_dir: bool) -> bool:

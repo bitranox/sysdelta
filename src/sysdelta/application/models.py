@@ -76,8 +76,9 @@ class WalkPlan:
         skip_paths: Absolute paths that must produce no row: the snapshot's own output and
             partial file. The walker matches an entry to one by identity, not by spelling: the
             same name (case-folded on a case-insensitive root) in the same directory (same
-            device and inode), so a path spelled through a symlink still matches. A partial file
-            of a skip path, ``<name>.<16 hex>.partial`` in that directory, produces no row either.
+            device and inode), so a path spelled through a symlink still matches. Any other
+            entry produces a row, one named like a partial file of a skip path
+            (``<name>.<16 hex>.partial``) included: ``diff`` groups such a row as ``self``.
         one_file_system: Do not descend into a directory on another device than the root.
 
     Example:

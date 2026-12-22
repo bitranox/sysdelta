@@ -260,6 +260,34 @@ def test_a_leftover_partial_of_the_first_snapshot_is_hidden_as_self(
 
 
 @pytest.mark.os_agnostic
+def test_a_planted_partial_file_is_recorded_and_self_while_a_partial_named_directory_is_added(
+    cli_runner: CliRunner, tree: Path, tmp_path: Path
+) -> None:
+    before = tree / "before.sdsnap"
+    _snap(cli_runner, before, "--path", f"t={tree}")
+    planted = tree / "before.sdsnap.0123456789abcdef.partial"
+    planted.write_bytes(b"not a store")
+    directory = tree / "before.sdsnap.fedcba9876543210.partial"
+    directory.mkdir()
+    (directory / "inner.txt").write_bytes(b"inner\n")
+    after = tmp_path / "after.sdsnap"
+    _snap(cli_runner, after, "--path", f"t={tree}")
+    output = tmp_path / "out.sddiff"
+
+    result = _diff(cli_runner, str(before), str(after), "-o", str(output), "--json")
+    rows = _by_rel_path(output)
+    shown = cli_runner.invoke(cli_mod.cli, ["show", str(output), "--json"], obj=build_testing)
+    with_self = cli_runner.invoke(cli_mod.cli, ["show", str(output), "--json", "--include", "self"], obj=build_testing)
+
+    assert result.exit_code == 0, result.output
+    assert rows[planted.name]["category"] == "self"
+    assert (rows[directory.name]["category"], rows[f"{directory.name}/inner.txt"]["category"]) == ("added", "added")
+    assert _envelope(result)["data"]["summary"]["added"] == 2
+    assert planted.name not in [row["rel_path"] for row in _envelope(shown)["data"]["rows"]]
+    assert planted.name in [row["rel_path"] for row in _envelope(with_self)["data"]["rows"]]
+
+
+@pytest.mark.os_agnostic
 def test_include_all_shows_every_group(cli_runner: CliRunner, tree: Path, tmp_path: Path) -> None:
     before = tree / "before.sdsnap"
     _snap(cli_runner, before, "--path", f"t={tree}")

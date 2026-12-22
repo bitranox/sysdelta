@@ -217,30 +217,34 @@ SELF_KEYS = frozenset({"/tmp/out/run.sdsnap"})
 @pytest.mark.os_agnostic
 def test_a_self_path_is_explained_as_self() -> None:
     modified = Classification(category=DiffCategory.ADDED, changed=(), noise=False)
-    assert explains_as_self(abs_key="/tmp/out/run.sdsnap", is_dir=False, classification=modified, self_keys=SELF_KEYS)
+    assert explains_as_self(
+        abs_key="/tmp/out/run.sdsnap", kind=EntryKind.FILE, classification=modified, self_keys=SELF_KEYS
+    )
 
 
 @pytest.mark.os_agnostic
 def test_the_parent_directory_of_a_self_path_is_self_when_only_its_times_changed() -> None:
     times = _metadata("atime_ns", "ctime_ns", "mtime_ns")
-    assert explains_as_self(abs_key="/tmp/out", is_dir=True, classification=times, self_keys=SELF_KEYS)
-    assert not explains_as_self(abs_key="/tmp/out", is_dir=False, classification=times, self_keys=SELF_KEYS)
+    assert explains_as_self(abs_key="/tmp/out", kind=EntryKind.DIR, classification=times, self_keys=SELF_KEYS)
+    assert not explains_as_self(abs_key="/tmp/out", kind=EntryKind.FILE, classification=times, self_keys=SELF_KEYS)
     modified = Classification(category=DiffCategory.MODIFIED, changed=("mtime_ns",), noise=False)
-    assert not explains_as_self(abs_key="/tmp/out", is_dir=True, classification=modified, self_keys=SELF_KEYS)
+    assert not explains_as_self(abs_key="/tmp/out", kind=EntryKind.DIR, classification=modified, self_keys=SELF_KEYS)
 
 
 @pytest.mark.os_agnostic
 def test_a_parent_directory_with_a_mode_change_is_not_self() -> None:
     changed = _metadata("mode", "mtime_ns")
-    assert not explains_as_self(abs_key="/tmp/out", is_dir=True, classification=changed, self_keys=SELF_KEYS)
+    assert not explains_as_self(abs_key="/tmp/out", kind=EntryKind.DIR, classification=changed, self_keys=SELF_KEYS)
 
 
 @pytest.mark.os_agnostic
 def test_a_file_beside_a_self_path_is_not_self() -> None:
     added = Classification(category=DiffCategory.ADDED, changed=(), noise=False)
-    assert not explains_as_self(abs_key="/tmp/out/other.txt", is_dir=False, classification=added, self_keys=SELF_KEYS)
+    assert not explains_as_self(
+        abs_key="/tmp/out/other.txt", kind=EntryKind.FILE, classification=added, self_keys=SELF_KEYS
+    )
     times = _metadata("mtime_ns")
-    assert not explains_as_self(abs_key="/tmp", is_dir=True, classification=times, self_keys=SELF_KEYS)
+    assert not explains_as_self(abs_key="/tmp", kind=EntryKind.DIR, classification=times, self_keys=SELF_KEYS)
 
 
 @pytest.mark.os_agnostic
@@ -248,7 +252,23 @@ def test_a_partial_file_of_a_self_path_is_self() -> None:
     # A run that stopped leaves <output>.<16 hex>.partial beside its output.
     added = Classification(category=DiffCategory.ADDED, changed=(), noise=False)
     leftover = "/tmp/out/run.sdsnap.0123456789abcdef.partial"
-    assert explains_as_self(abs_key=leftover, is_dir=False, classification=added, self_keys=SELF_KEYS)
+    assert explains_as_self(abs_key=leftover, kind=EntryKind.FILE, classification=added, self_keys=SELF_KEYS)
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("kind", [EntryKind.DIR, EntryKind.SYMLINK])
+def test_a_directory_or_symlink_named_like_a_partial_file_is_not_self(kind: EntryKind) -> None:
+    added = Classification(category=DiffCategory.ADDED, changed=(), noise=False)
+    leftover = "/tmp/out/run.sdsnap.0123456789abcdef.partial"
+    assert not explains_as_self(abs_key=leftover, kind=kind, classification=added, self_keys=SELF_KEYS)
+
+
+@pytest.mark.os_agnostic
+def test_an_error_row_named_like_a_partial_file_is_self() -> None:
+    # A partial file that vanished while it was walked is stored as an error row of kind other.
+    added = Classification(category=DiffCategory.ADDED, changed=(), noise=False)
+    leftover = "/tmp/out/run.sdsnap.0123456789abcdef.partial"
+    assert explains_as_self(abs_key=leftover, kind=EntryKind.OTHER, classification=added, self_keys=SELF_KEYS)
 
 
 @pytest.mark.os_agnostic
@@ -262,7 +282,7 @@ def test_a_partial_file_of_a_self_path_is_self() -> None:
 )
 def test_a_name_that_is_not_a_partial_of_a_self_path_is_not_self(abs_key: str) -> None:
     added = Classification(category=DiffCategory.ADDED, changed=(), noise=False)
-    assert not explains_as_self(abs_key=abs_key, is_dir=False, classification=added, self_keys=SELF_KEYS)
+    assert not explains_as_self(abs_key=abs_key, kind=EntryKind.FILE, classification=added, self_keys=SELF_KEYS)
 
 
 Tally = dict[tuple[DiffCategory, bool, bool], int]
