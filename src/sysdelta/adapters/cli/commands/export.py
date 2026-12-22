@@ -27,6 +27,7 @@ from ..constants import CLICK_CONTEXT_SETTINGS
 from ..context import get_cli_context
 from ..envelope import display_text, emit_failure, emit_success
 from ..exit_codes import ExitCode
+from ..output_path import output_path
 from ..typed_click import argument, option
 
 if TYPE_CHECKING:
@@ -105,7 +106,7 @@ def cli_export(ctx: click.Context, *, file: str, fmt: str, output: str, force: b
     """
     services = get_cli_context(ctx).services
     source = Path(absolute_path(file))
-    target = Path(absolute_path(output))
+    target = output_path(output)
     with lib_log_rich.runtime.bind(job_id="cli-export", extra={"command": _COMMAND}):
         logger.info("Exporting a store")
         _run(ctx, services, source=source, output=target, fmt=ExportFormat(fmt), force=force, as_json=as_json)

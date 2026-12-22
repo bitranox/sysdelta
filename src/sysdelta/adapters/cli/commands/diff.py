@@ -28,6 +28,7 @@ from ..constants import CLICK_CONTEXT_SETTINGS
 from ..context import get_cli_context
 from ..envelope import display_text, emit_failure, emit_success
 from ..exit_codes import ExitCode
+from ..output_path import output_path
 from ..typed_click import argument, option
 
 if TYPE_CHECKING:
@@ -186,7 +187,7 @@ def cli_diff(
     request = DiffRequest(
         old=_input("OLD", old),
         new=_input("NEW", new),
-        output=Path(absolute_path(output)),
+        output=output_path(output),
         tool_version=__init__conf__.version,
         force=force,
         batch_rows=settings.batch_rows,

@@ -29,6 +29,7 @@ from ..constants import CLICK_CONTEXT_SETTINGS
 from ..context import get_cli_context
 from ..envelope import display_text, emit_failure, emit_success
 from ..exit_codes import ExitCode
+from ..output_path import output_path
 from ..typed_click import option
 
 if TYPE_CHECKING:
@@ -117,7 +118,7 @@ def _build_request(arguments: _SnapArguments, settings: SnapshotSettings, servic
     roots = _system_roots(services) if arguments.system else _path_roots(arguments.paths)
     one_file_system = arguments.one_file_system or (arguments.system and sys.platform != "win32")
     return SnapshotRequest(
-        output=Path(absolute_path(arguments.output)),
+        output=output_path(arguments.output),
         roots=roots,
         tool_version=__init__conf__.version,
         hash_algorithm=HashAlgorithm(arguments.hash_name.lower()),

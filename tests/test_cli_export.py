@@ -13,6 +13,7 @@ import sys
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
+from cli_text import flat
 from lib_layered_config import Config, ConfigError
 from snapshot_factory import root_info, write_snapshot
 
@@ -111,6 +112,24 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
     data = path.read_bytes()
     assert data.endswith(b"\n")
     return [json.loads(line) for line in data.decode("utf-8").split("\n")[:-1]]
+
+
+@pytest.mark.os_agnostic
+def test_an_empty_output_is_a_usage_error_naming_the_option(
+    cli_runner: CliRunner, snapshot: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # os.path.abspath("") is the working directory, so an empty -o was refused only later, as
+    # "the output path is a directory" with exit 1.
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+
+    result = _export(cli_runner, str(snapshot), "--format", "csv", "-o", "")
+
+    assert result.exit_code == 2, result.output
+    assert '-o/--output "": the path is empty' in flat(result.stderr)
+    assert result.stdout == ""
+    assert list(cwd.iterdir()) == []
 
 
 @pytest.mark.os_agnostic

@@ -263,6 +263,24 @@ def test_a_label_with_an_empty_directory_part_is_a_usage_error(
 
 
 @pytest.mark.os_agnostic
+def test_an_empty_output_is_a_usage_error_naming_the_option(
+    cli_runner: CliRunner, tree: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # os.path.abspath("") is the working directory, so an empty -o (an unset shell variable)
+    # was refused only later, as "the output path is a directory" with exit 1.
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+
+    result = _snap(cli_runner, "-o", "", "--path", str(tree))
+
+    assert result.exit_code == 2, result.output
+    assert '-o/--output "": the path is empty' in flat(result.stderr)
+    assert result.stdout == ""
+    assert list(cwd.iterdir()) == []
+
+
+@pytest.mark.os_agnostic
 def test_an_existing_output_is_refused_with_exit_1(cli_runner: CliRunner, tree: Path, output: Path) -> None:
     output.write_bytes(b"keep me")
 

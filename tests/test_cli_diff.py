@@ -11,7 +11,7 @@ import sys
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from cli_text import squeezed
+from cli_text import flat, squeezed
 from fs_walk_helpers import YEAR_2300_NS, YEAR_2400_NS, decomposed_names_survive, set_far_future_mtime_ns
 from lib_layered_config import Config
 
@@ -437,6 +437,25 @@ def test_an_input_that_is_a_directory_is_a_usage_error(cli_runner: CliRunner, tr
     assert "is not a file" in result.stderr
     assert result.stdout == ""
     assert not output.exists()
+
+
+@pytest.mark.os_agnostic
+def test_an_empty_output_is_a_usage_error_naming_the_option(
+    cli_runner: CliRunner, tree: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # os.path.abspath("") is the working directory, so an empty -o was refused only later, as
+    # "the output path is a directory" with exit 1.
+    before, _after = _before_and_after(cli_runner, tree, tmp_path)
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+
+    result = _diff(cli_runner, str(before), str(before), "-o", "")
+
+    assert result.exit_code == 2, result.output
+    assert '-o/--output "": the path is empty' in flat(result.stderr)
+    assert result.stdout == ""
+    assert list(cwd.iterdir()) == []
 
 
 @pytest.mark.os_agnostic

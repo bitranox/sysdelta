@@ -54,6 +54,7 @@ moves or removes a module, a CLI option or a public name.
   - `config_load.py`  -  Configuration load for the CLI; records a load failure, `require_config` refuses with exit 78, `check_logging` checks the logging settings of a configuration reloaded by `config --profile`, refusing them as the root does
   - `root.py`  -  Root command group
   - `main.py`  -  Entry point
+  - `output_path.py`  -  `output_path`: the `-o/--output` value of `snap`, `diff` and `export` made absolute; an empty value is a usage error
   - `typed_click.py`  -  Strictly typed wrappers for rich_click's `option`, `argument`, `version_option` and `get_current_context`
   - `envelope.py`  -  The `--json` envelope and the `Warning:`/`Error:` lines the snapshot commands share; `emit_rows` streams a row listing; `display_text` (`safe_text`, then `printable`) is how every command shows a path or message
   - `commands/snap.py`  -  snap command
@@ -203,12 +204,12 @@ POSIX-conventional exit codes defined in `adapters/cli/exit_codes.py`:
 
 The snapshot commands `snap`, `diff`, `show` and `export` use four of these:
 
-| Code | Meaning for `snap`, `diff`, `show`, `export`                                                                                                                                               |
-|------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| 0    | The file was written (`snap`, `diff`, `export`) or listed (`show`)                                                                                                                         |
-| 1    | An operational failure: a refused or existing output, a file that is not a sysdelta store, a store that cannot be created or read, an I/O error                                            |
-| 2    | A usage error: unknown option, bad value, missing or conflicting options, a missing input file, a `--path` that is empty or not a directory, a diff-only option given to `show` a snapshot |
-| 78   | An invalid `[snapshot]` or `[diff]` configuration value, or a configuration that did not load (`snap` and `diff` only; `show` and `export` read no configuration)                          |
+| Code | Meaning for `snap`, `diff`, `show`, `export`                                                                                                                                                              |
+|------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| 0    | The file was written (`snap`, `diff`, `export`) or listed (`show`)                                                                                                                                        |
+| 1    | An operational failure: a refused or existing output, a file that is not a sysdelta store, a store that cannot be created or read, an I/O error                                                           |
+| 2    | A usage error: unknown option, bad value, missing or conflicting options, a missing input file, a `--path` that is empty or not a directory, an empty `-o`, a diff-only option given to `show` a snapshot |
+| 78   | An invalid `[snapshot]` or `[diff]` configuration value, or a configuration that did not load (`snap` and `diff` only; `show` and `export` read no configuration)                                         |
 
 Entries `snap` could not read do not change its exit code: each is stored with the exception's
 class name in its `error` column, counted per root, and reported by one `entry_errors` warning.

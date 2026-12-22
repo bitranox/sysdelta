@@ -134,6 +134,9 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   such as a `/proc` file with size 0, which kept up to `--keep-text-under` bytes of text before.
 - `snap --path ""` (an empty value, as from an unset shell variable) is a usage error (exit 2,
   "the path is empty") and writes no output; it snapshotted the current directory before.
+- An empty `-o` of `snap`, `diff` or `export` is a usage error (exit 2,
+  `-o/--output "": the path is empty`) and writes no file. It was refused with exit 1 as
+  "the output path is a directory", naming the current directory.
 - `snap --json` reports each root's `label` and `os_path` in the form the snapshot stores them,
   the form `show --json` reports them in: an undecodable byte of a POSIX name is written as its
   escape (`u\\udcffd`). It was a JSON lone-surrogate escape (`u\udcffd`) that reads back as a
