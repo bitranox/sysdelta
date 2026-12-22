@@ -127,3 +127,10 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 - The project is rebuilt from scratch as `sysdelta` (formerly `fingerprint`) on Python 3.15. The
   last state of the old Windows-only `fingerprint` tool is tagged `legacy-2.0.3`.
+- The module reference lists every place the code departs from the P1 plan, with the plan line,
+  what the code does instead and why, and the questions that are still open. It also corrects
+  the exit code of Ctrl+C: a command interrupted that way ends with 1 (`Abort:` on stderr), not
+  130.
+- `get_config.cache_clear()` is a method of the loader object rather than an attribute attached
+  to a function, and the command tree, the commands and the in-memory adapters are imported at
+  module top: no inline type or lint suppression is needed for them.

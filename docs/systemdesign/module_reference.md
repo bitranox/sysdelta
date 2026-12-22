@@ -146,6 +146,7 @@ moves or removes a module, a CLI option or a public name.
 - `tests/test_settings.py`  -  The `[snapshot]` and `[diff]` engine settings
 - `tests/test_settings_dotenv_numbers.py`  -  Digit-only `.env` values reach every text setting as the text the operator wrote
 - `tests/test_snapshot_use_case.py`  -  The `take_snapshot` use case, driven through its ports with small fakes
+- `tests/test_spec_test_names.py`  -  Every test the P1 plan names exists, or its replacement is named in "Departures from the P1 plan"
 - `tests/test_store_diff.py`  -  The `.sddiff` store: pinned schema and the diff rules, on snapshots built with exact records
 - `tests/test_store_snapshot.py`  -  The `.sdsnap` store: pinned schema, writer, reader and the output refusals
 - `tests/test_store_view.py`  -  The store view: rows of a `.sdsnap` or `.sddiff` file as pinned mappings, filtered as asked
@@ -213,7 +214,8 @@ before all output was written (`sysdelta show FILE | head -1`): `adapters/cli/ma
 stdout and stderr once more at the process boundary, so output still in the buffer cannot fail
 in the interpreter's own exit flush. A run that already failed keeps its code when only that
 last flush meets the gone reader.
-An interrupt keeps the mapping of the root command (130 for Ctrl+C); the partial output file is
+Ctrl+C ends a command with exit code 1 and `Abort:` on stderr, not the 130 of the interrupt
+mapping (an open question, see "Departures from the P1 plan"); the partial output file is
 removed. A file a worker thread is reading when Ctrl+C arrives is given up after the chunk in
 progress (`read_chunk_bytes`), so the interrupt takes effect after at most one more chunk per
 worker, whatever the size of the file.
@@ -593,6 +595,179 @@ others get the key followed by `\x1f` and their `rel_path` (and, for further ent
 `exe_type`, `signature`, `hash_state`, `content_hash`, `error`. A diff row: `root`, `path`,
 `rel_path`, `category`, `noise`, `volatile`, `changed`, `old_kind`, `new_kind`, `old_size`,
 `new_size`, `old_mtime_ns`, `new_mtime_ns`, `old_hash`, `new_hash`.
+
+---
+
+## Departures from the P1 plan
+
+The P1 implementation plan (a working document, not part of this repository) pins names,
+signatures, numbers, notices and test names. Each place where the code does otherwise is listed
+here with the plan line it departs from, what the code does instead, why, and what a user or
+caller sees differently. `tests/test_spec_test_names.py` checks that every test the plan names
+exists, or that the test replacing it is named below.
+
+### Walk and snapshot
+
+- **A directory's row follows its own entries.** Plan line 993 (Task 5, rule 1): "The first
+  item is the root itself". The walker yields a directory's row after the entries of its
+  listing and before the subdirectories it descends into. Why: plan rule 5 covers a directory
+  that cannot be opened, not a listing that fails part way, and a generator cannot change a row
+  it has already yielded, so the error of a listing that breaks off could not be set on the row.
+  Seen: the order of the walk only; stores key rows by `match_key`. The plan's
+  `test_the_root_row_comes_first_and_is_a_directory` is replaced by
+  `test_a_directory_row_follows_its_own_entries_and_precedes_its_subdirectories`.
+- **A stat failure keeps `name_key`.** Plan lines 1020-1021 (Task 5, rule 5): such a row has
+  "every other field None"; plan lines 376-380 (Task 1) define `name_key` for every entry whose
+  path below the root is not valid text. The two lines contradict each other; the code follows
+  Task 1, because `name_key` is what keeps two entries whose `rel_path` came out equal apart
+  (plan line 734). Seen: an error row of an undecodable name carries the hex of its raw name.
+- **Each run writes its own partial file.** Plan line 721 (Task 4) and the Task 7 `self_paths`:
+  a fixed `<output>.partial`, with a leftover removed first. The writer creates
+  `<output>.<random hex>.partial` with an exclusive create (mode 0600 on POSIX), `SnapshotSink`
+  gains `partial_path`, and the second `self_paths` entry is that name; nothing removes a
+  leftover. Why: the plan is silent on two runs writing one output, and with one fixed name they
+  deleted or shared each other's file. Seen: a killed run leaves a uniquely named partial file
+  behind (open question below). Tests kept under their plan name assert the new name:
+  `test_nothing_but_the_partial_file_exists_before_finish`,
+  `test_meta_carries_the_options_and_self_paths`,
+  `test_an_output_inside_the_root_warns_and_is_not_recorded`.
+- **A missing output directory is a `StoreAccessError` caused by `FileNotFoundError`.** Plan
+  lines 150-152 and 297: the cause is a `sqlite3.Error`. The exclusive create of the partial
+  file fails before SQLite opens anything. `test_a_missing_parent_directory_is_a_store_access_error`
+  asserts the `FileNotFoundError` cause.
+- **The own output is recognised by identity.** Plan line 936 (`WalkPlan.skip_keys:
+  frozenset[str]` of `absolute_key` texts) and line 1350 (`OUTPUT_INSIDE_ROOT` by a text
+  compare). `WalkPlan.skip_paths` holds paths that the walker matches by name and directory
+  identity, and `output_inside_root` is judged on real paths through the `IsInsideRoot` port.
+  Why: an output spelled through a symbolic link into the root was walked and hashed while it
+  was written. The plan's `test_skip_keys_remove_an_entry` is replaced by
+  `test_skip_paths_remove_an_entry`.
+- **`WalkFiles` takes a required `on_boundary` keyword, and `snap` has a `mounts_skipped`
+  notice.** Plan line 953 pins `WalkFiles(root, *, plan)` and line 171 three snap notices.
+  The walker reports each directory it does not descend into because it is another
+  filesystem, and `snap` warns once (between `signatures_unavailable` and `entry_errors`).
+  Why: a `--system` snapshot otherwise leaves out separate mounts without a word. Seen: one more
+  warning code; `test_pending_work_does_not_grow_with_the_file_count` passes the new keyword.
+- **File times outside a signed 64-bit integer are stored as NULL.** Plan line 808
+  (`mtime_ns INTEGER` holding `st_mtime_ns`). Why: a time such as `touch -d 2300-01-01` made the
+  store write fail with an uncaught `OverflowError`. Seen: such a time reads back as absent.
+- **`silent` needs a known mtime on both sides.** Plan line 592: `silent` when
+  `old.mtime_ns == new.mtime_ns`. Two NULL times (previous item) would call a real content
+  change silent, the sign of tampering; with an unknown time it is `modified`.
+- **Kept text is bounded by 64 MiB, beside the count bounds.** Plan lines 1346-1348 bound the
+  files read ahead and the rows of a batch by count only. A batch is also written once its kept
+  text reaches 64 MiB, and no more files are read ahead than may keep 64 MiB of text. Why: with
+  `hash_workers` up to 64 and `keep_text_under` up to 16 MiB the count bounds allow about 2 GiB
+  in flight. No output is held back.
+- **The snapshot readers do not load kept text.** Plan line 843-844: a record with every field
+  set comes back equal from the reader. `files()` and `root_files()` leave `text_content` None;
+  the text stays in the table and nothing in P1 reads it from a record. Why: loading it made a
+  diff of a large store several times slower. `test_records_round_trip_through_the_reader`
+  asserts every field except the text and reads the text from the table.
+- **`SnapshotPorts.content_reader` replaces `read_content`.** Plan line 1323. The field is a
+  factory that takes the run's stop check and returns the `ReadContent` reader; the
+  `ReadContent` port itself is unchanged. Why: a read must end when Ctrl+C arrives, and the
+  pinned `ReadContent` signature has no room for the stop check, so it is bound when the reader
+  is made, once per run. Callers: the composition root and the tests; no published API builds
+  `SnapshotPorts`.
+- **Exclude rules compare case as the root says on every operating system.** Plan lines
+  1028-1032 fold pattern and path only on a case-insensitive root. igittigitt 2.8 folds case by
+  default on macOS and Windows, so the walker builds its parser with `fold_case=False` and does
+  the folding itself on a case-insensitive root. Seen: `--exclude "*.TMP"` on a root taken as
+  case-sensitive no longer removes `a.tmp` on macOS and Windows.
+
+### Output files and stores
+
+- **The final placement does not replace an output that appeared during the run.** Plan
+  line 754: `finish` renames the partial file onto the output with `Path.replace`. Without
+  `--force` the placement is `os.link` plus removal of the partial name on POSIX, `Path.rename`
+  on Windows, and a check followed by a rename where the filesystem has no hard links. Why:
+  plan line 1644 ("an existing file with `OutputExistsError` unless force") cannot hold for a
+  file created after the check before the work. Seen: such a run ends with `OutputExistsError`
+  and removes its partial file; a dangling symbolic link at the output is refused without
+  `--force` before the work starts.
+- **A UNC output is opened through a URI SQLite accepts.** Plan line 145:
+  `sqlite3.connect(path.as_uri(), uri=True)`. The URI is still built by `Path.as_uri()`, and an
+  authority in it (`file://server/share/x.sdsnap`) is moved into the path behind an empty one
+  (`file:////server/share/x.sdsnap`). Why: SQLite refuses every URI authority but an empty one
+  and `localhost`, so the literal call cannot open a file on a share.
+- **Further refusals at the output.** Plan line 721 refuses an existing output without
+  `--force`. The code also refuses, even with `--force`, an output that is not a regular file,
+  and `diff` and `export` refuse an output that is one of their inputs, checked before the
+  existing-file check (so `-o <input>` without `--force` reports `StoreAccessError`, not
+  `OutputExistsError`). Store files are created with mode 0600 on POSIX.
+- **`options_differ` comes before `unpaired_root`.** Plan line 172 and Task 8 rule 6 name
+  `unpaired_root` as the only `diff` notice. `diff` warns when the two snapshots were taken with
+  different options (open question below).
+
+### Conditions the plan does not carry
+
+- A file whose identity, size or mtime at the content read differ from what the walk recorded
+  is stored as an error row (`FileReplacedError`, `FileChangedError`) without hash and text,
+  instead of hashing other bytes than the row describes. A path that is no longer a regular
+  file when the read opens it (a FIFO swapped in) is an error row (`NotRegularFileError`).
+- A directory replaced between its parent's listing and its own is not listed: its row carries
+  `DirectoryChangedError`, so the walk never follows a link out of the root.
+- A file that keeps text keeps at most its walked size; a read that returns more drops the
+  text. A file the walk recorded without a size (a `/proc` file reporting 0) therefore keeps no
+  text.
+- `show` and `export` refuse a `.sddiff` change row whose root has no `roots` row
+  (`StoreFormatError`) instead of leaving the row out.
+- `ContentPlan` refuses `chunk_bytes` below 1; the `[snapshot] read_chunk_bytes` setting already
+  starts at 4096, so only library use can reach it.
+
+### Exit codes and the command line
+
+- **A reader that goes away ends a command with 141.** Plan lines 200-206 list 0, 1, 2 and 78
+  and the interrupt mapping of `lib_cli_exit_tools`, and say nothing of a closed stdout. The
+  code uses `lib_cli_exit_tools`' broken-pipe code, 141, with nothing on stderr.
+
+### Lint
+
+- **One inline suppression remains in `src`.** Plan lines 76-77: a ruff finding is solved in
+  the code. Plan line 474 pins `VOLATILE_ROOT_PREFIXES` as the literal tuple
+  `("/tmp/", "/var/tmp/", "/var/cache/", "/windows/temp/")`, and ruff S108 and bandit B108
+  flag every string literal that starts with a temp directory, though these prefixes are only
+  compared with stored relative paths and never opened. Keeping the pinned literal needs the
+  `# noqa: S108  # nosec B108` on that line in `domain/volatile.py`; the alternatives are a
+  project-wide rule change or a second spelling of the tuple.
+
+### Open questions (not decided)
+
+These differences from what a user might expect are known and left as they are until the
+owner decides; the code does what the plan says unless a departure above says otherwise.
+
+- A partial file left by a killed run is never removed, and a later `diff` of a root holding
+  it reports it as `added`.
+- On a case-insensitive root a new or removed case variant can move an unchanged entry to
+  another key (wrong pairing), and a POSIX name holding the unit separator can produce
+  another entry's suffixed key; the plan records both as known limitations.
+- A row that failed to read on one side (kind `other` with an error) is compared as a real
+  kind, so the pair is `type_changed`.
+- `snap` recognises its own output by identity, `diff` by path text: an output reached through
+  a symbolic link is skipped by `snap` but not `self` in a later `diff`.
+- Two file times that both lie outside a signed 64-bit integer are not compared.
+- Ctrl+C during a command ends with exit code 1 (`Abort:` on stderr) instead of the 130 of the
+  interrupt mapping; the exit path is shared with the CLI template.
+- A root given through a symbolic link reports the type of the filesystem that holds the
+  link, not of its target.
+- `WalkFiles` keeps the required `on_boundary` keyword described above.
+- A pseudo filesystem mounted below a root other than `/` is descended, and temp areas below
+  such a root (and the macOS temp spellings) are not flagged volatile.
+- One directory snapped once with and once without `--ignore-case` under default labels is
+  diffed as two unpaired roots, not refused.
+- The `hidden:` line of `diff` counts the hidden groups whether or not `--include` shows them.
+- `snap` writes INFO log lines on stderr beside its `Warning:` and `Error:` lines.
+- The own partial file is not recognised when the listing returns the NFD form of an NFC
+  output name, and on Windows a failed final rename deletes the finished snapshot.
+- These have no notice of their own: a directory that cannot be listed (its children read as
+  `deleted` in a later diff), an owner name that cannot be resolved (`metadata` rows), a
+  Windows reparse directory left out of the walk, and FAT or exFAT mtimes that shift across a
+  daylight saving change.
+- The snapshot readers return records without kept text (described above).
+- `options_differ` names options that leave no entry out (`keep_text_under`, `signatures`,
+  `hash_algorithm`, `max_hash_size`) as if they could make an entry look added or deleted.
+- The content read compares the inode with the walked `file_id` but not the device.
 
 ---
 
