@@ -39,7 +39,7 @@ moves or removes a module, a CLI option or a public name.
   - `content.py`  -  The content reader: hash, executable type and kept text of one regular file, read once in chunks, stored only when the open file is the walked entry (same device and inode, `FileReplacedError` otherwise) and its size and mtime match the walk before and after the read (`FileChangedError` otherwise); its text holds at most the walked size, and `ContentReader` gives a read up after the chunk in progress once the run stops (`ReadStoppedError`)
 - `src/sysdelta/adapters/store/`  -  SQLite stores:
   - `__init__.py`  -  Package marker
-  - `connection.py`  -  The only place that opens SQLite: connection helpers, the URI a store is opened through (`sqlite_file_uri`: a UNC path gets an empty authority), error mapping (`store_error`), output preparation (`prepare_output`, returning the checked `PreparedOutput` the placement takes), the 0600 file mode, the partial-file lifecycle every writer shares (`write_via_partial`, `create_store`, `put_in_place` with its no-replace placement without `--force`, `discard_partial`) and the output-is-an-input refusal (`refuse_output_among`)
+  - `connection.py`  -  The only place that opens SQLite: connection helpers, the URI a store is opened through (`sqlite_file_uri`: a UNC path gets an empty authority), error mapping (`store_error`), rows fetched one at a time, so a row generator closed after its connection raises nothing (`fetched_rows`), output preparation (`prepare_output`, returning the checked `PreparedOutput` the placement takes), the 0600 file mode, the partial-file lifecycle every writer shares (`write_via_partial`, `create_store`, `put_in_place` with its no-replace placement without `--force`, `discard_partial`) and the output-is-an-input refusal (`refuse_output_among`)
   - `snapshot.py`  -  The `.sdsnap` writer (`create_snapshot`) and reader (`open_snapshot`)
   - `diff.py`  -  `diff_snapshots`: pairs two snapshots by root label and `match_key` and writes the `.sddiff` store
   - `view.py`  -  `open_store`: rows of a snapshot or a diff as mappings of the pinned columns, filtered by a `RowQuery`
@@ -109,6 +109,7 @@ moves or removes a module, a CLI option or a public name.
 - `tests/test_cli_overrides.py`  -  `--set` through the CLI
 - `tests/test_cli_show.py`  -  `show` through the real CLI
 - `tests/test_cli_snap.py`  -  `snap` through the real CLI with the real filesystem and store adapters
+- `tests/test_cli_snapshot_integrity.py`  -  A damaged `.sdsnap` (an entry of a root with no `roots` row, a malformed entry row) is one `StoreFormatError` in `show`, `export` and `diff`
 - `tests/test_cli_validation.py`  -  Profile name validation
 - `tests/test_config_layer_isolation.py`  -  The suite never reads the app, host or user configuration layer of the machine it runs on
 - `tests/test_config_overrides.py`  -  `--set` parsing tests
@@ -587,7 +588,9 @@ from either kind is checked against its type and vocabulary; a row holding a val
 cannot hold stops `show`, `diff` or `export` with `StoreFormatError` naming the row kind and
 column (`invalid entry row: ...`, `invalid change row: <column> ...`). A change row whose
 `root` has no row in the diff's `roots` table stops `show` and `export` the same way
-(`invalid change row: root ... has no roots row`).
+(`invalid change row: root ... has no roots row`), and an entry row whose `root_id` has no row
+in the snapshot's `roots` table stops `show`, `export` and `diff`
+(`invalid entry row: root_id N has no roots row`).
 
 ### Snapshot (`.sdsnap`)
 

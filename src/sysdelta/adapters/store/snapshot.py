@@ -27,6 +27,10 @@ column name (``{"mtime_ns": "10413792000000000000"}``); a row whose times all fi
 A reader gives the record the exact value back, so two such times still compare. Schema 2 added
 the column; a store of schema 1 holds NULL for such a time and is read as it is.
 
+Every entry row belongs to a ``roots`` row. A reader refuses a snapshot whose entry row names a
+``root_id`` with no such row (``StoreFormatError``), rather than leaving that entry out of every
+listing, export and diff without a word.
+
 Example:
     >>> hex(SNAPSHOT_APPLICATION_ID)
     '0x53445331'
@@ -34,6 +38,7 @@ Example:
 
 from __future__ import annotations
 
+import itertools
 import json
 import re
 import sqlite3
@@ -61,6 +66,7 @@ from .connection import (
     create_partial,
     create_store,
     discard_partial,
+    fetched_rows,
     open_reader,
     other_partials,
     prepare_output,
@@ -160,13 +166,15 @@ _SELECT_ROOTS: Final = (
     "SELECT root_id, label, source_kind, os_path, fs_type, case_insensitive, capabilities, entries, errors "
     "FROM roots ORDER BY root_id"
 )
+#: A LEFT JOIN, so an entry whose root has no ``roots`` row still arrives (its label NULL) and is
+#: refused, rather than dropped by an inner join.
 _SELECT_FILES: Final = (
-    "SELECT roots.label AS stored_label, files.match_key, files.rel_path, files.kind, files.size, files.mode, "
-    "files.uid, files.gid, files.owner, files.grp, files.win_attributes, files.reparse_tag, files.link_target, "
-    "files.file_id, files.name_key, files.nlink, files.mtime_ns, files.ctime_ns, files.atime_ns, "
-    "files.birth_ns, files.acl_hash, files.acl_text, files.exe_type, files.signature, files.hash_state, "
-    "files.content_hash, files.error, {exact} AS exact_times "
-    "FROM files JOIN roots ON roots.root_id = files.root_id "
+    "SELECT roots.label AS stored_label, files.root_id, files.match_key, files.rel_path, files.kind, "
+    "files.size, files.mode, files.uid, files.gid, files.owner, files.grp, files.win_attributes, "
+    "files.reparse_tag, files.link_target, files.file_id, files.name_key, files.nlink, files.mtime_ns, "
+    "files.ctime_ns, files.atime_ns, files.birth_ns, files.acl_hash, files.acl_text, files.exe_type, "
+    "files.signature, files.hash_state, files.content_hash, files.error, {exact} AS exact_times "
+    "FROM files LEFT JOIN roots ON roots.root_id = files.root_id "
     "ORDER BY roots.label, files.match_key"
 )
 _SELECT_FILES_OF_LABEL: Final = (
@@ -195,6 +203,14 @@ _EXACT_TIME_TEXT: Final = re.compile(r"-?[0-9]{1,40}")
 #: characters, and the bound keeps a crafted store's nesting far below the JSON parser's
 #: recursion limit.
 _EXACT_TIMES_MAX_LENGTH: Final = 512
+#: An entry whose ``root_id`` lies below, between or above the ``root_id`` values of ``roots``.
+#: Each is one seek on the ``files`` primary key, where ``NOT IN (SELECT root_id FROM roots)``
+#: would read every entry row. A NULL ``root_id`` cannot be stored: it is part of the primary key
+#: of a ``WITHOUT ROWID`` table.
+_SELECT_ROOT_ID_BELOW: Final = "SELECT root_id FROM files WHERE root_id < ? LIMIT 1"
+_SELECT_ROOT_ID_BETWEEN: Final = "SELECT root_id FROM files WHERE root_id > ? AND root_id < ? LIMIT 1"
+_SELECT_ROOT_ID_ABOVE: Final = "SELECT root_id FROM files WHERE root_id > ? LIMIT 1"
+_SELECT_ANY_ROOT_ID: Final = "SELECT root_id FROM files LIMIT 1"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -737,15 +753,29 @@ class SnapshotReader:
     def roots(self) -> tuple[StoredRoot, ...]:
         """Every root of the snapshot, ordered by ``root_id``.
 
+        The entries are checked against these roots here: every reader of the entries asks for
+        the roots first, and a diff reads each root's entries by its ``root_id``, so an entry of a
+        root with no row would be skipped by all of them.
+
         Raises:
-            StoreFormatError: A root row holds a value it cannot hold.
+            StoreFormatError: A root row holds a value it cannot hold, or an entry row names a
+                ``root_id`` that has no root row.
             StoreAccessError: The file cannot be read.
         """
         rows = tuple(self._rows(_SELECT_ROOTS, ()))
         try:
-            return tuple(_root_from_row(row) for row in rows)
+            roots = tuple(_root_from_row(row) for row in rows)
         except ValueError as exc:
             raise StoreFormatError(f"{self._path}: invalid root row: {exc}") from exc
+        self._refuse_entries_outside(sorted(root.root_id for root in roots))
+        return roots
+
+    def _refuse_entries_outside(self, root_ids: Sequence[int]) -> None:
+        """Refuse an entry row whose ``root_id`` is none of the ascending *root_ids*."""
+        for sql, parameters in _root_id_gaps(root_ids):
+            found = next(self._rows(sql, parameters), None)
+            if found is not None:
+                raise _no_roots_row(self._path, found["root_id"])
 
     def files(self, label: str | None = None) -> Iterator[tuple[str, FileRecord]]:
         """Yield ``(root label, record)`` ordered by root label, then ``match_key``.
@@ -764,7 +794,10 @@ class SnapshotReader:
         else:
             rows = self._rows(_SELECT_FILES_OF_LABEL.format(exact=self._exact_times), (bindable(label),))
         for row in rows:
-            yield _text(row["stored_label"]), self._decode(row)
+            stored_label = row["stored_label"]
+            if stored_label is None:
+                raise _no_roots_row(self._path, row["root_id"])
+            yield _text(stored_label), self._decode(row)
 
     def root_files(self, root_id: int) -> Iterator[tuple[str, FileRecord]]:
         """Yield ``(stored match_key, record)`` of one root in ascending ``match_key`` order.
@@ -787,11 +820,35 @@ class SnapshotReader:
             raise StoreFormatError(f"{self._path}: invalid entry row: {exc}") from exc
 
     def _rows(self, sql: str, parameters: tuple[object, ...]) -> Iterator[sqlite3.Row]:
+        """The rows *sql* selects, fetched one at a time by :func:`fetched_rows`."""
         try:
             cursor = self._connection.execute(sql, parameters)
-            yield from cursor
         except sqlite3.Error as exc:
             raise store_error(exc, self._path) from exc
+        return fetched_rows(cursor, self._path)
+
+
+def _root_id_gaps(root_ids: Sequence[int]) -> Iterator[tuple[str, tuple[int, ...]]]:
+    """The queries that find an entry whose ``root_id`` lies outside the ascending *root_ids*.
+
+    Example:
+        >>> [parameters for _, parameters in _root_id_gaps([1, 3])]
+        [(1,), (1, 3), (3,)]
+        >>> [parameters for _, parameters in _root_id_gaps([])]
+        [()]
+    """
+    if not root_ids:
+        yield _SELECT_ANY_ROOT_ID, ()
+        return
+    yield _SELECT_ROOT_ID_BELOW, (root_ids[0],)
+    for low, high in itertools.pairwise(root_ids):
+        yield _SELECT_ROOT_ID_BETWEEN, (low, high)
+    yield _SELECT_ROOT_ID_ABOVE, (root_ids[-1],)
+
+
+def _no_roots_row(path: Path, root_id: object) -> StoreFormatError:
+    """The refusal of an entry row whose *root_id* has no ``roots`` row."""
+    return StoreFormatError(f"{path}: invalid entry row: root_id {root_id!r} has no roots row")
 
 
 def _read_meta(connection: sqlite3.Connection, path: Path) -> SnapshotMeta:

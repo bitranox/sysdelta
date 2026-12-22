@@ -33,7 +33,7 @@ from ...domain.classify import summarise
 from ...domain.enums import DiffCategory, EntryKind, StoreKind
 from ...domain.errors import SchemaVersionError, StoreFormatError
 from ...domain.paths import display_path
-from .connection import open_reader, read_identity, store_error
+from .connection import fetched_rows, open_reader, read_identity, store_error
 from .diff import DIFF_APPLICATION_ID, DIFF_SCHEMA_VERSION
 from .snapshot import SNAPSHOT_APPLICATION_ID, open_snapshot
 
@@ -290,7 +290,7 @@ class _DiffView:
         except sqlite3.Error as exc:
             raise store_error(exc, self._path) from exc
         try:
-            for stored in _fetched(cursor, self._path):
+            for stored in fetched_rows(cursor, self._path):
                 row, category = self._decode(stored)
                 _require_root(stored, self._path)
                 if keep.keeps(row, category, case_insensitive=bool(stored["root_case_insensitive"])):
@@ -313,18 +313,6 @@ def _require_root(stored: sqlite3.Row, path: Path) -> None:
     """
     if stored["root_label"] is None:
         raise StoreFormatError(f"{path}: invalid change row: root {stored['root']!r} has no roots row")
-
-
-def _fetched(cursor: sqlite3.Cursor, path: Path) -> Iterator[sqlite3.Row]:
-    """The rows of *cursor*, a read error mapped to the store error for *path*."""
-    while True:
-        try:
-            stored: sqlite3.Row | None = cursor.fetchone()
-        except sqlite3.Error as exc:
-            raise store_error(exc, path) from exc
-        if stored is None:
-            return
-        yield stored
 
 
 def _open_diff(connection: sqlite3.Connection, path: Path, user_version: int) -> StoreView:

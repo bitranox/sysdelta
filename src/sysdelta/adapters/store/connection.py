@@ -92,6 +92,39 @@ def store_error(exc: sqlite3.Error, path: Path) -> SysdeltaError:
     return StoreAccessError(f"{path}: cannot access the store: {exc}")
 
 
+def fetched_rows(cursor: sqlite3.Cursor, path: Path) -> Iterator[sqlite3.Row]:
+    """Yield the rows of *cursor* one at a time, a read error mapped by :func:`store_error`.
+
+    Rows are fetched with ``fetchone`` rather than delegated with ``yield from cursor``: closing a
+    generator that delegates to the cursor closes the cursor too, and a generator kept alive by an
+    exception's traceback is closed only after its reader closed the connection, where closing
+    the cursor raises and Python prints "Exception ignored while closing generator".
+
+    Args:
+        cursor: A cursor that has executed a query.
+        path: The store file the cursor reads, named in a read error.
+
+    Raises:
+        StoreFormatError: The file turned out not to be a SQLite database.
+        StoreAccessError: A row could not be read.
+
+    Example:
+        >>> connection = sqlite3.connect(":memory:")
+        >>> from pathlib import PurePath
+        >>> [tuple(row) for row in fetched_rows(connection.execute("SELECT 1, 2"), PurePath("x"))]
+        [(1, 2)]
+        >>> connection.close()
+    """
+    while True:
+        try:
+            row: sqlite3.Row | None = cursor.fetchone()
+        except sqlite3.Error as exc:
+            raise store_error(exc, path) from exc
+        if row is None:
+            return
+        yield row
+
+
 def bindable(value: object) -> object:
     r"""Return *value* in the form a store binds it: text through ``safe_text``, others unchanged.
 
@@ -582,6 +615,7 @@ __all__ = [
     "create_partial",
     "create_store",
     "discard_partial",
+    "fetched_rows",
     "open_reader",
     "open_writer",
     "other_partials",

@@ -153,6 +153,12 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 - `show` and `export` refuse a `.sddiff` whose change rows name a root that has no row in its
   `roots` table (`StoreFormatError`, "invalid change row: root ... has no roots row", exit 1):
   such rows were left out of the listing, its total and the export without a word.
+- `show`, `export` and `diff` refuse a `.sdsnap` whose entry rows name a `root_id` that has no
+  row in its `roots` table (`StoreFormatError`, "invalid entry row: root_id N has no roots row",
+  exit 1): such entries were left out of the listing, the export and the diff without a word.
+- A `.sdsnap` entry row holding a value it cannot hold is reported as the one `Error:` line. After
+  `show` and `export` the interpreter also printed "Exception ignored while closing generator"
+  and a traceback ("Cannot operate on a closed database").
 - A command whose stdout reader goes away early (`sysdelta show FILE | head -1`) ends with exit
   code 141 and writes nothing to stderr. It printed `Error: [Errno 32] Broken pipe` and
   "Exception ignored while flushing sys.stdout" and ended with exit code 120, also for a
