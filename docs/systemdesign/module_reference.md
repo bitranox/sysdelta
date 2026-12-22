@@ -386,7 +386,10 @@ the directory compared by device and inode, so an output spelled through a symli
 left out too. These names, and the paths `diff` matches its own files by, are compared in
 Unicode composed form (`domain.paths.own_name_key`), so an output a filesystem lists
 decomposed (as HFS+ does) is still the tool's own; every other name is compared as the
-operating system returns it. Such a walk also reports how it spells the output (the root's path joined with
+operating system returns it. An entry whose name equals the given one only after that folding
+is left out only when it is the same file as the skip path (device and inode, links not
+followed, both read when the entry is met): on a filesystem that compares case or Unicode form
+it is a user's file, and it is recorded, a directory with everything below it. Such a walk also reports how it spells the output (the root's path joined with
 the directories below it), and `snap` adds each spelling that differs from the output's own text
 to `self_paths`, so a later `diff`, which compares path text and resolves no link, reports the
 file as `self` too. Before writing, the output is refused (exit 1):
@@ -735,7 +738,8 @@ exists, or that the test replacing it is named below.
   gives one `leftover_partials` warning, right after `output_inside_root`, naming the count of
   all of them and the first three paths; it deletes none (owner decision, 2026-12-22, Q2: keep
   the per-run names, mark and warn). The walker leaves out only the run's own output and its own
-  current partial file, by name and directory identity (`_Walk.is_self_file`), and records every
+  current partial file, by name and directory identity (`_Walk.is_self_file`; a name that
+  matches only case-folded or normalised also by the entry's own identity), and records every
   other partial file inside a root as a normal row (owner decision, 2026-12-22, Q2 again: record
   other partials and group them as self). A directory that cannot be searched gives the same
   code with the error's type. Why: a partial file of a run still writing looks exactly like a
@@ -786,8 +790,12 @@ exists, or that the test replacing it is named below.
   filesystem that lists the decomposed form (HFS+) of the composed name a user typed made
   `snap` record its own output and partial file as rows, warn of its own partial file as a
   leftover, and `diff` report its own output as `added`. Seen: those files are left out and
-  `self`; a user's file whose name differs from the output's only in Unicode form, beside the
-  output, is left out the same way. ASCII names skip the normalisation.
+  `self`. A listed name that differs from the given one in Unicode form or case is left out
+  only when it names the same file (`_names_the_own_file`: device and inode of the entry and of
+  the skip path, links not followed); on a filesystem that keeps the two spellings apart it is a
+  user's file and is recorded (owner decision, 2026-12-22, Q2 again: `snap` leaves out only its
+  own output and its own partial file). ASCII names skip the normalisation. A hard link to the
+  output or its partial file under such a variant name is the same file and is left out too.
 - **`snap` has a `mounts_skipped` notice.** Plan line 171 pins three snap notices. The walker
   reports each directory it does not descend into because it is another filesystem, and `snap`
   warns once (between `signatures_unavailable` and `entry_errors`). Why: a `--system` snapshot

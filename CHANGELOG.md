@@ -74,7 +74,11 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 - `snap` and `diff` recognise their own output and its partial files when a filesystem lists the
   name in another Unicode form than the one given (HFS+ lists `cafe` with a combining accent for a
   composed `-o` name): the names are compared in composed (NFC) form for that recognition only;
-  entries of two snapshots are still paired by their exact names.
+  entries of two snapshots are still paired by their exact names. A listed name that matches the
+  output or its partial file only in that form, or only in case on a case-insensitive root, is
+  left out only when it is the same file: on a filesystem that keeps the spellings apart (a root
+  snapped with `--ignore-case` on Linux, a decomposed name beside a composed one on ext4) it is a
+  user's file or directory and is recorded with everything below it, no longer left out.
 - `snap` lists a directory only if its path still names the directory it recorded (same device
   and inode). A directory replaced while the walk runs, by a symlink or junction to somewhere
   else or by another directory moved into its place, keeps its recorded row with the error

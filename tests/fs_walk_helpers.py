@@ -129,16 +129,47 @@ def decomposed_names_survive(directory: Path) -> bool:
         probe.unlink()
 
 
+def names_fold_case(directory: Path) -> bool:
+    """Whether *directory* finds a file under a name that differs from its own only in case.
+
+    NTFS and a default APFS volume do: there two names that differ only in case are one file,
+    so a test that needs them to be two files has no case to test there, and a test that needs
+    them to be one file has none on a filesystem that compares case.
+    """
+    probe = directory / "probe-Case"
+    probe.write_text("x", encoding="utf-8")
+    try:
+        return (directory / "PROBE-CASE").exists()
+    finally:
+        probe.unlink()
+
+
+def composed_name_finds_decomposed(directory: Path) -> bool:
+    """Whether the composed (NFC) spelling of a name finds a file created decomposed (NFD).
+
+    APFS and HFS+ do, so there the two spellings name one file; ext4, NTFS and a ZFS dataset
+    without ``normalization`` keep them as two files.
+    """
+    probe = directory / ("probe" + chr(0x301))
+    probe.write_text("x", encoding="utf-8")
+    try:
+        return (directory / ("prob" + chr(0xE9))).exists()
+    finally:
+        probe.unlink()
+
+
 __all__ = [
     "INT64_MAX",
     "YEAR_2300_NS",
     "YEAR_2300_SECONDS",
     "YEAR_2400_NS",
+    "composed_name_finds_decomposed",
     "decomposed_names_survive",
     "ignore_boundary",
     "ignore_self_path",
     "make_files",
     "make_junction",
+    "names_fold_case",
     "root_of",
     "set_far_future_mtime_ns",
     "set_far_future_times",

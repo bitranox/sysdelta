@@ -16,10 +16,12 @@ from typing import TYPE_CHECKING
 import pytest
 from fs_walk_helpers import (
     INT64_MAX,
+    composed_name_finds_decomposed,
     decomposed_names_survive,
     ignore_self_path,
     make_files,
     make_junction,
+    names_fold_case,
     root_of,
     set_far_future_times,
     walk_items,
@@ -373,6 +375,9 @@ def test_skip_paths_remove_an_entry(tmp_path: Path) -> None:
 
 @pytest.mark.os_agnostic
 def test_a_skip_path_matches_without_case_on_a_case_insensitive_root(tmp_path: Path) -> None:
+    # On a filesystem that ignores case the file listed as Out.SDSNAP IS the output out.sdsnap.
+    if not names_fold_case(tmp_path):
+        pytest.skip("this filesystem compares case, so Out.SDSNAP is not the output")
     make_files(tmp_path, "Out.SDSNAP", "keep.txt")
 
     records = walk_records(tmp_path, plan=WalkPlan(skip_paths=(str(tmp_path / "out.sdsnap"),)), ignore_case=True)
@@ -383,6 +388,74 @@ def test_a_skip_path_matches_without_case_on_a_case_insensitive_root(tmp_path: P
 
 #: A name a partial file of ``out.sdsnap`` has: ``<output>.<16 hex>.partial``.
 _PARTIAL_NAME = "out.sdsnap.0123456789abcdef.partial"
+
+#: The run's own partial file of ``out.sdsnap`` in the tests of case and Unicode variants.
+_OWN_PARTIAL = "out.sdsnap.fedcba9876543210.partial"
+
+
+@pytest.mark.os_agnostic
+def test_a_case_variant_of_the_output_is_recorded_on_a_case_sensitive_filesystem(tmp_path: Path) -> None:
+    # A root taken as case-insensitive (--ignore-case) on a filesystem that compares case: the
+    # variants are the user's own files, not the run's output or partial file.
+    if names_fold_case(tmp_path):
+        pytest.skip("this filesystem ignores case, so a case variant is the output itself")
+    variant_partial = _OWN_PARTIAL.upper()
+    make_files(tmp_path, "out.sdsnap", _OWN_PARTIAL, "OUT.SDSNAP/inner.txt", variant_partial)
+    skip = (str(tmp_path / "out.sdsnap"), str(tmp_path / _OWN_PARTIAL))
+
+    records = walk_records(tmp_path, plan=WalkPlan(skip_paths=skip), ignore_case=True)
+
+    assert sorted(name for name in records if name.casefold().startswith("out.")) == sorted(
+        ["OUT.SDSNAP", "OUT.SDSNAP/inner.txt", variant_partial]
+    )
+    assert records["OUT.SDSNAP"].kind is EntryKind.DIR
+
+
+@pytest.mark.os_agnostic
+def test_a_case_variant_is_recorded_while_the_output_does_not_exist(tmp_path: Path) -> None:
+    if names_fold_case(tmp_path):
+        pytest.skip("this filesystem ignores case, so a case variant is the output itself")
+    make_files(tmp_path, "OUT.SDSNAP")
+
+    records = walk_records(tmp_path, plan=WalkPlan(skip_paths=(str(tmp_path / "out.sdsnap"),)), ignore_case=True)
+
+    assert "OUT.SDSNAP" in records
+    assert records["OUT.SDSNAP"].kind is EntryKind.FILE
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("variant", ["case", "unicode"])
+def test_a_variant_name_that_is_the_own_file_itself_is_left_out(tmp_path: Path, variant: str) -> None:
+    # A second name of the output (a hard link) stands for what a filesystem that ignores case or
+    # Unicode form gives: a listed name that differs from the given one but names the same file.
+    if variant == "case":
+        if names_fold_case(tmp_path):
+            pytest.skip("this filesystem ignores case, so the second name cannot be made")
+        given, listed = "out.sdsnap", "OUT.SDSNAP"
+    else:
+        if not decomposed_names_survive(tmp_path) or composed_name_finds_decomposed(tmp_path):
+            pytest.skip("this filesystem does not keep composed and decomposed names apart")
+        given, listed = "caf" + chr(0xE9) + ".sdsnap", "cafe" + chr(0x301) + ".sdsnap"
+    make_files(tmp_path, given, "keep.txt")
+    (tmp_path / listed).hardlink_to(tmp_path / given)
+
+    records = walk_records(tmp_path, plan=WalkPlan(skip_paths=(str(tmp_path / given),)), ignore_case=True)
+
+    assert sorted(records) == [".", "keep.txt"]
+
+
+@pytest.mark.os_agnostic
+def test_a_file_that_differs_from_the_output_only_in_unicode_form_is_recorded(tmp_path: Path) -> None:
+    # On a filesystem that keeps the composed and the decomposed spelling apart they are two files.
+    if not decomposed_names_survive(tmp_path) or composed_name_finds_decomposed(tmp_path):
+        pytest.skip("this filesystem does not keep composed and decomposed names apart")
+    nfc, nfd = "caf" + chr(0xE9), "cafe" + chr(0x301)
+    make_files(tmp_path, f"{nfc}.sdsnap", f"{nfc}.{_OWN_PARTIAL[4:]}", f"{nfd}.sdsnap")
+    skip = (str(tmp_path / f"{nfc}.sdsnap"), str(tmp_path / f"{nfc}.{_OWN_PARTIAL[4:]}"))
+
+    records = walk_records(tmp_path, plan=WalkPlan(skip_paths=skip))
+
+    assert [name for name in records if name.startswith("caf")] == [f"{nfd}.sdsnap"]
 
 
 @pytest.mark.os_agnostic
@@ -438,9 +511,12 @@ def test_a_skip_path_spelled_through_a_symlink_still_removes_the_entry(tmp_path:
 
 @pytest.mark.os_agnostic
 def test_an_output_listed_in_decomposed_form_is_left_out_with_its_partial_files(tmp_path: Path) -> None:
-    # The user types the composed (NFC) name; a filesystem may list it decomposed (NFD).
-    if not decomposed_names_survive(tmp_path):
-        pytest.skip("this filesystem normalises file names")
+    # The user types the composed (NFC) name; a filesystem may list it decomposed (NFD). Only
+    # where the composed spelling finds the decomposed file (APFS, HFS+) are the listed files the
+    # output and its partial file; elsewhere they are a user's files and are recorded (see
+    # test_a_file_that_differs_from_the_output_only_in_unicode_form_is_recorded).
+    if not decomposed_names_survive(tmp_path) or not composed_name_finds_decomposed(tmp_path):
+        pytest.skip("on this filesystem the composed name does not find the decomposed file")
     nfc, nfd = "caf" + chr(0xE9), "cafe" + chr(0x301)
     make_files(tmp_path, f"{nfd}.sdsnap", f"{nfd}.sdsnap.0123456789abcdef.partial", "cafe.sdsnap")
     # The skip paths are what snap gives: the output and its own partial file, both as typed.

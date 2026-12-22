@@ -100,7 +100,8 @@ class _SelfFile:
     """A file the walk must leave out: its name and the identity of the directory holding it.
 
     ``name`` is compared (case-folded on a case-insensitive root); ``path`` is the skip path as
-    the plan gives it and ``spelling`` its last part as given, for :func:`_report_self_paths`.
+    the plan gives it and ``spelling`` its last part as given, for :func:`_report_self_paths` and
+    for :func:`_names_the_own_file`, which takes only that exact name without a further look.
     """
 
     name: str
@@ -187,21 +188,27 @@ class _Walk:
         return name.casefold() if self.root.case_insensitive else name
 
     def is_self_file(self, os_path: str) -> bool:
-        """Whether the entry at *os_path* is one of the plan's skip paths, by name and directory identity.
+        """Whether the entry at *os_path* is one of the plan's skip paths, by name and identity.
 
         The skip paths are the run's own output and its own partial file. Any other name, one
         shaped like a partial file of the output (``<output>.<16 hex>.partial``) included, is
         recorded: whoever may write into a root could otherwise hide a file from the snapshot by
         giving it such a name, and a leftover of an earlier run is grouped as ``self`` by ``diff``
         instead. Names are compared by :func:`~sysdelta.domain.paths.own_name_key`, so an output
-        the filesystem lists in another Unicode form than the one the user typed still matches;
-        excludes compare exactly. The directory is looked up only when the name matches, which
-        is rare, so a walk pays one ``stat`` per such entry and nothing for the others.
+        the filesystem lists in another Unicode form or case than the one the user typed still
+        matches; excludes compare exactly. A name that matches only in that folded form is the
+        own file only when it is the same file (:func:`_names_the_own_file`): on a filesystem
+        that compares case or Unicode form it is another file, which is recorded. The directory
+        and the entry are looked up only when the name matches, which is rare, so a walk pays
+        one to three ``stat`` calls per such entry and nothing for the others.
         """
         parent, name = os.path.split(os_path)
         folded = own_name_key(name, case_insensitive=self.root.case_insensitive)
-        candidates = {item.directory for item in self.self_files if item.name == folded}
-        return bool(candidates) and _directory_identity(parent) in candidates
+        matches = [item for item in self.self_files if item.name == folded]
+        if not matches:
+            return False
+        directory = _directory_identity(parent)
+        return any(item.directory == directory and _names_the_own_file(item, name, os_path) for item in matches)
 
     def is_excluded(self, os_path: str, raw_rel: str, *, is_dir: bool) -> bool:
         if self.self_files and self.is_self_file(os_path):
@@ -454,6 +461,31 @@ def _directory_identity(path: str) -> tuple[int, int] | None:
     except OSError:
         return None
     return (result.st_dev, result.st_ino)
+
+
+def _names_the_own_file(item: _SelfFile, listed: str, os_path: str) -> bool:
+    """Whether the entry *listed* at *os_path*, in *item*'s directory, is *item*'s file itself.
+
+    The name the caller gave is the own file by definition. A name that matches only after
+    case folding or Unicode normalisation is the own file only when the entry and the skip path
+    name one file (same device and inode, links not followed): on a filesystem that ignores case
+    or Unicode form they do, elsewhere the entry is a user's file. Both are read at this moment,
+    because the own file may not exist yet, or may be replaced during the run; when either
+    cannot be read, the entry is not the own file and is recorded.
+    """
+    if listed == item.spelling:
+        return True
+    own = _entry_identity(item.path)
+    return own is not None and own == _entry_identity(os_path)
+
+
+def _entry_identity(path: str) -> tuple[int, int] | None:
+    """``(st_dev, st_ino)`` of the entry at *path* itself, a link not followed; None when unreadable."""
+    try:
+        result = os.lstat(path)
+    except OSError:
+        return None
+    return _identity(result)
 
 
 def _self_files(paths: tuple[str, ...], *, case_insensitive: bool) -> tuple[_SelfFile, ...]:
