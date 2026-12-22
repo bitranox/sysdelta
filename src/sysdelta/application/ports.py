@@ -57,7 +57,11 @@ class SnapshotSink(Protocol):
 
 
 class CreateSnapshot(Protocol):
-    """Start a snapshot store at ``output`` (an absolute path), refusing an existing one unless ``force``."""
+    """Start a snapshot store at ``output`` (an absolute path).
+
+    A directory or another non-regular file at ``output`` is refused always, an existing file
+    unless ``force``.
+    """
 
     def __call__(self, output: Path, *, force: bool) -> SnapshotSink: ...
 
@@ -148,10 +152,12 @@ class OpenStore(Protocol):
 
 
 class ExportStore(Protocol):
-    """Write every row of the store at ``source`` to ``output`` in ``fmt``; refuse an existing output unless ``force``.
+    """Write every row of the store at ``source`` to ``output`` in ``fmt``.
 
-    Both paths are absolute. The rows are streamed in the store's own order, hidden diff rows
-    included; kept text content is never written.
+    Both paths are absolute. An output that is ``source`` itself, a directory or another
+    non-regular file is refused always, an existing file unless ``force``. The rows are
+    streamed in the store's own order, hidden diff rows included; kept text content is never
+    written.
     """
 
     def __call__(self, source: Path, output: Path, *, fmt: ExportFormat, force: bool) -> ExportResult: ...

@@ -42,9 +42,15 @@ class SchemaVersionError(StoreFormatError):
 
 
 class StoreAccessError(SysdeltaError):
-    """A store file cannot be created, opened or read.
+    """A store or export file cannot be created, opened, read, written or put in place.
 
-    It wraps a ``sqlite3.Error`` as ``__cause__``, except for an output path that is a directory.
+    ``__cause__`` holds what failed underneath: a ``sqlite3.Error`` from the database, an
+    ``OSError`` from the filesystem (inspecting the output path, creating the partial file,
+    renaming it into place, writing an export; a missing output directory gives
+    ``FileNotFoundError``), or an ``OverflowError`` for an integer beyond 64 bits in a record.
+    A refusal decided without a failing call has no cause: an output that is a directory or not a
+    regular file, an output that is the same file as a source, no free partial-file name, or a
+    snapshot writer used after it was closed or with a root it never added.
     """
 
 

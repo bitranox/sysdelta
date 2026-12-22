@@ -5,8 +5,9 @@ The walk is consumed lazily. File content is read on a thread pool, with at most
 :data:`IN_FLIGHT_TEXT_MAX_BYTES` of text together (see :class:`ReadWindow`). Collected entries
 are written in batches that end at ``batch_rows`` entries or :data:`BATCH_TEXT_MAX_BYTES` of
 kept text, whichever comes first. Memory therefore stays bounded whatever the size of the tree
-and the number of workers: the reads in flight and a batch each hold at most 64 MiB of kept
-text, each kept text below ``keep_text_under``.
+and the number of workers: the reads in flight may keep at most 64 MiB of text together, and a
+batch is written once its kept text reaches 64 MiB, so it holds less than 64 MiB plus the one
+text that closed it (each kept text is below ``keep_text_under``, at most 16 MiB).
 
 Any exception, ``KeyboardInterrupt`` included, stops the workers from taking another file,
 cancels what is queued, discards the partial store and propagates. A file a worker is already
@@ -47,8 +48,9 @@ if TYPE_CHECKING:
     from .models import SnapshotRequest
     from .ports import CreateSnapshot, DescribeRoot, IsInsideRoot, ReadContent, SnapshotSink, WalkFiles
 
-#: The most kept text, in UTF-8 bytes, one batch collects before it is written. With
-#: ``keep_text_under`` up to 16 MiB, ``batch_rows`` such files would otherwise sit in memory.
+#: A batch is written once its kept text reaches this many UTF-8 bytes, so it holds less than
+#: this plus one kept text. With ``keep_text_under`` up to 16 MiB, ``batch_rows`` such files
+#: would otherwise sit in memory.
 BATCH_TEXT_MAX_BYTES: Final = 64 * 1024 * 1024
 
 #: The most kept text, in bytes, the files submitted for reading and not yet collected may hold
@@ -319,8 +321,9 @@ class _RootWalker:
     def _keepable_text(self, record: FileRecord) -> int:
         """The text ``record`` may keep once read: its size when below ``keep_text_under``, else 0.
 
-        A file the reader will skip (over ``max_hash_size``) is still counted: reserving too much
-        only reads fewer files ahead, reserving too little would break the bound.
+        A file over ``max_hash_size`` is counted too: the reader keeps its text all the same. A
+        file that turns out not to be UTF-8 keeps nothing; reserving too much only reads fewer
+        files ahead, reserving too little would break the bound.
         """
         size = record.size
         if self._keep_text_under is None or size is None or size >= self._keep_text_under:

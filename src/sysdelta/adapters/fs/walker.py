@@ -213,8 +213,11 @@ def make_walker(*, device_of: DeviceOf | None = None, list_directory: ListDirect
     def walk(root: RootInfo, *, plan: WalkPlan, on_boundary: Callable[[str], None]) -> Iterator[tuple[str, FileRecord]]:
         """Yield ``(os_path, record)`` for the root and every entry below it the plan keeps.
 
-        A directory's row comes after its own entries, so the root's row (followed if it is a
-        symlink) comes after the entries directly below it. Errors never stop the walk: a
+        A directory's row comes after the rows of its own entries, except the subdirectories
+        it descends into: those are listed later the same way, so their rows and everything
+        below them come after it. So the root's row (followed if it is a symlink) comes after
+        the entries directly below it that are not descended into, and before everything
+        else. Errors never stop the walk: a
         directory that cannot be listed, or whose listing fails part-way, is a row with
         ``error`` set that keeps the entries read before the error; an entry whose stat fails
         is an ``OTHER`` row carrying only its path and error.

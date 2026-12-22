@@ -396,6 +396,18 @@ def test_a_batch_flushes_on_the_text_budget_before_the_row_count() -> None:
 
 
 @pytest.mark.os_agnostic
+def test_a_batch_holds_less_than_its_text_budget_plus_the_text_that_closed_it() -> None:
+    """The budget is tested after the add: the text that reaches it is in the batch too."""
+    batch = RecordBatch(max_rows=100, max_text_bytes=10)
+    text_record = FileRecord(rel_path="t", kind=EntryKind.FILE, text_content="x" * 9)
+
+    full = [batch.add(text_record), batch.add(text_record)]
+
+    assert full == [False, True]
+    assert sum(len(record.text_content or "") for record in batch.take()) == 18
+
+
+@pytest.mark.os_agnostic
 def test_a_batch_counts_text_in_utf8_bytes() -> None:
     batch = RecordBatch(max_rows=100, max_text_bytes=6)
 

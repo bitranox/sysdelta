@@ -27,7 +27,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   CSV (UTF-8 with a byte order mark, formula-like text prefixed with `'`) or JSON Lines; kept
   text content is never exported. Options: `--force`, `--json`.
 - The text `snap` keeps in memory does not grow with `hash_workers`: no more files are read
-  ahead than may keep 64 MiB of text together, beside the 64 MiB a batch holds.
+  ahead than may keep 64 MiB of text together, beside a batch, which is written once its kept
+  text reaches 64 MiB (so it holds less than 64 MiB plus the one text that closed it).
 - `show` and `export` check every column of a diff row as they do for a snapshot row: a damaged
   `.sddiff` (an unknown kind, a non-integer size) stops them with exit 1 and an error naming the
   column.
