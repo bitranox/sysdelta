@@ -283,7 +283,7 @@ class SnapshotWriter:
         self._connection: sqlite3.Connection | None = connection
         self._output = output
         self._partial = partial
-        self._finished = False
+        self._handed_over = False
 
     @property
     def partial_path(self) -> Path:
@@ -381,12 +381,17 @@ class SnapshotWriter:
         """Write *meta* and the root counters, close the file and rename it onto the output.
 
         Without ``force`` a file that appeared at the output after :func:`create_snapshot`
-        checked it is not replaced (see :func:`~sysdelta.adapters.store.connection.put_in_place`);
-        :meth:`abort` then deletes the partial file.
+        checked it is not replaced (see :func:`~sysdelta.adapters.store.connection.put_in_place`).
+        Once the rename is attempted the partial file is no longer this writer's to delete: a
+        refused or failed rename keeps the finished snapshot there and names it in the error,
+        and :meth:`abort` then leaves it. A failure before that (writing the meta) leaves the
+        partial file to :meth:`abort`, which deletes it.
 
         Raises:
-            OutputExistsError: ``force`` is not set and a file appeared at the output.
-            StoreAccessError: The file cannot be written or renamed.
+            OutputExistsError: ``force`` is not set and a file appeared at the output; the
+                message names the kept partial file.
+            StoreAccessError: The file cannot be written, or cannot be renamed (then the message
+                names the kept partial file).
         """
         connection = self._open()
         try:
@@ -397,15 +402,20 @@ class SnapshotWriter:
             raise store_error(exc, self._partial) from exc
         connection.close()
         self._connection = None
+        self._handed_over = True
         put_in_place(self._partial, self._output, what="snapshot")
-        self._finished = True
 
     def abort(self) -> None:
-        """Close the file and delete this writer's partial file; safe to call twice and after ``finish``."""
+        """Close the file and delete this writer's partial file; safe to call twice and after ``finish``.
+
+        After ``finish`` attempted the rename the partial file is not deleted: it was placed,
+        kept with the finished snapshot and named in the error, or already removed by the
+        placement.
+        """
         if self._connection is not None:
             self._connection.close()
             self._connection = None
-        if self._finished:
+        if self._handed_over:
             return
         discard_partial(self._partial)
 

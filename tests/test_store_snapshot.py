@@ -573,7 +573,53 @@ def test_an_output_that_appears_while_the_snapshot_is_written_is_refused_without
     writer.abort()
     assert str(output) in str(caught.value)
     assert output.read_bytes() == b"appeared meanwhile"
-    assert sorted(entry.name for entry in tmp_path.iterdir()) == ["s.sdsnap"]
+    kept = _kept_partial(output)
+    assert f"the finished snapshot is kept as {kept}" in str(caught.value)
+    with open_snapshot(kept) as reader:
+        assert [record.rel_path for _, record in reader.files()] == ["a"]
+
+
+def _kept_partial(output: Path) -> Path:
+    """The one partial file of *output* in its directory; the output itself is the only other entry."""
+    names = sorted(entry.name for entry in output.parent.iterdir())
+    partials = [name for name in names if partial_owner(name) == output.name]
+    assert len(partials) == 1, names
+    assert names == sorted([output.name, partials[0]])
+    return output.with_name(partials[0])
+
+
+@pytest.mark.os_agnostic
+def test_a_failed_rename_with_force_keeps_the_finished_snapshot_and_names_it(tmp_path: Path) -> None:
+    # A directory at the output cannot be replaced by a file on any platform; the rename fails
+    # after the snapshot is complete, as a Windows rename over an output open elsewhere does.
+    output = tmp_path / "s.sdsnap"
+    writer = create_snapshot(output, force=True)
+    writer.add_files(writer.add_root(_root()), [_file("a")])
+    output.mkdir()
+    with pytest.raises(StoreAccessError, match="cannot put the snapshot in place") as caught:
+        writer.finish(_meta())
+    writer.abort()
+    kept = _kept_partial(output)
+    assert f"the finished snapshot is kept as {kept}" in str(caught.value)
+    with open_snapshot(kept) as reader:
+        assert [record.rel_path for _, record in reader.files()] == ["a"]
+
+
+@pytest.mark.os_windows
+def test_a_rename_over_an_output_open_elsewhere_keeps_the_finished_snapshot(tmp_path: Path) -> None:
+    # F13: Python opens a file without FILE_SHARE_DELETE on Windows, so the rename over it is refused.
+    output = tmp_path / "s.sdsnap"
+    output.write_bytes(b"old")
+    writer = create_snapshot(output, force=True)
+    writer.add_files(writer.add_root(_root()), [_file("a")])
+    with output.open("rb"), pytest.raises(StoreAccessError, match="cannot put the snapshot in place") as caught:
+        writer.finish(_meta())
+    writer.abort()
+    assert output.read_bytes() == b"old"
+    kept = _kept_partial(output)
+    assert f"the finished snapshot is kept as {kept}" in str(caught.value)
+    with open_snapshot(kept) as reader:
+        assert [record.rel_path for _, record in reader.files()] == ["a"]
 
 
 @pytest.mark.os_agnostic

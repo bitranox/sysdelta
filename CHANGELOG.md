@@ -37,7 +37,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   or `diff` with exit 78.
 - `snap`, `diff` and `export` write to a partial file of their own (`<output>.<random hex>.partial`,
   created exclusively in the output's directory), rename it into place when complete and delete
-  it on any failure, Ctrl-C included (a failing delete never hides the original error), so two
+  it on any failure before it is complete, Ctrl-C included (a failing delete never hides the
+  original error), so two
   runs on one output never share a file; the file is created with mode 0600 on POSIX, and refuse an output that is a directory or not a
   regular file (even with `--force`); `diff` and `export` also refuse an output that is one of
   their input files.
@@ -79,13 +80,22 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   longer hashed under an inside row.
 - Without `--force`, `snap`, `diff` and `export` no longer replace an output file that appeared
   while they ran (another run's or another program's): the final rename refuses it with
-  `OutputExistsError`, the file stays as it was and the run's partial file is removed. Of two
+  `OutputExistsError`, the file stays as it was and the run's finished partial file is kept and
+  named in the error (next item). Of two
   runs on one output without `--force`, the first to finish keeps the output and the second is
   refused. On a file system without hard links (FAT, exFAT, many SMB shares) the output name is
   checked right before the rename, so only a file created between that check and the rename is
   still replaced. With `--force` the output is replaced as before. A symbolic link at the output
   whose target is missing now counts as an existing output and is refused before the work
   without `--force` (it was replaced before).
+- When only the final rename of `snap`, `diff` or `export` fails or is refused (on Windows an old
+  output open in another program, `--force` or not; an output that appeared during the run,
+  without `--force`), the finished partial file is kept and the error ends with
+  `; the finished <snapshot|diff|export> is kept as <path> (rename it yourself, or delete it)`,
+  so a long run's work is no longer deleted at its last step. The exception type and the exit
+  code (1) are unchanged. The kept file is not removed by any later run; the next `snap` of the
+  same output names it in its `leftover_partials` warning. A failure before the content is
+  complete, or Ctrl-C during the rename, still removes the partial file.
 - A store on a UNC path (`\\server\share\x.sdsnap`, `\\localhost\C$\...`) can be written and
   read: `snap`, `diff`, `show` and `export` failed on it with `StoreAccessError` ("invalid uri
   authority", or "unable to open database file" for `localhost`), because the `file:` URI

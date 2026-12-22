@@ -801,6 +801,34 @@ def _services_walking_with(walker: WalkFiles) -> AppServices:
     return dataclasses.replace(build_testing(), take_snapshot=functools.partial(take_snapshot, ports=ports))
 
 
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(("force", "error_type"), [(True, "StoreAccessError"), (False, "OutputExistsError")])
+def test_a_failed_final_placement_keeps_the_finished_snapshot_and_the_next_run_warns_of_it(
+    cli_runner: CliRunner, tree: Path, output: Path, force: bool, error_type: str
+) -> None:
+    # A directory appears at the output during the walk: the finished snapshot cannot take its
+    # name, with --force (the rename fails) or without (the name is taken). Exit code as before.
+    services = _services_walking_with(_walker_acting_after("a.txt", output.mkdir))
+    args = ("-o", str(output), "--path", str(tree), "--json", *(("--force",) if force else ()))
+
+    failed = _snap(cli_runner, *args, obj=lambda: services)
+
+    assert failed.exit_code == 1, failed.output
+    error = _envelope(failed)["error"]
+    kept = [entry for entry in output.parent.iterdir() if entry.name.startswith("out.sdsnap.")]
+    assert len(kept) == 1
+    assert (error["type"], f"the finished snapshot is kept as {kept[0]}" in error["message"]) == (error_type, True)
+    assert "a.txt" in _records(kept[0])
+
+    output.rmdir()
+    next_run = _snap(cli_runner, "-o", str(output), "--path", str(tree), "--json")
+
+    assert next_run.exit_code == 0, next_run.output
+    assert _codes(next_run) == ["leftover_partials"]
+    assert str(kept[0]) in _envelope(next_run)["warnings"][0]["message"]
+    assert kept[0].exists()
+
+
 def _categories_by_rel_path(diff: Path) -> dict[str, str]:
     connection = sqlite3.connect(diff.as_uri() + "?mode=ro", uri=True)
     try:

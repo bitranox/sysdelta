@@ -12,8 +12,11 @@ without it the first one to finish keeps the output and the later one is refused
 (:func:`put_in_place`), as is any file that appeared at the output during the run. The partial
 file's whole life is kept here for every writer: :func:`write_via_partial` (or, for a writer
 spread over several calls, :func:`create_store`, :func:`put_in_place` and
-:func:`discard_partial`) removes the run's own partial file on any exception, ``KeyboardInterrupt``
-included, and a failing delete never replaces that exception. :func:`refuse_output_among` refuses
+:func:`discard_partial`) removes the run's own partial file on any exception before the content
+is complete, ``KeyboardInterrupt`` included, and a failing delete never replaces that exception.
+Once the content is complete, a refused or failed rename keeps the partial file and names it in
+the error, so the finished work can still be renamed by hand; it is then a leftover like a
+crash's, which the next run of the same output reports. :func:`refuse_output_among` refuses
 an output that is one of the files the run reads. A crash leaves its partial file behind; no run
 removes another's, because a partial file of a run that is still working looks exactly like one
 that a crash left; :func:`other_partials` lists them so a caller can say they are there.
@@ -246,9 +249,9 @@ class PreparedOutput:
     force: bool
 
 
-def _exists_error(output: Path) -> OutputExistsError:
-    """The refusal of an *output* that exists while *force* is not set."""
-    return OutputExistsError(f"{output}: the output file exists (use --force to replace it)")
+def _exists_error(output: Path, *, kept: str = "") -> OutputExistsError:
+    """The refusal of an *output* that exists while *force* is not set; *kept* ends the message."""
+    return OutputExistsError(f"{output}: the output file exists (use --force to replace it){kept}")
 
 
 def prepare_output(output: Path, *, force: bool) -> PreparedOutput:
@@ -441,6 +444,22 @@ def _place_new(partial: Path, output: Path) -> None:
     discard_partial(partial)
 
 
+def _kept_note(partial: Path, what: str) -> str:
+    """The end of a placement error that names the kept *partial*; empty when it is gone.
+
+    A rename that failed because the partial file itself vanished (deleted by someone else)
+    keeps nothing, and the error must not send the user to a file that is not there.
+    """
+    if not os.path.lexists(partial):
+        return ""
+    return f"; the finished {what} is kept as {safe_text(str(partial))} (rename it yourself, or delete it)"
+
+
+def _placement_error(output: Path, exc: OSError, *, partial: Path, what: str) -> StoreAccessError:
+    """The error of a rename onto *output* that failed with *exc*, naming the kept *partial*."""
+    return StoreAccessError(f"{output}: cannot put the {what} in place: {exc}{_kept_note(partial, what)}")
+
+
 def put_in_place(partial: Path, target: PreparedOutput, *, what: str) -> None:
     """Rename the complete partial file *partial* onto the checked output *target*.
 
@@ -448,7 +467,13 @@ def put_in_place(partial: Path, target: PreparedOutput, *, what: str) -> None:
     output after :func:`prepare_output` checked it (another run's, another program's) is not
     replaced: the placement refuses it in the same call that names the file where the platform
     allows that (see ``_place_new`` for the one remaining window, on a file system without hard
-    links). *partial* is left for the caller to discard.
+    links).
+
+    From this call on the caller never discards *partial*: it is placed, kept, or removed here.
+    A refused or failed rename keeps it, because its content is complete and only the last step
+    failed (a Windows rename refused while the old output is open elsewhere, a name taken during
+    the run): the error names it so it can be renamed by hand. Any other exception, a
+    ``KeyboardInterrupt`` included, stops the run, and the partial file is removed here.
 
     Args:
         partial: The written partial file.
@@ -456,8 +481,10 @@ def put_in_place(partial: Path, target: PreparedOutput, *, what: str) -> None:
         what: What the file is (``snapshot``, ``diff``, ``export``), named in the error.
 
     Raises:
-        OutputExistsError: ``target.force`` is not set and an entry is at the output now.
-        StoreAccessError: The rename fails; the ``OSError`` is the ``__cause__``.
+        OutputExistsError: ``target.force`` is not set and an entry is at the output now; the
+            message names the kept partial file.
+        StoreAccessError: The rename fails; the ``OSError`` is the ``__cause__`` and the message
+            names the kept partial file.
     """
     output = target.path
     try:
@@ -467,10 +494,13 @@ def put_in_place(partial: Path, target: PreparedOutput, *, what: str) -> None:
             _place_new(partial, output)
     except FileExistsError as exc:
         if target.force:
-            raise StoreAccessError(f"{output}: cannot put the {what} in place: {exc}") from exc
-        raise _exists_error(output) from exc
+            raise _placement_error(output, exc, partial=partial, what=what) from exc
+        raise _exists_error(output, kept=_kept_note(partial, what)) from exc
     except OSError as exc:
-        raise StoreAccessError(f"{output}: cannot put the {what} in place: {exc}") from exc
+        raise _placement_error(output, exc, partial=partial, what=what) from exc
+    except BaseException:
+        discard_partial(partial)
+        raise
 
 
 def discard_partial(partial: Path) -> None:
@@ -492,9 +522,9 @@ _T = TypeVar("_T")
 def write_via_partial(target: PreparedOutput, write: Callable[[Path], _T], *, what: str) -> _T:
     """Write the output through a partial file of this run: create it, *write*, rename into place.
 
-    On any exception, ``KeyboardInterrupt`` included, the partial file is deleted (see
-    :func:`discard_partial`) and the exception propagates unchanged; so does a refusal of an
-    output that appeared during the run (see :func:`put_in_place`).
+    On any exception from *write*, ``KeyboardInterrupt`` included, the partial file is deleted
+    (see :func:`discard_partial`) and the exception propagates unchanged. A refused or failed
+    rename of the complete file keeps it and names it in the error (see :func:`put_in_place`).
 
     Args:
         target: The output as :func:`prepare_output` checked it.
@@ -506,16 +536,18 @@ def write_via_partial(target: PreparedOutput, write: Callable[[Path], _T], *, wh
         What *write* returned.
 
     Raises:
-        OutputExistsError: ``target.force`` is not set and a file appeared at the output.
-        StoreAccessError: The partial file cannot be created or renamed onto the output.
+        OutputExistsError: ``target.force`` is not set and a file appeared at the output; the
+            complete partial file is kept and named.
+        StoreAccessError: The partial file cannot be created, or cannot be renamed onto the
+            output (then it is kept and named).
     """
     partial = create_partial(target.path)
     try:
         result = write(partial)
-        put_in_place(partial, target, what=what)
     except BaseException:
         discard_partial(partial)
         raise
+    put_in_place(partial, target, what=what)
     return result
 
 

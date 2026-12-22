@@ -42,10 +42,11 @@ class SnapshotSink(Protocol):
     this run, so the walk can leave it out); ``add_root`` returns the root's number (1, 2, ...
     in call order); ``add_files`` stores a batch of entries of that root; ``finish`` writes the
     metadata and puts the file in place; ``abort`` discards everything written so far and may
-    be called twice or after ``finish``. ``leftover_partials`` yields the other partial files of
-    the same output found in its directory, each a leftover of a run that stopped or the file of
-    a run still writing; it removes none and raises ``OSError`` when the directory cannot be
-    listed to the end.
+    be called twice or after ``finish``. When ``finish`` fails only at putting the complete file
+    in place, the file is kept and named in the error, and ``abort`` leaves it.
+    ``leftover_partials`` yields the other partial files of the same output found in its
+    directory, each a leftover of a run that stopped or the file of a run still writing; it
+    removes none and raises ``OSError`` when the directory cannot be listed to the end.
     """
 
     @property

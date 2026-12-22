@@ -216,7 +216,7 @@ in the interpreter's own exit flush. A run that already failed keeps its code wh
 last flush meets the gone reader.
 Ctrl+C ends a command with exit code 1 and `Abort:` on stderr, not the 130 of the interrupt
 mapping (an open question, see "Departures from the P1 plan"); the partial output file is
-removed. A file a worker thread is reading when Ctrl+C arrives is given up after the chunk in
+removed, also when the interrupt arrives during the final rename. A file a worker thread is reading when Ctrl+C arrives is given up after the chunk in
 progress (`read_chunk_bytes`), so the interrupt takes effect after at most one more chunk per
 worker, whatever the size of the file.
 
@@ -332,12 +332,19 @@ The demo runs lib_log_rich's own demo runtime: it does not read the configuratio
 
 `snap`, `diff` and `export` make every path they receive absolute (`os.path.abspath`, no symlink
 followed), write to a partial file of their own, `<output>.<random hex>.partial`, created
-exclusively in the output's directory, and rename it onto the output only when complete; on any
-failure only that partial file is removed and an earlier output stays as it was. Two runs on one
-output each write their own partial file. With `--force` the last rename wins. Without it the
+exclusively in the output's directory, and rename it onto the output only when complete; on a
+failure before the content is complete (Ctrl+C included) only that partial file is removed and
+an earlier output stays as it was. When only the final rename fails or is refused, the complete
+partial file is kept and the error names its path (in the `safe_text` form), so the finished
+work can be renamed onto the output by hand; the exit code is the one the error has anyway
+(1). The kept file is a partial file like a crashed run's: nothing removes it, and the next
+`snap` of that output names it in its `leftover_partials` warning. Two runs on one
+output each write their own partial file. With `--force` the last rename wins, and a rename
+that fails (on Windows, an old output open in another program; a directory that appeared at
+the output) ends with `StoreAccessError`. Without `--force` the
 rename never replaces a file that appeared at the output during the run (another run's, another
 program's): it is refused with `OutputExistsError` (exit 1), that file stays as it was and the
-partial file is removed, so of two runs the first to finish keeps the output. The refusal is
+finished partial file is kept and named, so of two runs the first to finish keeps the output. The refusal is
 part of the placement itself: on Windows the move does not replace an existing name, on POSIX
 the file gets the output name by `link`, which refuses a taken name, and then loses its partial
 name. On a file system without hard links (FAT, exFAT, many SMB shares) `link` fails; there the
@@ -771,8 +778,20 @@ exists, or that the test replacing it is named below.
   on Windows, and a check followed by a rename where the filesystem has no hard links. Why:
   plan line 1644 ("an existing file with `OutputExistsError` unless force") cannot hold for a
   file created after the check before the work. Seen: such a run ends with `OutputExistsError`
-  and removes its partial file; a dangling symbolic link at the output is refused without
-  `--force` before the work starts.
+  and keeps its finished partial file (next item); a dangling symbolic link at the output is
+  refused without `--force` before the work starts.
+- **A refused or failed final placement keeps the finished file.** Plan lines 1365-1367 and
+  1647: after any failure neither the output nor the partial file remains. When only the rename
+  onto the output fails (a Windows rename refused while the old output is open elsewhere, a
+  directory at the output) or is refused (an output that appeared during the run, without
+  `--force`), `snap`, `diff` and `export` keep the complete partial file and end the error
+  message with `; the finished <snapshot|diff|export> is kept as <path> (rename it yourself, or
+  delete it)` (owner decision, 2026-12-22, Q12 first part: keep the complete partial). A
+  failure before the content is complete, or a Ctrl+C during the rename, still removes it, and a
+  partial file that vanished before the rename is not named. Why: a long run's work was lost at
+  its last step, and only the rename failed. Seen: the error names a file that stays beside the
+  output until the user renames or deletes it, and the next `snap` of that output warns of it as
+  `leftover_partials`; the exception type and exit code are unchanged.
 - **A UNC output is opened through a URI SQLite accepts.** Plan line 145:
   `sqlite3.connect(path.as_uri(), uri=True)`. The URI is still built by `Path.as_uri()`, and an
   authority in it (`file://server/share/x.sdsnap`) is moved into the path behind an empty one
@@ -860,7 +879,6 @@ owner decides; the code does what the plan says unless a departure above says ot
   `-o out.sdsnap` on such a root and is `self` in `diff`, but no warning names it. The output's
   directory has no case rule of its own: it need not lie in any root.
 - `snap` writes INFO log lines on stderr beside its `Warning:` and `Error:` lines.
-- On Windows a failed final rename deletes the finished snapshot.
 - A directory that cannot be listed still turns its children into `deleted` (or `added`) rows
   in a later diff; `diff` warns with `entry_errors` (above), but the rows keep that category.
 - These have no notice of their own: an owner name that cannot be resolved (`metadata` rows), a
