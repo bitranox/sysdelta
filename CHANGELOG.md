@@ -238,4 +238,7 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   line (`Snapshot failed`) beside the `Error:` line; that record is now INFO. `info`, `hello`,
   `config-deploy` and `config-generate-examples` no longer print their INFO lines by default
   either. `LOG_CONSOLE_LEVEL=INFO` or `--set lib_log_rich.console_level=INFO` brings them all
-  back.
+  back. A refused logging setting (a `[lib_log_rich]` value or a `LOG_*` variable lib_log_rich
+  does not accept) keeps the level at `WARNING` too: `show` and `export`, which run on with such
+  a setting, write no INFO line then, while a valid `LOG_CONSOLE_LEVEL` beside a refused section
+  value still applies.

@@ -23,11 +23,14 @@ from typing import TYPE_CHECKING
 
 import lib_log_rich.runtime
 import pytest
+import tomllib
 from isolated_cli import APP_PREFIX, run_isolated_cli
 from lib_layered_config import Config
 
 from sysdelta import __init__conf__
+from sysdelta.adapters.config.loader import get_default_config_path
 from sysdelta.adapters.logging.setup import (
+    BUNDLED_CONSOLE_LEVEL,
     InvalidLoggingConfigError,
     check_logging_config,
     init_logging,
@@ -438,18 +441,31 @@ def test_every_log_variable_comes_back_even_when_the_default_start_fails(monkeyp
 
 # ------------------------------------------------------------------ which LOG_* variables the fallback keeps
 
+
+@pytest.mark.os_agnostic
+def test_the_fallback_console_level_is_the_bundled_one() -> None:
+    """The fallback reads no configuration, so its constant must say what ``90-logging.toml`` says."""
+    bundled = get_default_config_path().parent / "defaultconfig.d" / "90-logging.toml"
+
+    with bundled.open("rb") as handle:
+        section = tomllib.load(handle)["lib_log_rich"]
+
+    assert section["console_level"] == BUNDLED_CONSOLE_LEVEL
+
+
 _INFO_LINE = "Displaying package information"
+_WARNING_LINE = "Executing intentional failure command"
 _REFUSED_SECTION = ("--set", "lib_log_rich.rate_limit=100:60")
 
 
 @pytest.mark.os_agnostic
 def test_a_valid_log_variable_is_still_honoured_when_the_logging_section_is_refused(tmp_path: Path) -> None:
     """Only a refused ``LOG_*`` variable is a reason to start without them; a refused section is not."""
-    shown = _run(tmp_path, *_REFUSED_SECTION, "info")
-    quieted = _run(tmp_path, *_REFUSED_SECTION, "info", env={"LOG_CONSOLE_LEVEL": "error"})
+    shown = _run(tmp_path, *_REFUSED_SECTION, "info", env={"LOG_CONSOLE_LEVEL": "info"})
+    quieted = _run(tmp_path, *_REFUSED_SECTION, "info")
 
-    # Premise: the fallback starts at lib_log_rich's own default level (INFO, not the bundled
-    # WARNING: it reads no configuration), so it shows info's INFO line.
+    # The fallback starts at the bundled level (WARNING), which hides info's INFO line; only the
+    # valid LOG_CONSOLE_LEVEL asking for INFO brings it back.
     assert shown.returncode == 0, shown.stderr
     assert _INFO_LINE in shown.stderr, shown.stderr
     assert quieted.returncode == 0, quieted.stderr
@@ -459,11 +475,17 @@ def test_a_valid_log_variable_is_still_honoured_when_the_logging_section_is_refu
 @pytest.mark.os_agnostic
 @pytest.mark.parametrize("section", [(), _REFUSED_SECTION], ids=["variable-alone", "with-refused-section"])
 def test_a_refused_log_variable_is_hidden_and_the_fallback_still_logs(tmp_path: Path, section: tuple[str, ...]) -> None:
-    """The defaults start without every ``LOG_*`` variable, and std logging still reaches the console."""
+    """The defaults start without every ``LOG_*`` variable, and std logging still reaches the console.
+
+    The fallback logs at the bundled level (WARNING), so ``fail``'s WARNING record is the probe
+    that std logging still reaches the console, and info's INFO line stays hidden.
+    """
     result = _run(tmp_path, *section, "info", env={"LOG_CONSOLE_LEVEL": "bogus"})
+    failed = _run(tmp_path, *section, "fail", env={"LOG_CONSOLE_LEVEL": "bogus"})
 
     assert result.returncode == 0, result.stderr
-    assert _INFO_LINE in result.stderr, result.stderr
+    assert _INFO_LINE not in result.stderr, result.stderr
+    assert _WARNING_LINE in failed.stderr, failed.stderr
 
 
 # ------------------------------------------------------------------ logging reads the .env the configuration read

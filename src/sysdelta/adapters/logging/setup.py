@@ -26,7 +26,7 @@ import os
 from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Final, cast
 
 import lib_log_rich
 import lib_log_rich.runtime
@@ -136,6 +136,10 @@ class InvalidLoggingConfigError(ConfigurationError):
 
 #: The variables lib_log_rich reads itself; the only lines of a ``.env`` logging takes.
 _LOG_VARIABLE_PREFIX = "LOG_"
+#: The ``console_level`` of the bundled ``90-logging.toml``. Logging started on a refused setting
+#: reads no configuration, so it takes this one, never lib_log_rich's own INFO: a refused setting
+#: must not bring back the INFO lines the bundled level turns off. A test pins it to the file.
+BUNDLED_CONSOLE_LEVEL: Final = "WARNING"
 #: The provenance layer name lib_layered_config gives the values it read from a ``.env``.
 _DOTENV_LAYER = "dotenv"
 
@@ -325,20 +329,22 @@ def log_variables_hidden() -> Generator[None]:
 
 
 def _start_default_logging() -> None:
-    """Start lib_log_rich with its own defaults; without the ``LOG_*`` variables only if needed.
+    """Start lib_log_rich with its own defaults at the bundled console level; without ``LOG_*`` only if needed.
 
-    Its own defaults, not the bundled ``90-logging.toml``: no configuration is read here, so the
-    console level is lib_log_rich's INFO rather than the bundled WARNING. lib_log_rich reads the
-    ``LOG_*`` variables from the environment on every init. When the refused setting came from
-    the ``[lib_log_rich]`` section, the defaults start with them and
-    a valid ``LOG_CONSOLE_LEVEL`` still applies. When one of them is the refused setting, that
-    start is refused again, and only then do the defaults start with every ``LOG_*`` hidden.
+    Its own defaults, not the bundled ``90-logging.toml``: no configuration is read here. Only the
+    console level is the bundled one (:data:`BUNDLED_CONSOLE_LEVEL`, WARNING), not lib_log_rich's
+    INFO. lib_log_rich reads the ``LOG_*`` variables from the environment on every init, and they
+    win over the level given here. When the refused setting came from the ``[lib_log_rich]``
+    section, the defaults start with them and a valid ``LOG_CONSOLE_LEVEL`` still applies. When
+    one of them is the refused setting, that start is refused again, and only then do the
+    defaults start with every ``LOG_*`` hidden.
     """
+    defaults = Config({"lib_log_rich": {"console_level": BUNDLED_CONSOLE_LEVEL}}, {})
     try:
-        lib_log_rich.runtime.init(_build_runtime_config(Config({}, {})))
+        lib_log_rich.runtime.init(_build_runtime_config(defaults))
     except ValueError:  # pydantic's ValidationError is a ValueError
         with log_variables_hidden():
-            lib_log_rich.runtime.init(_build_runtime_config(Config({}, {})))
+            lib_log_rich.runtime.init(_build_runtime_config(defaults))
 
 
 def init_logging(config: Config, *, dotenv_path: str | None = None) -> None:
@@ -362,7 +368,7 @@ def init_logging(config: Config, *, dotenv_path: str | None = None) -> None:
     Raises:
         InvalidLoggingConfigError: The ``[lib_log_rich]`` section or a ``LOG_*`` variable holds
             a value lib_log_rich refuses. Logging is started anyway, with lib_log_rich's own
-            defaults (console level INFO) and the ``LOG_*`` variables (every one of them ignored
+            defaults at the bundled console level (WARNING) and the ``LOG_*`` variables (every one of them ignored
             if the defaults are refused with them too), so the caller can record the failure and
             run the commands that do not read the configuration. Only the first call can raise: logging is running after
             it, so a later call returns at once, also with the same refused configuration.
@@ -462,6 +468,7 @@ def _section(config: Config) -> object:
 
 
 __all__ = [
+    "BUNDLED_CONSOLE_LEVEL",
     "InvalidLoggingConfigError",
     "LoggingConfigModel",
     "check_logging_config",

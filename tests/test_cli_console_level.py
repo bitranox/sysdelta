@@ -101,3 +101,43 @@ def test_asking_for_info_brings_the_log_lines_back(tmp_path: Path, args: tuple[s
     assert refused.returncode == 1, refused.stderr
     assert _FAILED in refused.stderr, refused.stderr
     assert "[INFO]" in next(line for line in refused.stderr.splitlines() if _FAILED in line)
+
+
+_SHOWING = "Showing a store"
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("args", "env"),
+    [
+        ((), {"LOG_CONSOLE_LEVEL": "bogus"}),
+        (("--set", "lib_log_rich.console_level=bogus"), {}),
+    ],
+    ids=["log-variable", "section"],
+)
+def test_a_refused_logging_setting_keeps_the_bundled_level(
+    tmp_path: Path, args: tuple[str, ...], env: dict[str, str]
+) -> None:
+    """Logging restarted on a refused setting logs at WARNING too, so ``show`` writes no INFO line."""
+    _tree(tmp_path)
+    taken = run_isolated_cli(tmp_path, "snap", "-o", "s.sdsnap", "--path", "tree")
+
+    shown = run_isolated_cli(tmp_path, *args, "show", "s.sdsnap", env=env)
+
+    assert taken.returncode == 0, taken.stderr
+    assert shown.returncode == 0, shown.stderr
+    assert _foreign_lines(shown) == []
+
+
+@pytest.mark.os_agnostic
+def test_a_valid_log_variable_still_applies_when_the_section_is_refused(tmp_path: Path) -> None:
+    _tree(tmp_path)
+    taken = run_isolated_cli(tmp_path, "snap", "-o", "s.sdsnap", "--path", "tree")
+
+    shown = run_isolated_cli(
+        tmp_path, "--set", "lib_log_rich.console_level=bogus", "show", "s.sdsnap", env={"LOG_CONSOLE_LEVEL": "INFO"}
+    )
+
+    assert taken.returncode == 0, taken.stderr
+    assert shown.returncode == 0, shown.stderr
+    assert _SHOWING in shown.stderr, shown.stderr

@@ -44,7 +44,7 @@ moves or removes a module, a CLI option or a public name.
   - `diff.py`  -  `diff_snapshots`: pairs two snapshots by root label and `match_key` and writes the `.sddiff` store
   - `view.py`  -  `open_store`: rows of a snapshot or a diff as mappings of the pinned columns, filtered by a `RowQuery`
   - `export.py`  -  `export_store`: every row of a store to CSV or JSON Lines
-- `src/sysdelta/adapters/logging/setup.py`  -  lib_log_rich initialization; takes only the `LOG_*` lines of a `.env`, and raises `InvalidLoggingConfigError` for a refused `[lib_log_rich]` value or `LOG_*` variable, after starting logging with lib_log_rich's own defaults (console level INFO; and without the `LOG_*` variables only when one of them is refused); `check_logging_config` refuses another configuration's logging settings through lib_log_rich's `validate_config`, without touching the running runtime; `run_logdemo` runs lib_log_rich's demo and raises `InvalidLoggingConfigError` for a `LOG_*` variable the demo refuses
+- `src/sysdelta/adapters/logging/setup.py`  -  lib_log_rich initialization; takes only the `LOG_*` lines of a `.env`, and raises `InvalidLoggingConfigError` for a refused `[lib_log_rich]` value or `LOG_*` variable, after starting logging with lib_log_rich's own defaults at the bundled console level (`BUNDLED_CONSOLE_LEVEL`, WARNING, pinned to `90-logging.toml` by a test; and without the `LOG_*` variables only when one of them is refused); `check_logging_config` refuses another configuration's logging settings through lib_log_rich's `validate_config`, without touching the running runtime; `run_logdemo` runs lib_log_rich's demo and raises `InvalidLoggingConfigError` for a `LOG_*` variable the demo refuses
 - `src/sysdelta/adapters/cli/`  -  CLI adapter package:
   - `__init__.py`  -  Public facade
   - `constants.py`  -  Shared constants
@@ -98,7 +98,7 @@ moves or removes a module, a CLI option or a public name.
 - `tests/test_cache_effectiveness.py`  -  Configuration loading returns consistent (cached) results
 - `tests/test_cli_config.py`  -  `config`, `config-deploy`, `config-generate-examples` commands
 - `tests/test_cli_config_errors.py`  -  A configuration that cannot be loaded: who reports it, and who still runs
-- `tests/test_cli_console_level.py`  -  At the bundled console level `snap`, `diff`, `show` and `export` write only `Warning:` and `Error:` lines on stderr; INFO brings their log lines back
+- `tests/test_cli_console_level.py`  -  At the bundled console level `snap`, `diff`, `show` and `export` write only `Warning:` and `Error:` lines on stderr; INFO brings their log lines back; a refused logging setting keeps the bundled level
 - `tests/test_cli_core.py`  -  Traceback, main entry, help, hello, fail, info, unknown command
 - `tests/test_cli_diff.py`  -  `diff` through the real CLI on snapshots the real `snap` took
 - `tests/test_cli_docstring_examples.py`  -  Runs the doctest in every command callback's docstring
@@ -997,8 +997,10 @@ exists, or that the test replacing it is named below.
   INFO lines by default either; `logdemo` builds its own runtime and is unchanged.
   `LOG_CONSOLE_LEVEL=INFO` or `--set lib_log_rich.console_level=INFO` brings every INFO line
   back, the `... failed` records included. A refused `[lib_log_rich]` section or `LOG_*`
-  variable starts logging with lib_log_rich's own defaults (INFO), as before; the four commands
-  read the configuration and stop with exit 78 then.
+  variable starts logging with lib_log_rich's own defaults at the same bundled level (WARNING),
+  a valid `LOG_CONSOLE_LEVEL` still winning over it, so a refused setting never brings back the
+  INFO lines this decision turned off; `snap` and `diff` read the configuration and stop with
+  exit 78 then, while `show` and `export` run on and write no INFO line.
 
 ### Lint
 
