@@ -403,7 +403,7 @@ def _write(connection: sqlite3.Connection, request: DiffRequest, inputs: _Inputs
 
 def _write_output(request: DiffRequest, inputs: _Inputs) -> dict[_TallyKey, int]:
     """Write the diff to its own partial file and rename it onto the output; nothing is left on failure."""
-    prepare_output(request.output, force=request.force)
+    target = prepare_output(request.output, force=request.force)
 
     def write(partial: Path) -> dict[_TallyKey, int]:
         connection = create_store(partial, _SCHEMA)
@@ -414,7 +414,7 @@ def _write_output(request: DiffRequest, inputs: _Inputs) -> dict[_TallyKey, int]
         finally:
             connection.close()
 
-    return write_via_partial(request.output, write, what="diff")
+    return write_via_partial(target, write, what="diff")
 
 
 def diff_snapshots(request: DiffRequest) -> DiffResult:

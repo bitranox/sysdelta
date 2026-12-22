@@ -518,6 +518,34 @@ def test_force_replaces_an_existing_output(tmp_path: Path) -> None:
 
 
 @pytest.mark.os_agnostic
+def test_an_output_that_appears_while_the_snapshot_is_written_is_refused_without_force(tmp_path: Path) -> None:
+    # The check before the walk cannot see a file that another program or run creates later:
+    # finish must not replace it either.
+    output = tmp_path / "s.sdsnap"
+    writer = create_snapshot(output, force=False)
+    writer.add_files(writer.add_root(_root()), [_file("a")])
+    output.write_bytes(b"appeared meanwhile")
+    with pytest.raises(OutputExistsError, match="--force") as caught:
+        writer.finish(_meta())
+    writer.abort()
+    assert str(output) in str(caught.value)
+    assert output.read_bytes() == b"appeared meanwhile"
+    assert sorted(entry.name for entry in tmp_path.iterdir()) == ["s.sdsnap"]
+
+
+@pytest.mark.os_agnostic
+def test_force_replaces_an_output_that_appears_while_the_snapshot_is_written(tmp_path: Path) -> None:
+    output = tmp_path / "s.sdsnap"
+    writer = create_snapshot(output, force=True)
+    writer.add_files(writer.add_root(_root()), [_file("a")])
+    output.write_bytes(b"appeared meanwhile")
+    writer.finish(_meta())
+    with open_snapshot(output) as reader:
+        assert [record.rel_path for _, record in reader.files()] == ["a"]
+    assert sorted(entry.name for entry in tmp_path.iterdir()) == ["s.sdsnap"]
+
+
+@pytest.mark.os_agnostic
 def test_a_text_file_is_not_a_snapshot(tmp_path: Path) -> None:
     path = tmp_path / "notes.sdsnap"
     path.write_text("this is plain text, not a database\n" * 50, encoding="utf-8")

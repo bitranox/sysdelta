@@ -1,9 +1,9 @@
 """Two ``python -m sysdelta`` processes writing the same output at the same time.
 
 Each writer works on a partial file of its own and renames it onto the output at the end, so
-whichever finishes last wins and the output is always one complete store. The argv lists are
-literals with paths relative to the working directory: ruff's S603 accepts a subprocess argv only
-when every element is a literal or ``sys.executable``.
+with ``--force`` whichever finishes last wins and the output is always one complete store. The
+argv lists are literals with paths relative to the working directory: ruff's S603 accepts a
+subprocess argv only when every element is a literal or ``sys.executable``.
 """
 
 from __future__ import annotations

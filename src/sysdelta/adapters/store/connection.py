@@ -5,7 +5,9 @@ Every connection is opened through a ``file:`` URI built by ``Path.as_uri()``, s
 A writer runs without a rollback journal and without syncs: a store is written to a partial
 file of its own and only renamed into place once it is complete. :func:`create_partial` makes
 that file under a name no other run uses, so two runs writing the same output never touch each
-other's file, and whichever renames last leaves its complete store at the output. The partial
+other's file. With ``--force`` whichever renames last leaves its complete store at the output;
+without it the first one to finish keeps the output and the later one is refused
+(:func:`put_in_place`), as is any file that appeared at the output during the run. The partial
 file's whole life is kept here for every writer: :func:`write_via_partial` (or, for a writer
 spread over several calls, :func:`create_store`, :func:`put_in_place` and
 :func:`discard_partial`) removes the run's own partial file on any exception, ``KeyboardInterrupt``
@@ -27,6 +29,7 @@ import secrets
 import sqlite3
 import stat
 import sys
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, TypeVar
 
 from ...domain.errors import OutputExistsError, StoreAccessError, StoreFormatError, SysdeltaError
@@ -190,16 +193,45 @@ def _existing_mode(output: Path) -> int | None:
         raise StoreAccessError(f"{output}: cannot inspect the output path: {exc}") from exc
 
 
-def prepare_output(output: Path, *, force: bool) -> None:
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PreparedOutput:
+    """An output path that :func:`prepare_output` checked, with the *force* it was checked under.
+
+    The final placement (:func:`put_in_place`, :func:`write_via_partial`) takes this record
+    rather than a path and a flag, so it refuses or replaces under the same *force* as the
+    check before the work: a writer cannot hand one value to the check and another to the
+    rename.
+
+    Attributes:
+        path: Absolute path of the file put in place on success.
+        force: Whether a file at *path* may be replaced.
+    """
+
+    path: Path
+    force: bool
+
+
+def _exists_error(output: Path) -> OutputExistsError:
+    """The refusal of an *output* that exists while *force* is not set."""
+    return OutputExistsError(f"{output}: the output file exists (use --force to replace it)")
+
+
+def prepare_output(output: Path, *, force: bool) -> PreparedOutput:
     """Refuse an unusable *output* before anything is written.
 
     The checks run in this order, each before anything is created or replaced: *output* is a
     directory; *output* exists and is not a regular file (a device node, a FIFO, a socket),
-    with or without *force*; *output* exists and *force* is not set.
+    with or without *force*; *output* exists, a symbolic link whose target is missing
+    included, and *force* is not set. The last check counts a dangling link because the
+    final placement without *force* refuses any name that is taken, so the refusal comes
+    here, before the work, rather than after it.
 
     Args:
         output: Absolute path of the file the caller will put in place on success.
         force: Whether an existing regular file at *output* may be replaced.
+
+    Returns:
+        The checked output, for the final placement.
 
     Raises:
         StoreAccessError: *output* is a directory or not a regular file, or cannot be
@@ -212,8 +244,9 @@ def prepare_output(output: Path, *, force: bool) -> None:
             raise StoreAccessError(f"{output}: the output path is a directory")
         if not stat.S_ISREG(mode):
             raise StoreAccessError(f"{output}: the output path exists and is not a regular file")
-        if not force:
-            raise OutputExistsError(f"{output}: the output file exists (use --force to replace it)")
+    if not force and (mode is not None or output.is_symlink()):
+        raise _exists_error(output)
+    return PreparedOutput(path=output, force=force)
 
 
 def partial_name(output: Path) -> str:
@@ -306,19 +339,69 @@ def create_store(partial: Path, schema: str) -> sqlite3.Connection:
     return connection
 
 
-def put_in_place(partial: Path, output: Path, *, what: str) -> None:
-    """Rename the complete partial file *partial* onto *output*.
+def _refuse_taken(output: Path) -> None:
+    """Raise ``FileExistsError`` when any directory entry, a dangling link included, is at *output*."""
+    try:
+        os.lstat(output)
+    except FileNotFoundError:
+        return
+    raise FileExistsError(f"{output}: the name is taken")
+
+
+def _place_new(partial: Path, output: Path) -> None:
+    """Give *partial* the name *output* only while no entry has that name; ``FileExistsError`` if one has.
+
+    Windows: ``Path.rename`` (``os.rename``) does not pass ``MOVEFILE_REPLACE_EXISTING``, so
+    the move itself refuses an existing target. POSIX: ``rename`` always replaces and the standard library has
+    no ``RENAME_NOREPLACE``, so the file gets its second name by ``link``, which refuses an
+    existing one in the same call, and loses the partial name afterwards. A file system
+    without hard links (FAT, exFAT, many SMB shares) refuses the ``link``; there the name is
+    checked and then renamed onto, and an entry created between the two is replaced. A failing
+    delete of the partial name after the ``link`` is ignored: the output is complete and in
+    place, and the partial name stays behind like a crash's leftover.
+    """
+    if sys.platform == "win32":
+        partial.rename(output)
+        return
+    try:
+        os.link(partial, output)
+    except FileExistsError:
+        raise
+    except OSError:
+        _refuse_taken(output)
+        partial.rename(output)
+        return
+    discard_partial(partial)
+
+
+def put_in_place(partial: Path, target: PreparedOutput, *, what: str) -> None:
+    """Rename the complete partial file *partial* onto the checked output *target*.
+
+    With ``target.force`` an existing file is replaced. Without it, a file that appeared at the
+    output after :func:`prepare_output` checked it (another run's, another program's) is not
+    replaced: the placement refuses it in the same call that names the file where the platform
+    allows that (see ``_place_new`` for the one remaining window, on a file system without hard
+    links). *partial* is left for the caller to discard.
 
     Args:
         partial: The written partial file.
-        output: The file it replaces.
+        target: The output as :func:`prepare_output` checked it.
         what: What the file is (``snapshot``, ``diff``, ``export``), named in the error.
 
     Raises:
+        OutputExistsError: ``target.force`` is not set and an entry is at the output now.
         StoreAccessError: The rename fails; the ``OSError`` is the ``__cause__``.
     """
+    output = target.path
     try:
-        partial.replace(output)
+        if target.force:
+            partial.replace(output)
+        else:
+            _place_new(partial, output)
+    except FileExistsError as exc:
+        if target.force:
+            raise StoreAccessError(f"{output}: cannot put the {what} in place: {exc}") from exc
+        raise _exists_error(output) from exc
     except OSError as exc:
         raise StoreAccessError(f"{output}: cannot put the {what} in place: {exc}") from exc
 
@@ -339,14 +422,15 @@ def discard_partial(partial: Path) -> None:
 _T = TypeVar("_T")
 
 
-def write_via_partial(output: Path, write: Callable[[Path], _T], *, what: str) -> _T:
-    """Write *output* through a partial file of this run: create it, *write*, rename into place.
+def write_via_partial(target: PreparedOutput, write: Callable[[Path], _T], *, what: str) -> _T:
+    """Write the output through a partial file of this run: create it, *write*, rename into place.
 
     On any exception, ``KeyboardInterrupt`` included, the partial file is deleted (see
-    :func:`discard_partial`) and the exception propagates unchanged.
+    :func:`discard_partial`) and the exception propagates unchanged; so does a refusal of an
+    output that appeared during the run (see :func:`put_in_place`).
 
     Args:
-        output: Absolute path of the file to put in place.
+        target: The output as :func:`prepare_output` checked it.
         write: Writes the complete content into the empty partial file it is given and returns
             what the caller reports; every handle on the file is closed when it returns.
         what: What the file is, named in the rename error.
@@ -355,12 +439,13 @@ def write_via_partial(output: Path, write: Callable[[Path], _T], *, what: str) -
         What *write* returned.
 
     Raises:
-        StoreAccessError: The partial file cannot be created or renamed onto *output*.
+        OutputExistsError: ``target.force`` is not set and a file appeared at the output.
+        StoreAccessError: The partial file cannot be created or renamed onto the output.
     """
-    partial = create_partial(output)
+    partial = create_partial(target.path)
     try:
         result = write(partial)
-        put_in_place(partial, output, what=what)
+        put_in_place(partial, target, what=what)
     except BaseException:
         discard_partial(partial)
         raise
@@ -393,6 +478,7 @@ def refuse_output_among(output: Path, sources: Sequence[Path], *, message: str) 
 __all__ = [
     "CACHE_SIZE_KIB",
     "PARTIAL_SUFFIX",
+    "PreparedOutput",
     "bindable",
     "create_partial",
     "create_store",

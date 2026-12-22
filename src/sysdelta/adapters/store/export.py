@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, Final, assert_never, cast
 from ...application.models import DIFF_COLUMNS, SNAPSHOT_COLUMNS, ExportResult, RowQuery
 from ...domain.enums import ExportFormat, StoreKind
 from ...domain.errors import StoreAccessError
-from .connection import prepare_output, refuse_output_among, write_via_partial
+from .connection import PreparedOutput, prepare_output, refuse_output_among, write_via_partial
 from .view import open_store
 
 if TYPE_CHECKING:
@@ -102,16 +102,16 @@ def _write(partial: Path, view: StoreView, fmt: ExportFormat) -> int:
     assert_never(fmt)
 
 
-def _write_output(output: Path, view: StoreView, fmt: ExportFormat) -> int:
-    """Write to a partial file of this run and rename it onto *output*; nothing is left on failure."""
+def _write_output(target: PreparedOutput, view: StoreView, fmt: ExportFormat) -> int:
+    """Write to a partial file of this run and rename it onto *target*; nothing is left on failure."""
 
     def write(partial: Path) -> int:
         try:
             return _write(partial, view, fmt)
         except OSError as exc:
-            raise StoreAccessError(f"{output}: cannot write the export: {exc}") from exc
+            raise StoreAccessError(f"{target.path}: cannot write the export: {exc}") from exc
 
-    return write_via_partial(output, write, what="export")
+    return write_via_partial(target, write, what="export")
 
 
 def export_store(source: Path, output: Path, *, fmt: ExportFormat, force: bool) -> ExportResult:
@@ -134,11 +134,11 @@ def export_store(source: Path, output: Path, *, fmt: ExportFormat, force: bool) 
             file, the source itself, or cannot be written.
     """
     refuse_output_among(output, (source,), message="the output path is the input store")
-    prepare_output(output, force=force)
+    target = prepare_output(output, force=force)
     view = open_store(source)
     try:
         kind = view.kind
-        rows = _write_output(output, view, fmt)
+        rows = _write_output(target, view, fmt)
     finally:
         view.close()
     return ExportResult(output=output, kind=kind, fmt=fmt, rows=rows)

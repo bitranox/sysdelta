@@ -38,7 +38,7 @@ moves or removes a module, a CLI option or a public name.
   - `content.py`  -  The content reader: hash, executable type and kept text of one regular file, read once in chunks, stored only when the open file is the walked entry (same inode, `FileReplacedError` otherwise) and its size and mtime match the walk before and after the read (`FileChangedError` otherwise)
 - `src/sysdelta/adapters/store/`  -  SQLite stores:
   - `__init__.py`  -  Package marker
-  - `connection.py`  -  The only place that opens SQLite: connection helpers, error mapping (`store_error`), output preparation, the 0600 file mode, the partial-file lifecycle every writer shares (`write_via_partial`, `create_store`, `put_in_place`, `discard_partial`) and the output-is-an-input refusal (`refuse_output_among`)
+  - `connection.py`  -  The only place that opens SQLite: connection helpers, error mapping (`store_error`), output preparation (`prepare_output`, returning the checked `PreparedOutput` the placement takes), the 0600 file mode, the partial-file lifecycle every writer shares (`write_via_partial`, `create_store`, `put_in_place` with its no-replace placement without `--force`, `discard_partial`) and the output-is-an-input refusal (`refuse_output_among`)
   - `snapshot.py`  -  The `.sdsnap` writer (`create_snapshot`) and reader (`open_snapshot`)
   - `diff.py`  -  `diff_snapshots`: pairs two snapshots by root label and `match_key` and writes the `.sddiff` store
   - `view.py`  -  `open_store`: rows of a snapshot or a diff as mappings of the pinned columns, filtered by a `RowQuery`
@@ -323,7 +323,15 @@ The demo runs lib_log_rich's own demo runtime: it does not read the configuratio
 followed), write to a partial file of their own, `<output>.<random hex>.partial`, created
 exclusively in the output's directory, and rename it onto the output only when complete; on any
 failure only that partial file is removed and an earlier output stays as it was. Two runs on one
-output each write their own partial file, and the last rename wins. A partial file left by a
+output each write their own partial file. With `--force` the last rename wins. Without it the
+rename never replaces a file that appeared at the output during the run (another run's, another
+program's): it is refused with `OutputExistsError` (exit 1), that file stays as it was and the
+partial file is removed, so of two runs the first to finish keeps the output. The refusal is
+part of the placement itself: on Windows the move does not replace an existing name, on POSIX
+the file gets the output name by `link`, which refuses a taken name, and then loses its partial
+name. On a file system without hard links (FAT, exFAT, many SMB shares) `link` fails; there the
+output name is checked and then renamed onto, and a file created between the check and the
+rename, a window of a few system calls, is still replaced. A partial file left by a
 crashed run is never removed by another run. The written file is
 mode 0600 on POSIX. `snap` never records its own output or partial file: the walker leaves out
 an entry with the same name (case-folded on a case-insensitive root) in the same directory, the
@@ -332,7 +340,8 @@ left out too. Before writing, the output is refused (exit 1):
 
 - when it is a directory, or exists and is not a regular file (a FIFO, a device node, a socket),
   with or without `--force`;
-- when it exists and `--force` is not given (`OutputExistsError`);
+- when it exists, a symbolic link whose target is missing included, and `--force` is not given
+  (`OutputExistsError`);
 - for `diff` and `export`, when it is one of the command's own input stores, with or without
   `--force`.
 

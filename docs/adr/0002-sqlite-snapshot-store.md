@@ -30,7 +30,9 @@ and writes every difference; `show` and `export` read either result back. The st
   carries the output name: the partial file is renamed onto the output after the last row and
   the metadata are written, and removed on any failure. Each run creates its partial file
   exclusively (`O_CREAT | O_EXCL`) under a name of its own, `<output>.<random hex>.partial`, so
-  two runs writing one output never touch each other's file and the last rename wins. A
+  two runs writing one output never touch each other's file. With `--force` the last rename
+  wins; without it the rename refuses a file that appeared at the output during the run
+  (`OutputExistsError`), by `link` on POSIX and a non-replacing move on Windows. A
   partial file left by a crashed run stays: no run removes one, because a partial file of a
   run still working looks the same. The written file is mode 0600 on POSIX, set when the
   partial file is created, because a snapshot can hold kept file contents and the names and ACLs of a

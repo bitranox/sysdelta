@@ -39,6 +39,7 @@ from ...domain.paths import match_key, safe_text
 from ...domain.records import FileRecord, RootInfo, SnapshotMeta, SnapshotOptions
 from .connection import (
     PARTIAL_SUFFIX,
+    PreparedOutput,
     bindable,
     create_partial,
     create_store,
@@ -276,7 +277,7 @@ class SnapshotWriter:
     Satisfies :class:`~sysdelta.application.ports.SnapshotSink`. Built by :func:`create_snapshot`.
     """
 
-    def __init__(self, connection: sqlite3.Connection, *, output: Path, partial: Path) -> None:
+    def __init__(self, connection: sqlite3.Connection, *, output: PreparedOutput, partial: Path) -> None:
         """Take over an open *connection* to *partial* whose schema already exists."""
         self._connection: sqlite3.Connection | None = connection
         self._output = output
@@ -363,7 +364,12 @@ class SnapshotWriter:
     def finish(self, meta: SnapshotMeta) -> None:
         """Write *meta* and the root counters, close the file and rename it onto the output.
 
+        Without ``force`` a file that appeared at the output after :func:`create_snapshot`
+        checked it is not replaced (see :func:`~sysdelta.adapters.store.connection.put_in_place`);
+        :meth:`abort` then deletes the partial file.
+
         Raises:
+            OutputExistsError: ``force`` is not set and a file appeared at the output.
             StoreAccessError: The file cannot be written or renamed.
         """
         connection = self._open()
@@ -432,7 +438,8 @@ def create_snapshot(output: Path, *, force: bool) -> SnapshotWriter:
     """Start a snapshot store that :meth:`SnapshotWriter.finish` puts at the absolute *output*.
 
     Checks, in this order: *output* is a directory or another non-regular file (refused with or
-    without *force*); *output* exists and *force* is not set. Then it creates a partial file of
+    without *force*); *output* exists (a dangling symbolic link included) and *force* is not set.
+    Then it creates a partial file of
     its own beside *output* (exclusively, mode 0600 on POSIX, before SQLite opens it) and the
     database with the schema in it. A partial file another run left or still writes is not
     touched. *output* itself is not touched until ``finish``.
@@ -449,14 +456,14 @@ def create_snapshot(output: Path, *, force: bool) -> SnapshotWriter:
             ``OSError`` or ``sqlite3.Error`` is the ``__cause__``).
         OutputExistsError: *output* exists and *force* is not set.
     """
-    prepare_output(output, force=force)
+    target = prepare_output(output, force=force)
     partial = create_partial(output)
     try:
         connection = create_store(partial, _SCHEMA)
     except BaseException:
         discard_partial(partial)
         raise
-    return SnapshotWriter(connection, output=output, partial=partial)
+    return SnapshotWriter(connection, output=target, partial=partial)
 
 
 def _text(value: object) -> str:

@@ -61,6 +61,15 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   `FileReplacedError`. Such a row holds no hash and no text, so a file written during the
   snapshot is no longer reported `silent` by the next diff, and a file outside the root is no
   longer hashed under an inside row.
+- Without `--force`, `snap`, `diff` and `export` no longer replace an output file that appeared
+  while they ran (another run's or another program's): the final rename refuses it with
+  `OutputExistsError`, the file stays as it was and the run's partial file is removed. Of two
+  runs on one output without `--force`, the first to finish keeps the output and the second is
+  refused. On a file system without hard links (FAT, exFAT, many SMB shares) the output name is
+  checked right before the rename, so only a file created between that check and the rename is
+  still replaced. With `--force` the output is replaced as before. A symbolic link at the output
+  whose target is missing now counts as an existing output and is refused before the work
+  without `--force` (it was replaced before).
 - `diff` warns with `options_differ` when the two snapshots were taken with different options
   (hash algorithm, `--exclude`, `--one-file-system`, ...), naming them, before any
   `unpaired_root` warning: an entry one snapshot left out and the other recorded then shows as
