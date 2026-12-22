@@ -138,6 +138,11 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   input snapshot that recorded entries it could not read (old before new), naming the side and
   the count: a directory one snapshot could not list has no children there, so files that still
   exist are reported as `deleted` (new side) or `added` (old side). `diff` warned nothing before.
+- `diff` reports an entry that one snapshot could not stat (stored as kind `other` with its
+  error, for example a file in a directory without search permission, or one deleted between
+  its directory's listing and its stat) as `metadata` with `changed` `["error"]`. It was
+  `type_changed` (`["kind"]`), since the stored kind `other` was compared as a real kind;
+  two such rows with the same error are unchanged.
 - `show` and `export` refuse a `.sddiff` whose change rows name a root that has no row in its
   `roots` table (`StoreFormatError`, "invalid change row: root ... has no roots row", exit 1):
   such rows were left out of the listing, its total and the export without a word.

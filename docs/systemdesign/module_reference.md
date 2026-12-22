@@ -489,7 +489,9 @@ the entries `snap` warned of with `entry_errors`) gives one `entry_errors` warni
 naming the side and the count. A directory one snapshot could not list has no children in it, so
 its entries are reported as `deleted` when the new snapshot could not list it and as `added`
 when the old one could not, and the warning says which of the two applies to its side; the rows
-themselves keep their category.
+themselves keep their category. An entry one snapshot listed but could not stat is stored
+there as kind `other` with its error; beside the other snapshot's row it is `metadata` with
+`changed` `["error"]`, not `type_changed`.
 
 Roots are paired by label. A label present in one snapshot only gives an `unpaired_root`
 warning and all its entries as `added` or `deleted`. A label captured case-insensitive in one
@@ -820,6 +822,20 @@ exists, or that the test replacing it is named below.
   still exist, and `diff` said nothing of it. Seen: an extra warning; the rows still carry
   `added` or `deleted`.
 
+### Diff classification
+
+- **An error placeholder is compared by its error, before the kind rule.** Plan lines
+  579-583 (rule 3): `old.kind != new.kind` -> `TYPE_CHANGED` comes before any other check.
+  When either side is the row of an entry the walk could not stat (kind `other`, an error, no
+  other field), the pair is `metadata` with `changed == ("error",)`; two such rows with the
+  same error are unchanged (owner decision, 2026-12-22, Q4: a new rule for error rows). A
+  readable entry whose content or listing failed keeps its real kind and is not such a row.
+  Why: the placeholder's kind and every other field are unknown, not different, so a file
+  unreadable in one snapshot (no search permission on its directory) or deleted between its
+  directory's listing and its stat was reported as a kind change `file` <-> `other`. Seen:
+  such a row is `metadata` with `["error"]` instead of `type_changed` with `["kind"]`; its
+  `old_kind` and `new_kind` still show what each snapshot stored.
+
 ### Conditions the plan does not carry
 
 - A file whose identity (device and inode), size or mtime at the content read differ from what
@@ -860,8 +876,6 @@ owner decides; the code does what the plan says unless a departure above says ot
 - On a case-insensitive root a new or removed case variant can move an unchanged entry to
   another key (wrong pairing), and a POSIX name holding the unit separator can produce
   another entry's suffixed key; the plan records both as known limitations.
-- A row that failed to read on one side (kind `other` with an error) is compared as a real
-  kind, so the pair is `type_changed`.
 - Two file times that both lie outside a signed 64-bit integer are not compared.
 - Ctrl+C during a command ends with exit code 1 (`Abort:` on stderr) instead of the 130 of the
   interrupt mapping; the exit path is shared with the CLI template.

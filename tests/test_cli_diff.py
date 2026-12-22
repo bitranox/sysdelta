@@ -620,3 +620,30 @@ def test_a_directory_unreadable_in_the_new_snapshot_repeats_the_entry_errors_war
     ]
     rows = _by_rel_path(tmp_path / "out.sddiff")
     assert [rows[f"keep/x{index}"]["category"] for index in range(3)] == ["deleted"] * 3
+
+
+@pytest.mark.os_posix
+@pytest.mark.skipif(
+    sys.platform != "win32" and os.geteuid() == 0, reason="root stats an entry whatever its directory's mode bits say"
+)
+def test_an_entry_unreadable_in_one_snapshot_is_metadata_with_error(cli_runner: CliRunner, tmp_path: Path) -> None:
+    """A directory readable but not searchable lists its names, but each entry's lstat fails."""
+    root = tmp_path / "t"
+    directory = root / "d"
+    directory.mkdir(parents=True)
+    (directory / "f").write_text("x\n", encoding="utf-8")
+    old, new = tmp_path / "a.sdsnap", tmp_path / "b.sdsnap"
+    directory.chmod(stat.S_IRUSR | stat.S_IWUSR)
+    try:
+        _snap(cli_runner, old, "--path", str(root))
+    finally:
+        directory.chmod(0o700)
+    _snap(cli_runner, new, "--path", str(root))
+    output = tmp_path / "out.sddiff"
+
+    result = _diff(cli_runner, str(old), str(new), "-o", str(output))
+    row = _by_rel_path(output)["d/f"]
+
+    assert result.exit_code == 0, result.output
+    assert (row["category"], json.loads(row["changed"])) == ("metadata", ["error"])
+    assert (row["old_kind"], row["new_kind"]) == ("other", "file")

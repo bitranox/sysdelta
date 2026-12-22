@@ -3,7 +3,10 @@
 A pair of records for one path is classified into a :class:`~sysdelta.domain.enums.DiffCategory`
 with the sorted names of the fields that differ. Only fields both roots can provide are
 compared: the fields of a capability outside ``comparable`` are never looked at, so a field one
-side cannot provide is never reported as a change.
+side cannot provide is never reported as a change. For the same reason an error placeholder (the
+row of an entry the walk could not stat: kind ``other`` with an error and nothing else known) is
+compared by its error alone, before its kind: the entry was not read, so neither its kind nor any
+other field of it says anything.
 
 Example:
     >>> from sysdelta.domain.enums import EntryKind
@@ -89,7 +92,9 @@ def classify_pair(
         hashes_comparable: Whether both snapshots hashed content with the same algorithm.
 
     Returns:
-        The classification, or None when nothing comparable differs.
+        The classification, or None when nothing comparable differs. When either side is an
+        error placeholder the result is ``metadata`` with ``changed == ("error",)``, or None for
+        two placeholders with the same error.
 
     Raises:
         ValueError: Both records are None.
@@ -102,15 +107,28 @@ def classify_pair(
         >>> classify_pair(record, later, comparable=frozenset(), hashes_comparable=True).noise
         True
     """
+    if old is None or new is None:
+        return _one_sided(old, new)
+    if _is_error_placeholder(old) or _is_error_placeholder(new):
+        return _placeholder_classification(old, new)
+    if old.kind != new.kind:
+        return Classification(category=DiffCategory.TYPE_CHANGED, changed=("kind",), noise=False)
+    return _field_classification(old, new, comparable=comparable, hashes_comparable=hashes_comparable)
+
+
+def _one_sided(old: FileRecord | None, new: FileRecord | None) -> Classification:
+    """Classify a path present in one snapshot only; ``ValueError`` when it is in neither."""
     if old is None and new is None:
         msg = "cannot classify a pair whose both sides are missing"
         raise ValueError(msg)
-    if old is None:
-        return Classification(category=DiffCategory.ADDED, changed=(), noise=False)
-    if new is None:
-        return Classification(category=DiffCategory.DELETED, changed=(), noise=False)
-    if old.kind != new.kind:
-        return Classification(category=DiffCategory.TYPE_CHANGED, changed=("kind",), noise=False)
+    category = DiffCategory.ADDED if old is None else DiffCategory.DELETED
+    return Classification(category=category, changed=(), noise=False)
+
+
+def _field_classification(
+    old: FileRecord, new: FileRecord, *, comparable: frozenset[Capability], hashes_comparable: bool
+) -> Classification | None:
+    """Classify two readable records of the same kind by the fields that differ."""
     content = _content_fields(old, new, hashes_comparable=hashes_comparable)
     metadata = _metadata_fields(old, new, comparable)
     changed = tuple(sorted(content + metadata))
@@ -122,6 +140,27 @@ def classify_pair(
     if metadata:
         return Classification(category=DiffCategory.METADATA, changed=changed, noise=changed == _NOISE_ONLY)
     return None
+
+
+def _is_error_placeholder(record: FileRecord) -> bool:
+    """Tell whether *record* is the row of an entry the walk could not stat.
+
+    Such a row has kind ``other`` and an error and no other field. A readable entry whose
+    content or listing failed keeps its real kind beside the error, so it is not one.
+    """
+    return record.kind is EntryKind.OTHER and record.error is not None
+
+
+def _placeholder_classification(old: FileRecord, new: FileRecord) -> Classification | None:
+    """Classify a pair at least one side of which is an error placeholder.
+
+    Only the error is compared: the placeholder's kind and every other field are unknown, not
+    different. Two placeholders with the same error carry nothing that changed.
+    """
+    both_unread = _is_error_placeholder(old) and _is_error_placeholder(new)
+    if both_unread and old.error == new.error:
+        return None
+    return Classification(category=DiffCategory.METADATA, changed=("error",), noise=False)
 
 
 def _content_fields(old: FileRecord, new: FileRecord, *, hashes_comparable: bool) -> tuple[str, ...]:

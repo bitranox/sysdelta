@@ -320,3 +320,54 @@ def test_a_noise_self_row_counts_only_as_self() -> None:
     assert hidden == {IncludeGroup.NOISE: 0, IncludeGroup.VOLATILE: 0, IncludeGroup.SELF: 4}
     visible, _ = summarise(tally, include=frozenset(IncludeGroup))
     assert visible[DiffCategory.SELF] == 4
+
+
+def _placeholder(error: str = "PermissionError") -> FileRecord:
+    """The row the walker stores for an entry it could not stat: kind ``other`` and the error."""
+    return FileRecord(rel_path="a/file.txt", kind=EntryKind.OTHER, error=error)
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("placeholder_side", ["old", "new"])
+def test_an_error_placeholder_on_one_side_is_metadata_with_error(placeholder_side: str) -> None:
+    """An entry unreadable in one snapshot is not a kind change: only its error is known to differ."""
+    old, new = (_placeholder(), rec()) if placeholder_side == "old" else (rec(), _placeholder())
+    result = classify(old, new, comparable=frozenset(Capability))
+    assert result == Classification(category=DiffCategory.METADATA, changed=("error",), noise=False)
+
+
+@pytest.mark.os_agnostic
+def test_an_error_placeholder_beside_a_real_other_entry_reports_only_the_error() -> None:
+    """A fifo (kind ``other``, readable) beside a placeholder: its times are not compared with unknowns."""
+    fifo = FileRecord(rel_path="a/file.txt", kind=EntryKind.OTHER, mode=0o10644, mtime_ns=1_000, atime_ns=1_000)
+    result = classify(fifo, _placeholder(), comparable=frozenset(Capability))
+    assert result == Classification(category=DiffCategory.METADATA, changed=("error",), noise=False)
+
+
+@pytest.mark.os_agnostic
+def test_two_placeholders_with_the_same_error_are_unchanged() -> None:
+    assert classify(_placeholder(), _placeholder(), comparable=frozenset(Capability)) is None
+
+
+@pytest.mark.os_agnostic
+def test_two_placeholders_with_different_errors_are_metadata_with_error() -> None:
+    result = classify(_placeholder("PermissionError"), _placeholder("FileNotFoundError"))
+    assert result == Classification(category=DiffCategory.METADATA, changed=("error",), noise=False)
+
+
+@pytest.mark.os_agnostic
+def test_a_readable_entry_with_an_error_is_no_placeholder_and_its_kind_change_counts() -> None:
+    """A file whose content could not be read keeps its kind; a later directory there is a kind change."""
+    unreadable_file = rec(hash_state=HashState.ERROR, content_hash=None, error="PermissionError")
+    directory = rec(kind=EntryKind.DIR, size=None, hash_state=HashState.NOT_APPLICABLE, content_hash=None)
+    result = classify(unreadable_file, directory)
+    assert result == Classification(category=DiffCategory.TYPE_CHANGED, changed=("kind",), noise=False)
+
+
+@pytest.mark.os_agnostic
+def test_a_placeholder_beside_a_readable_entry_with_the_same_error_class_is_still_reported() -> None:
+    """Unreadable as an entry versus readable with unreadable content: the error text is equal,
+    but what could be read is not, so the pair is a change."""
+    unreadable_content = rec(hash_state=HashState.ERROR, content_hash=None, error="PermissionError")
+    result = classify(_placeholder("PermissionError"), unreadable_content)
+    assert result == Classification(category=DiffCategory.METADATA, changed=("error",), noise=False)
