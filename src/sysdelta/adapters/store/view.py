@@ -123,7 +123,7 @@ def _snapshot_row(info: RootInfo, record: FileRecord) -> _Row:
 
 
 def _files(reader: SnapshotReader) -> Generator[tuple[str, FileRecord]]:
-    """``reader.files()`` as a generator, so closing it closes the reader's cursor stream too."""
+    """``reader.files()`` as a generator, so closing it closes the reader's row generators too."""
     yield from reader.files()
 
 
