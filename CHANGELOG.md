@@ -130,10 +130,12 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   a walk records: one warning per such option, in that order, before any `unpaired_root`
   warning, each saying what the difference does (the entries below a directory on another
   filesystem are reported as added, or as deleted, naming the side that did not descend; an
-  entry one rule set leaves out and the other records is reported as added or deleted). A
-  different hash algorithm, `--max-hash-size`, `--keep-text-under`, `--signatures` or
-  `--system` gives no warning: they change what is recorded about an entry, not which entries
-  are recorded.
+  entry one rule set leaves out and the other records is reported as added or deleted). After
+  them, a different `--hash` (naming both algorithms) or `--max-hash-size` (naming both limits)
+  gives one `options_differ` warning each, saying that content changes may be missed or show only
+  as metadata: a file one snapshot did not hash under the same algorithm is not compared by
+  content. The `--max-hash-size` warning is given only when both snapshots hash with the same
+  algorithm. `--keep-text-under`, `--signatures` and `--system` give no warning.
 - `diff` repeats the `entry_errors` warning, after any `unpaired_root` warning, once for each
   input snapshot that recorded entries it could not read (old before new), naming the side and
   the count: a directory one snapshot could not list has no children there, so files that still

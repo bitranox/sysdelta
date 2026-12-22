@@ -27,7 +27,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Final
 
-from .enums import Capability, EntryKind, EntrySetOption, ExeType, HashAlgorithm, HashState, SourceKind
+from .enums import Capability, EntryKind, EntrySetOption, ExeType, HashAlgorithm, HashOption, HashState, SourceKind
 
 #: The smallest time, in nanoseconds since the epoch, a store column holds (signed 64-bit minimum).
 TIME_NS_MIN: Final = -(2**63)
@@ -182,6 +182,50 @@ def differing_entry_set_options(old: SnapshotOptions, new: SnapshotOptions) -> t
     return tuple(option for option in EntrySetOption if _entry_set_value(old, option) != _entry_set_value(new, option))
 
 
+def hashes_comparable(old: SnapshotMeta, new: SnapshotMeta) -> bool:
+    """Whether a diff of the two snapshots can compare a file's content by its hash.
+
+    Args:
+        old: The metadata of the earlier snapshot.
+        new: The metadata of the later snapshot.
+
+    Returns:
+        True when both hashed content with the same algorithm, and that algorithm is not ``none``.
+
+    Example:
+        >>> meta = SnapshotMeta(
+        ...     tool_version="0", host="h", os="linux", os_release="0", started_utc="", finished_utc="",
+        ...     hash_algorithm=HashAlgorithm.SHA256, options=SnapshotOptions(), self_paths=(), atime_policy="",
+        ... )
+        >>> hashes_comparable(meta, meta)
+        True
+    """
+    return old.hash_algorithm == new.hash_algorithm and old.hash_algorithm is not HashAlgorithm.NONE
+
+
+def differing_hash_options(old: SnapshotMeta, new: SnapshotMeta) -> tuple[HashOption, ...]:
+    """Name the hash settings two snapshots differ in that keep files from a content compare.
+
+    A different algorithm (``none`` on one side included) leaves no file comparable by content.
+    A different ``max_hash_size`` leaves the files one side hashed and the other did not; it is
+    named only when the algorithms would otherwise let content be compared: under different
+    algorithms nothing is compared anyway, and without hashing on both sides neither limit
+    hashed a file.
+
+    Args:
+        old: The metadata of the earlier snapshot.
+        new: The metadata of the later snapshot.
+
+    Returns:
+        The differing settings in :class:`HashOption` order; empty when content is compared alike.
+    """
+    if old.hash_algorithm != new.hash_algorithm:
+        return (HashOption.HASH_ALGORITHM,)
+    if hashes_comparable(old, new) and old.options.max_hash_size != new.options.max_hash_size:
+        return (HashOption.MAX_HASH_SIZE,)
+    return ()
+
+
 __all__ = [
     "TIME_NS_MAX",
     "TIME_NS_MIN",
@@ -190,5 +234,7 @@ __all__ = [
     "SnapshotMeta",
     "SnapshotOptions",
     "differing_entry_set_options",
+    "differing_hash_options",
     "fits_signed_64",
+    "hashes_comparable",
 ]

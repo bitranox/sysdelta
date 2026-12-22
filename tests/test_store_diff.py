@@ -662,10 +662,11 @@ def test_snapshots_taken_with_different_entry_set_options_warn_per_option_before
     roots_old = {root_info("data", ROOT): records, root_info("gone", "/opt/gone"): [_file("g")]}
     roots_new = {root_info("data", ROOT): [_file("a")]}
     old = _snap(tmp_path / "old.sdsnap", roots_old, options=SnapshotOptions(max_hash_size=100))
+    # Both sides hash alike: this test is about the entry-set notices and their order, and a
+    # different algorithm adds a notice of its own (see the hash option tests below).
     new = _snap(
         tmp_path / "new.sdsnap",
         roots_new,
-        hash_algorithm=HashAlgorithm.XXH3,
         options=SnapshotOptions(max_hash_size=100, excludes=("*.log",), one_file_system=True),
     )
     output = tmp_path / "out.sddiff"
@@ -704,24 +705,114 @@ def test_a_snapshot_that_descended_where_the_old_one_did_not_warns_of_added_entr
 
 @pytest.mark.os_agnostic
 @pytest.mark.parametrize(
-    ("new_options", "hash_algorithm"),
-    [
-        (SnapshotOptions(keep_text_under=1024), HashAlgorithm.SHA256),
-        (SnapshotOptions(max_hash_size=10), HashAlgorithm.SHA256),
-        (SnapshotOptions(signatures=True), HashAlgorithm.SHA256),
-        (SnapshotOptions(system=True), HashAlgorithm.SHA256),
-        (SnapshotOptions(), HashAlgorithm.XXH3),
-    ],
+    "new_options",
+    [SnapshotOptions(keep_text_under=1024), SnapshotOptions(signatures=True), SnapshotOptions(system=True)],
+    ids=["keep_text_under", "signatures", "system"],
 )
-def test_options_that_leave_the_entry_set_alone_do_not_warn(
-    tmp_path: Path, new_options: SnapshotOptions, hash_algorithm: HashAlgorithm
+def test_options_that_neither_change_the_entry_set_nor_weaken_the_content_compare_do_not_warn(
+    tmp_path: Path, new_options: SnapshotOptions
 ) -> None:
     old = _one_root(tmp_path / "old.sdsnap", [_file("a")])
-    new = _one_root(tmp_path / "new.sdsnap", [_file("a")], options=new_options, hash_algorithm=hash_algorithm)
+    new = _one_root(tmp_path / "new.sdsnap", [_file("a")], options=new_options)
 
     result = _diff(old, new, tmp_path / "out.sddiff")
 
     assert result.notices == ()
+
+
+def _hash_algorithm_message(old: str, new: str) -> str:
+    return (
+        f"the snapshots hashed file content with different algorithms (old: {old}, new: {new}); content is "
+        "not compared, so a content change may be missed or show only as metadata"
+    )
+
+
+def _max_hash_size_message(old: str, new: str) -> str:
+    return (
+        f"the snapshots were taken with a different hash size limit (old: {old}, new: {new}); a file one of "
+        "them hashed and the other did not is not compared by content, so a content change may be missed "
+        "or show only as metadata"
+    )
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("old_algorithm", "new_algorithm"),
+    [
+        (HashAlgorithm.SHA256, HashAlgorithm.XXH3),
+        (HashAlgorithm.BLAKE3, HashAlgorithm.NONE),
+        (HashAlgorithm.NONE, HashAlgorithm.SHA256),
+    ],
+)
+def test_a_different_hash_algorithm_warns_that_content_changes_may_be_missed(
+    tmp_path: Path, old_algorithm: HashAlgorithm, new_algorithm: HashAlgorithm
+) -> None:
+    old = _one_root(tmp_path / "old.sdsnap", [_file("a")], hash_algorithm=old_algorithm)
+    new = _one_root(tmp_path / "new.sdsnap", [_file("a")], hash_algorithm=new_algorithm)
+
+    result = _diff(old, new, tmp_path / "out.sddiff")
+
+    assert [(notice.code, notice.message) for notice in result.notices] == [
+        (NoticeCode.OPTIONS_DIFFER, _hash_algorithm_message(old_algorithm.value, new_algorithm.value))
+    ]
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("old_limit", "new_limit", "old_text", "new_text"),
+    [(None, 1024, "none", "1024 bytes"), (2048, 10, "2048 bytes", "10 bytes")],
+    ids=["none-to-limit", "limit-to-limit"],
+)
+def test_a_different_hash_size_limit_warns_that_content_changes_may_be_missed(
+    tmp_path: Path, old_limit: int | None, new_limit: int | None, old_text: str, new_text: str
+) -> None:
+    old = _one_root(tmp_path / "old.sdsnap", [_file("a")], options=SnapshotOptions(max_hash_size=old_limit))
+    new = _one_root(tmp_path / "new.sdsnap", [_file("a")], options=SnapshotOptions(max_hash_size=new_limit))
+
+    result = _diff(old, new, tmp_path / "out.sddiff")
+
+    assert [(notice.code, notice.message) for notice in result.notices] == [
+        (NoticeCode.OPTIONS_DIFFER, _max_hash_size_message(old_text, new_text))
+    ]
+
+
+@pytest.mark.os_agnostic
+def test_a_different_hash_size_limit_under_different_algorithms_warns_once_for_the_algorithm(tmp_path: Path) -> None:
+    old = _one_root(tmp_path / "old.sdsnap", [_file("a")], options=SnapshotOptions(max_hash_size=10))
+    new = _one_root(tmp_path / "new.sdsnap", [_file("a")], hash_algorithm=HashAlgorithm.XXH3)
+
+    result = _diff(old, new, tmp_path / "out.sddiff")
+
+    assert [notice.message for notice in result.notices] == [_hash_algorithm_message("sha256", "xxh3")]
+
+
+@pytest.mark.os_agnostic
+def test_a_different_hash_size_limit_without_hashing_on_either_side_does_not_warn(tmp_path: Path) -> None:
+    old = _one_root(
+        tmp_path / "old.sdsnap",
+        [_file("a")],
+        hash_algorithm=HashAlgorithm.NONE,
+        options=SnapshotOptions(max_hash_size=10),
+    )
+    new = _one_root(tmp_path / "new.sdsnap", [_file("a")], hash_algorithm=HashAlgorithm.NONE)
+
+    result = _diff(old, new, tmp_path / "out.sddiff")
+
+    assert result.notices == ()
+
+
+@pytest.mark.os_agnostic
+def test_hash_option_notices_follow_the_entry_set_notices(tmp_path: Path) -> None:
+    old = _one_root(tmp_path / "old.sdsnap", [_file("a")], options=SnapshotOptions(max_hash_size=10))
+    new = _one_root(tmp_path / "new.sdsnap", [_file("a")], options=SnapshotOptions(excludes=("*.log",)))
+
+    result = _diff(old, new, tmp_path / "out.sddiff")
+
+    assert [notice.message for notice in result.notices] == [
+        "the snapshots were taken with different exclude rules; an entry one rule set leaves out and the "
+        "other records is reported as added or deleted",
+        _max_hash_size_message("10 bytes", "none"),
+    ]
 
 
 @pytest.mark.os_agnostic

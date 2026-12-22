@@ -25,10 +25,10 @@ from typing import TYPE_CHECKING, Final
 
 from ...application.models import DiffResult, DiffRootSummary, Notice
 from ...domain.classify import classify_pair, explains_as_self
-from ...domain.enums import DiffCategory, EntryKind, EntrySetOption, HashAlgorithm, NoticeCode
+from ...domain.enums import DiffCategory, EntryKind, EntrySetOption, HashOption, NoticeCode
 from ...domain.errors import RootMismatchError
 from ...domain.paths import display_path, is_filesystem_root, safe_text, self_key
-from ...domain.records import differing_entry_set_options, fits_signed_64
+from ...domain.records import differing_entry_set_options, differing_hash_options, fits_signed_64, hashes_comparable
 from ...domain.volatile import is_volatile
 from .connection import bindable, create_store, prepare_output, refuse_output_among, store_error, write_via_partial
 from .snapshot import open_snapshot
@@ -266,12 +266,44 @@ def _option_message(option: EntrySetOption, old: SnapshotOptions) -> str:
             )
 
 
-def _options_notices(old: SnapshotOptions, new: SnapshotOptions) -> tuple[Notice, ...]:
-    """One ``OPTIONS_DIFFER`` notice per option that changes the entry set, in ``EntrySetOption`` order."""
-    return tuple(
-        Notice(code=NoticeCode.OPTIONS_DIFFER, message=_option_message(option, old))
-        for option in differing_entry_set_options(old, new)
+def _hash_value_text(option: HashOption, meta: SnapshotMeta) -> str:
+    """The value of the hash setting *option* in *meta*, as the notice names it."""
+    match option:
+        case HashOption.HASH_ALGORITHM:
+            return meta.hash_algorithm.value
+        case HashOption.MAX_HASH_SIZE:
+            limit = meta.options.max_hash_size
+            return "none" if limit is None else f"{limit} bytes"
+
+
+def _hash_option_message(option: HashOption, old: SnapshotMeta, new: SnapshotMeta) -> str:
+    """What a difference in the hash setting *option* does to the diff, in words."""
+    values = f"(old: {_hash_value_text(option, old)}, new: {_hash_value_text(option, new)})"
+    match option:
+        case HashOption.HASH_ALGORITHM:
+            return (
+                f"the snapshots hashed file content with different algorithms {values}; content is not "
+                "compared, so a content change may be missed or show only as metadata"
+            )
+        case HashOption.MAX_HASH_SIZE:
+            return (
+                f"the snapshots were taken with a different hash size limit {values}; a file one of them "
+                "hashed and the other did not is not compared by content, so a content change may be missed "
+                "or show only as metadata"
+            )
+
+
+def _options_notices(old: SnapshotMeta, new: SnapshotMeta) -> tuple[Notice, ...]:
+    """One ``OPTIONS_DIFFER`` notice per differing option, ``EntrySetOption`` order then ``HashOption``."""
+    entry_set = tuple(
+        Notice(code=NoticeCode.OPTIONS_DIFFER, message=_option_message(option, old.options))
+        for option in differing_entry_set_options(old.options, new.options)
     )
+    hashing = tuple(
+        Notice(code=NoticeCode.OPTIONS_DIFFER, message=_hash_option_message(option, old, new))
+        for option in differing_hash_options(old, new)
+    )
+    return entry_set + hashing
 
 
 def _root_values(pair: _RootPair) -> tuple[object, ...]:
@@ -475,7 +507,9 @@ def diff_snapshots(request: DiffRequest) -> DiffResult:
         summary per root label in ascending order, and the notices: first one ``OPTIONS_DIFFER``
         notice per option that changes the entry set and differs between the snapshots, in
         :class:`~sysdelta.domain.enums.EntrySetOption` order (see
-        :func:`~sysdelta.domain.records.differing_entry_set_options`), then one ``UNPAIRED_ROOT``
+        :func:`~sysdelta.domain.records.differing_entry_set_options`), then one per hash setting
+        that keeps files from a content compare, in :class:`~sysdelta.domain.enums.HashOption`
+        order (see :func:`~sysdelta.domain.records.differing_hash_options`), then one ``UNPAIRED_ROOT``
         notice per label present in one snapshot only, in ascending label order, then one
         ``ENTRY_ERRORS`` notice per snapshot that recorded entries it could not read, old before new.
 
@@ -490,13 +524,11 @@ def diff_snapshots(request: DiffRequest) -> DiffResult:
             file, one of the inputs, or cannot be written.
     """
     with open_snapshot(request.old) as old, open_snapshot(request.new) as new:
-        hash_algorithm = old.meta.hash_algorithm
-        hashes_comparable = hash_algorithm == new.meta.hash_algorithm and hash_algorithm is not HashAlgorithm.NONE
         self_paths = tuple(sorted(set(old.meta.self_paths) | set(new.meta.self_paths)))
-        pairs = _pair_roots(old, new, self_paths=self_paths, hashes_comparable=hashes_comparable)
+        pairs = _pair_roots(old, new, self_paths=self_paths, hashes_comparable=hashes_comparable(old.meta, new.meta))
         refuse_output_among(request.output, (request.old, request.new), message="the output path is one of the inputs")
         tally = _write_output(request, _Inputs(old=old, new=new, pairs=pairs, self_paths=self_paths))
-        options_notices = _options_notices(old.meta.options, new.meta.options)
+        options_notices = _options_notices(old.meta, new.meta)
     return DiffResult(
         output=request.output,
         changes=sum(tally.values()),

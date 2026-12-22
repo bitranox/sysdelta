@@ -233,9 +233,10 @@ class IncludeGroup(StrEnum):
 class EntrySetOption(StrEnum):
     """A snapshot option that decides which entries a walk records, in ``SnapshotOptions`` order.
 
-    Each value is the name of its ``SnapshotOptions`` field. The other options (``max_hash_size``,
-    ``keep_text_under``, ``signatures``, ``system``) change only what is recorded about an entry,
-    or which roots a run has, which the root labels already show.
+    Each value is the name of its ``SnapshotOptions`` field. ``max_hash_size`` decides whether a
+    file's content is compared (a :class:`HashOption`); ``keep_text_under``, ``signatures`` and
+    ``system`` change only what is recorded about an entry, or which roots a run has, which the
+    root labels already show.
 
     Attributes:
         ONE_FILE_SYSTEM: Directories on another filesystem than the root's are not descended into.
@@ -248,6 +249,27 @@ class EntrySetOption(StrEnum):
 
     ONE_FILE_SYSTEM = "one_file_system"
     EXCLUDES = "excludes"
+
+
+class HashOption(StrEnum):
+    """A snapshot setting that decides whether a diff can compare a file's content by its hash.
+
+    A file is compared by content only when both snapshots hashed it with the same algorithm, so a
+    difference in one of these leaves files a diff cannot compare by content: a content change
+    of such a file is missed, or shows only through its size or times. Each value is the name of
+    its field: ``hash_algorithm`` of ``SnapshotMeta``, ``max_hash_size`` of ``SnapshotOptions``.
+
+    Attributes:
+        HASH_ALGORITHM: The content hash algorithm (``--hash``).
+        MAX_HASH_SIZE: The size above which a file is not hashed (``--max-hash-size``).
+
+    Example:
+        >>> [option.value for option in HashOption]
+        ['hash_algorithm', 'max_hash_size']
+    """
+
+    HASH_ALGORITHM = "hash_algorithm"
+    MAX_HASH_SIZE = "max_hash_size"
 
 
 class ExportFormat(StrEnum):
@@ -293,7 +315,8 @@ class NoticeCode(StrEnum):
         MOUNTS_SKIPPED: Directories on another filesystem, or Windows reparse points, were recorded
             but not descended into.
         OPTIONS_DIFFER: The two snapshots of a diff differ in an option that changes which entries
-            a walk records (an :class:`EntrySetOption`).
+            a walk records (an :class:`EntrySetOption`) or which files can be compared by content
+            (a :class:`HashOption`).
         LEFTOVER_PARTIALS: Partial files of the output from other runs lie beside it (a run that
             stopped, or one still writing), or its directory could not be searched for them.
 
@@ -320,6 +343,7 @@ __all__ = [
     "ExeType",
     "ExportFormat",
     "HashAlgorithm",
+    "HashOption",
     "HashState",
     "IncludeGroup",
     "NoticeCode",

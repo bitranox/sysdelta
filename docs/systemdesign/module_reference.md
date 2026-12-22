@@ -237,7 +237,8 @@ to stdout, and nothing else:
 `error.type` is the exception's class name. Warning codes are `output_inside_root`,
 `leftover_partials`, `signatures_unavailable`, `mounts_skipped`, `entry_errors` (from `snap`, in that order) and `options_differ`,
 `unpaired_root`, `entry_errors` (from `diff`, in that order: one `options_differ` per option that changes the
-entry set and differs between the snapshots, `one_file_system` before `excludes`, then one `unpaired_root` per
+entry set and differs between the snapshots, `one_file_system` before `excludes`, then one per hash setting that
+keeps files from a content compare, `hash_algorithm` before `max_hash_size`, then one `unpaired_root` per
 root label present in one snapshot only, in ascending label order, then one `entry_errors` per snapshot that
 recorded entries it could not read, the old one before the new one). Without
 `--json`, each warning is one `Warning: <message>` line on stderr and a failure is one
@@ -489,10 +490,22 @@ are the only options that change which entries a walk records. The `one_file_sys
 names the side that did not descend into directories on another filesystem and says the entries
 below such a directory are reported as `added` (the old side stayed) or `deleted` (the new side
 stayed); the `excludes` warning says an entry one rule set leaves out and the other records is
-reported as `added` or `deleted`. A different `hash_algorithm`, `max_hash_size`,
-`keep_text_under`, `signatures` or `system` gives no warning: the first four change what is
-recorded about an entry, and `system` changes which roots a run has, which the root labels show
-(`unpaired_root`). The diff itself is unchanged by any warning.
+reported as `added` or `deleted`.
+
+After them, a different hash setting gives one `options_differ` warning, as
+`domain.records.differing_hash_options` lists it (`domain.enums.HashOption`): a file is compared
+by content only when both snapshots hashed it with the same algorithm, so a content change of a
+file one side did not hash is missed, or shows only as `metadata` (or `modified`, by its size).
+A different `hash_algorithm` (`--hash`, `none` on one side included) names both algorithms and
+says content is not compared; a different `max_hash_size` names both limits (`<n> bytes`, or
+`none` for no limit) and says a file one snapshot hashed and the other did not is not compared by
+content. The `max_hash_size` warning is given only when both snapshots hash with the same
+algorithm: under different algorithms the `hash_algorithm` warning already says no content is
+compared, and with `--hash none` on both sides neither limit hashed a file. A different
+`keep_text_under`, `signatures` or `system` gives no warning: the kept text is never compared,
+signature status is not recorded yet (always not comparable), and `system` changes which roots a
+run has, which the root labels show (`unpaired_root`). The diff itself is unchanged by any
+warning.
 
 A snapshot holding entries it could not read (a non-zero `errors` count on any of its roots,
 the entries `snap` warned of with `entry_errors`) gives one `entry_errors` warning in `diff`,
@@ -882,16 +895,26 @@ exists, or that the test replacing it is named below.
   and `diff` and `export` refuse an output that is one of their inputs, checked before the
   existing-file check (so `-o <input>` without `--force` reports `StoreAccessError`, not
   `OutputExistsError`). Store files are created with mode 0600 on POSIX.
-- **`diff` warns with `options_differ` for options that change the entry set, before
-  `unpaired_root`.** Plan lines 171-172 and Task 8 rule 6 name `unpaired_root` as the only `diff`
-  notice, and plan lines 285-287 pin four `NoticeCode` values; the code has `options_differ` as
-  a further one (owner decision, 2026-12-22: keep it, for entry-set options only, worded per
-  option). `diff` gives one `options_differ` per differing `one_file_system` or `excludes`, in
-  that order, then the `unpaired_root` notices in ascending label order. Why: a snapshot pair
-  taken with different exclude rules, or one staying on its filesystem where the other did not,
-  reports entries as `added` or `deleted` that did not change on disk, and nothing else in the
-  output says so. Seen: an extra warning naming the option and the category it produces; no
-  warning for the options that change only what is recorded about an entry.
+- **`diff` warns with `options_differ` for options that change the entry set or keep files
+  from a content compare, before `unpaired_root`.** Plan lines 171-172 and Task 8 rule 6 name
+  `unpaired_root` as the only `diff` notice, and plan lines 285-287 pin four `NoticeCode`
+  values; the code has `options_differ` as a further one (owner decisions, 2026-12-22: Q1, keep
+  it, worded per option; Q1 again, "Warn for hash options too"). `diff` gives one
+  `options_differ` per differing `one_file_system` or `excludes`, in that order, then one per
+  differing `hash_algorithm` or `max_hash_size`, in that order, then the `unpaired_root` notices
+  in ascending label order. Why: a snapshot pair taken with different exclude rules, or one
+  staying on its filesystem where the other did not, reports entries as `added` or `deleted`
+  that did not change on disk; a pair hashed differently cannot compare some or all files by
+  content, so a content change that kept size and modification time (`silent` under equal
+  options) shows only as `metadata` or not at all. Nothing else in the output says so. Seen: an
+  extra warning naming the option and what it does to the diff; no warning for
+  `keep_text_under`, `signatures` and `system`.
+- **The `max_hash_size` warning needs hashing on both sides.** The owner's answer asks for a
+  warning when `--max-hash-size` differs; the code gives it only when both snapshots hash with
+  the same algorithm. Why: under different algorithms no content is compared and the
+  `hash_algorithm` warning already says so, and with `--hash none` on both sides neither limit
+  hashed a file, so the warning would name a loss that does not happen. Seen: no second warning
+  beside the `hash_algorithm` one, and none for a pair taken with `--hash none` twice.
 - **`diff` repeats `entry_errors`, after `unpaired_root`.** Plan line 171 names `unpaired_root`
   as the only `diff` notice; the code also gives one `entry_errors` per input snapshot that
   recorded read errors, the old one first, naming the side and the count (owner decision,

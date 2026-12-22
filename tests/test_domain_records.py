@@ -16,6 +16,7 @@ from sysdelta.domain.enums import (
     ExeType,
     ExportFormat,
     HashAlgorithm,
+    HashOption,
     HashState,
     IncludeGroup,
     NoticeCode,
@@ -39,7 +40,9 @@ from sysdelta.domain.records import (
     SnapshotMeta,
     SnapshotOptions,
     differing_entry_set_options,
+    differing_hash_options,
     fits_signed_64,
+    hashes_comparable,
 )
 
 if TYPE_CHECKING:
@@ -234,16 +237,28 @@ def test_a_time_beyond_64_bits_does_not_fit_a_store_column(value: int) -> None:
     assert not fits_signed_64(value)
 
 
-#: The options that change only what is recorded about an entry, or which roots a run has.
-NOT_ENTRY_SET_OPTIONS: frozenset[str] = frozenset({"max_hash_size", "keep_text_under", "signatures", "system"})
+#: The options that change only what is recorded about an entry, or which roots a run has: a
+#: difference in them warns of nothing.
+UNWARNED_OPTIONS: frozenset[str] = frozenset({"keep_text_under", "signatures", "system"})
 
 
 @pytest.mark.os_agnostic
-def test_every_snapshot_option_is_classified_as_entry_set_or_not() -> None:
+def test_every_snapshot_option_is_classified_as_entry_set_hash_or_unwarned() -> None:
     names = {field.name for field in dataclasses.fields(SnapshotOptions)}
+    entry_set = {option.value for option in EntrySetOption}
+    # hash_algorithm is a SnapshotMeta field, not an option field.
+    hash_options = {option.value for option in HashOption} - {"hash_algorithm"}
 
-    assert {option.value for option in EntrySetOption} | NOT_ENTRY_SET_OPTIONS == names
-    assert not {option.value for option in EntrySetOption} & NOT_ENTRY_SET_OPTIONS
+    assert entry_set | hash_options | UNWARNED_OPTIONS == names
+    assert len(entry_set) + len(hash_options) + len(UNWARNED_OPTIONS) == len(names)
+
+
+@pytest.mark.os_agnostic
+def test_every_hash_option_names_a_field_of_the_snapshot_meta_or_its_options() -> None:
+    meta_names = {field.name for field in dataclasses.fields(SnapshotMeta)}
+    option_names = {field.name for field in dataclasses.fields(SnapshotOptions)}
+
+    assert all(option.value in meta_names | option_names for option in HashOption)
 
 
 @pytest.mark.os_agnostic
@@ -275,3 +290,50 @@ def test_differing_entry_set_options_compares_excludes_in_order() -> None:
     new = SnapshotOptions(excludes=("!keep.log", "*.log"))
 
     assert differing_entry_set_options(old, new) == (EntrySetOption.EXCLUDES,)
+
+
+def _meta(*, algorithm: HashAlgorithm = HashAlgorithm.SHA256, max_hash_size: int | None = None) -> SnapshotMeta:
+    return dataclasses.replace(
+        _snapshot_meta(), hash_algorithm=algorithm, options=SnapshotOptions(max_hash_size=max_hash_size)
+    )
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("old", "new", "expected"),
+    [
+        (HashAlgorithm.SHA256, HashAlgorithm.SHA256, True),
+        (HashAlgorithm.XXH3, HashAlgorithm.XXH3, True),
+        (HashAlgorithm.SHA256, HashAlgorithm.BLAKE3, False),
+        (HashAlgorithm.NONE, HashAlgorithm.NONE, False),
+        (HashAlgorithm.NONE, HashAlgorithm.SHA256, False),
+    ],
+)
+def test_hashes_are_comparable_only_under_one_algorithm_that_hashes(
+    old: HashAlgorithm, new: HashAlgorithm, expected: bool
+) -> None:
+    assert hashes_comparable(_meta(algorithm=old), _meta(algorithm=new)) is expected
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("old", "new", "expected"),
+    [
+        (_meta, lambda: _meta(max_hash_size=None), ()),
+        (lambda: _meta(max_hash_size=5), lambda: _meta(max_hash_size=5), ()),
+        (_meta, lambda: _meta(algorithm=HashAlgorithm.XXH3), (HashOption.HASH_ALGORITHM,)),
+        (_meta, lambda: _meta(max_hash_size=5), (HashOption.MAX_HASH_SIZE,)),
+        (lambda: _meta(max_hash_size=5), lambda: _meta(max_hash_size=6), (HashOption.MAX_HASH_SIZE,)),
+        (_meta, lambda: _meta(algorithm=HashAlgorithm.XXH3, max_hash_size=5), (HashOption.HASH_ALGORITHM,)),
+        (
+            lambda: _meta(algorithm=HashAlgorithm.NONE),
+            lambda: _meta(algorithm=HashAlgorithm.NONE, max_hash_size=5),
+            (),
+        ),
+    ],
+    ids=["equal", "equal-limits", "algorithm", "limit-added", "limit-changed", "algorithm-wins", "no-hashing"],
+)
+def test_differing_hash_options_names_what_keeps_files_from_a_content_compare(
+    old: Callable[[], SnapshotMeta], new: Callable[[], SnapshotMeta], expected: tuple[HashOption, ...]
+) -> None:
+    assert differing_hash_options(old(), new()) == expected

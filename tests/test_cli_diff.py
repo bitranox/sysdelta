@@ -575,6 +575,45 @@ def test_snapshots_with_different_excludes_warn(cli_runner: CliRunner, tree: Pat
 
 
 @pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("old_args", "new_args", "message"),
+    [
+        (
+            ("--hash", "sha256"),
+            ("--hash", "xxh3"),
+            "the snapshots hashed file content with different algorithms (old: sha256, new: xxh3); content is "
+            "not compared, so a content change may be missed or show only as metadata",
+        ),
+        (
+            (),
+            ("--max-hash-size", "1K"),
+            "the snapshots were taken with a different hash size limit (old: none, new: 1024 bytes); a file one "
+            "of them hashed and the other did not is not compared by content, so a content change may be missed "
+            "or show only as metadata",
+        ),
+    ],
+    ids=["hash", "max-hash-size"],
+)
+def test_snapshots_differing_only_in_a_hash_option_warn_that_content_changes_may_be_missed(
+    cli_runner: CliRunner,
+    tree: Path,
+    tmp_path: Path,
+    *,
+    old_args: tuple[str, ...],
+    new_args: tuple[str, ...],
+    message: str,
+) -> None:
+    old, new = tmp_path / "old.sdsnap", tmp_path / "new.sdsnap"
+    _snap(cli_runner, old, "--path", str(tree), *old_args)
+    _snap(cli_runner, new, "--path", str(tree), *new_args)
+
+    result = _diff(cli_runner, str(old), str(new), "-o", str(tmp_path / "out.sddiff"), "--json")
+
+    assert result.exit_code == 0, result.output
+    assert _envelope(result)["warnings"] == [{"code": "options_differ", "message": message}]
+
+
+@pytest.mark.os_agnostic
 def test_snapshots_differing_only_in_keep_text_under_do_not_warn(
     cli_runner: CliRunner, tree: Path, tmp_path: Path
 ) -> None:
