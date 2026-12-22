@@ -962,6 +962,59 @@ def test_a_time_beyond_64_bits_is_stored_as_the_nearest_bound_with_its_exact_val
     assert rows["b"] == (None, None, None, None)
 
 
+_VALID_OPTIONS: dict[str, object] = {
+    "max_hash_size": None,
+    "keep_text_under": None,
+    "one_file_system": False,
+    "signatures": False,
+    "excludes": [],
+    "system": False,
+}
+
+
+def _set_options(path: Path, text: str) -> None:
+    connection = sqlite3.connect(path)
+    try:
+        connection.execute("UPDATE meta SET value = ? WHERE key = 'options'", (text,))
+        connection.commit()
+    finally:
+        connection.close()
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("options", "reason"),
+    [
+        ({**_VALID_OPTIONS, "max_hash_size": "big"}, "options.max_hash_size: expected an integer, found str"),
+        ({**_VALID_OPTIONS, "keep_text_under": True}, "options.keep_text_under: expected an integer, found bool"),
+        ({**_VALID_OPTIONS, "one_file_system": "yes"}, "options.one_file_system: expected true or false"),
+        ({k: v for k, v in _VALID_OPTIONS.items() if k != "signatures"}, "options.signatures: expected true or false"),
+        ({**_VALID_OPTIONS, "excludes": "*.tmp"}, "options.excludes: expected a JSON array"),
+        ({**_VALID_OPTIONS, "excludes": [1]}, "options.excludes: expected text, found int"),
+        ({**_VALID_OPTIONS, "system": None}, "options.system: expected true or false"),
+    ],
+)
+def test_an_unreadable_option_is_refused_naming_it(tmp_path: Path, options: dict[str, object], reason: str) -> None:
+    path = _snapshot(tmp_path / "s.sdsnap", (_root(), [_file("a")]))
+    _set_options(path, json.dumps(options))
+
+    with pytest.raises(StoreFormatError) as caught:
+        open_snapshot(path)
+
+    assert str(caught.value) == f"{path}: invalid snapshot metadata: {reason}"
+
+
+@pytest.mark.os_agnostic
+def test_options_that_are_no_json_are_refused_naming_the_entry(tmp_path: Path) -> None:
+    path = _snapshot(tmp_path / "s.sdsnap", (_root(), [_file("a")]))
+    _set_options(path, "not json")
+
+    with pytest.raises(StoreFormatError) as caught:
+        open_snapshot(path)
+
+    assert str(caught.value).startswith(f"{path}: invalid snapshot metadata: options: Expecting value")
+
+
 def _set_exact_times(path: Path, *, mtime_ns: int, exact_times: str) -> None:
     connection = sqlite3.connect(path)
     try:

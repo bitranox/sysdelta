@@ -44,7 +44,7 @@ import re
 import sqlite3
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Final, Self, cast
+from typing import TYPE_CHECKING, Final, Self, TypeVar, cast
 
 from ...application.models import StoredRoot
 from ...domain.enums import Capability, EntryKind, ExeType, HashAlgorithm, HashState, SourceKind
@@ -76,7 +76,7 @@ from .connection import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Callable, Iterator, Sequence
     from pathlib import Path
     from types import TracebackType
 
@@ -661,19 +661,34 @@ def _json_value(text: str) -> object:
 
 
 def _options_from_json(text: str) -> SnapshotOptions:
-    value = _json_value(text)
+    """Decode the ``options`` meta entry; a ``ValueError`` names the entry or the option it refuses."""
+    try:
+        value = _json_value(text)
+    except ValueError as exc:
+        raise ValueError(f"options: {exc}") from exc
     if not isinstance(value, dict):
         raise ValueError("options is not a JSON object")
     # json.loads builds an object's keys as str and its values as JSON values.
     options = cast("dict[str, object]", value)
     return SnapshotOptions(
-        max_hash_size=_optional_int(options.get("max_hash_size")),
-        keep_text_under=_optional_int(options.get("keep_text_under")),
-        one_file_system=_flag(options.get("one_file_system")),
-        signatures=_flag(options.get("signatures")),
-        excludes=_text_list(options.get("excludes")),
-        system=_flag(options.get("system")),
+        max_hash_size=_option(options, "max_hash_size", _optional_int),
+        keep_text_under=_option(options, "keep_text_under", _optional_int),
+        one_file_system=_option(options, "one_file_system", _flag),
+        signatures=_option(options, "signatures", _flag),
+        excludes=_option(options, "excludes", _text_list),
+        system=_option(options, "system", _flag),
     )
+
+
+_DecodedOption = TypeVar("_DecodedOption")
+
+
+def _option(options: dict[str, object], name: str, decode: Callable[[object], _DecodedOption]) -> _DecodedOption:
+    """Decode the option *name*; a refusal is prefixed ``options.<name>:`` so it says which one."""
+    try:
+        return decode(options.get(name))
+    except ValueError as exc:
+        raise ValueError(f"options.{name}: {exc}") from exc
 
 
 def _flag(value: object) -> bool:

@@ -36,6 +36,9 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 - `show` and `export` check every column of a diff row as they do for a snapshot row: a damaged
   `.sddiff` (an unknown kind, a non-integer size) stops them with exit 1 and an error naming the
   column.
+- A snapshot whose stored `options` cannot be read is refused (exit 1) with an error naming the
+  option, `invalid snapshot metadata: options.one_file_system: expected true or false`, or
+  `options:` before the JSON error when the entry is no JSON; it named no field before.
 - Configuration sections `[snapshot]` (`hash_workers`, `batch_rows`, `read_chunk_bytes`) and
   `[diff]` (`batch_rows`), deployed as `config.d/50-snapshot.toml`; an invalid value stops `snap`
   or `diff` with exit 78.
