@@ -277,6 +277,7 @@ def test_a_label_pairs_two_different_directories(cli_runner: CliRunner, tmp_path
         os.utime(copy / CONTROL, ns=(1_700_000_000 * ONE_SECOND_NS, 1_700_000_000 * ONE_SECOND_NS))
     (second / "only_second.txt").write_text("only here\n", encoding="utf-8")
     (second / "grow.txt").write_text("longer in the second copy\n", encoding="utf-8")
+    _bump_mtime(second / "grow.txt", (first / "grow.txt").stat())
     old, new, output = tmp_path / "old.sdsnap", tmp_path / "new.sdsnap", tmp_path / "out.sddiff"
     _snap_json(cli_runner, old, f"t={first}")
     _snap_json(cli_runner, new, f"t={second}")
