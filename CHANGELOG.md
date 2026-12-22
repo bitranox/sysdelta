@@ -11,7 +11,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   `--path LABEL=DIR`, repeatable) or of the whole system (`--system`) into one `.sdsnap` SQLite
   file (`-o`): metadata of every entry and, for regular files, a content hash
   (`--hash sha256|xxh3|blake3|none`, `--max-hash-size`), the executable type and optionally the
-  text of small UTF-8 files (`--keep-text-under`, at most 16M). Further options: `--exclude`
+  text of small UTF-8 files (`--keep-text-under`, at most 16M; stored in the snapshot, not read
+  back by `diff`, `show` or `export`). Further options: `--exclude`
   (`.gitignore` syntax), `--one-file-system`, `--ignore-case/--no-ignore-case`, `--force`,
   `--json`. Entries that cannot be read are recorded with their error and counted, and do not
   fail the run.
@@ -112,8 +113,9 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   hash is still not computed.
 - Ctrl-C during `snap` no longer waits for every file a worker is reading to be read to its end
   (minutes on a large file): the reader checks the run's stop after every chunk
-  (`read_chunk_bytes`) and gives the file up, so the run stops, removes its partial file and
-  exits 130 after at most one more chunk per worker.
+  (`read_chunk_bytes`) and gives the file up, so the run stops and removes its partial file
+  after at most one more chunk per worker (the exit code of an interrupted command is under
+  Changed).
 - `snap` stops reading a file once neither the hash nor the kept text needs more of it: a file
   not hashed (`--hash none`, or over `--max-hash-size`) that grew while it was read is no longer
   read to its end before its row gets `FileChangedError`.
@@ -207,11 +209,20 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 - The project is rebuilt from scratch as `sysdelta` (formerly `fingerprint`) on Python 3.15. The
   last state of the old Windows-only `fingerprint` tool is tagged `legacy-2.0.3`.
 - The module reference lists every place the code departs from the P1 plan, with the plan line,
-  what the code does instead and why, and the questions that are still open. It also corrects
-  the exit code of Ctrl+C: a command interrupted that way ends with 1 (`Abort:` on stderr), not
-  130. A command whose stdout reader goes away early (`sysdelta show FILE | head -1`) still
-  prints `Error: [Errno 32] Broken pipe` and ends with exit code 120; both wait for a shared fix
-  in `lib_cli_exit_tools` or the CLI template.
+  what the code does instead and why, among them that the snapshot readers do not return the
+  text `--keep-text-under` kept (`diff`, `show` and `export` do not use it). It also lists the
+  behaviour kept as the plan says (temp areas below a root other than the filesystem root are
+  not volatile; the `hidden:` line counts hidden groups whatever `--include` shows; one
+  directory snapped with and without `--ignore-case` under default labels is two unpaired
+  roots), known behaviour without a warning of its own (an owner or group name that cannot be
+  looked up in one snapshot makes every file of that owner or group a `metadata` row; on Windows the
+  times of a FAT or exFAT disk may move by an hour across a daylight saving change), and the
+  three questions still open: the pairing keys on case-insensitive roots, which wait for a
+  redesign of the key scheme, and the two exit codes below.
+- Ctrl+C (SIGINT) ends a command with exit code 1 and `Abort:` on stderr, not 130, and removes
+  the partial output file. A command whose stdout reader goes away early
+  (`sysdelta show FILE | head -1`) prints `Error: [Errno 32] Broken pipe` and ends with exit
+  code 120. Both wait for a fix in the CLI template or `lib_cli_exit_tools`.
 - `get_config.cache_clear()` is a method of the loader object rather than an attribute attached
   to a function, and the command tree, the commands and the in-memory adapters are imported at
   module top: no inline type or lint suppression is needed for them.

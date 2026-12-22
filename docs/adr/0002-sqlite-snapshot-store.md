@@ -29,7 +29,9 @@ and writes every difference; `show` and `export` read either result back. The st
 - **Written under a partial file of its own, renamed when complete.** The writer runs with the rollback
   journal off and without syncs, which is safe only because nothing but the finished file ever
   carries the output name: the partial file is renamed onto the output after the last row and
-  the metadata are written, and removed on any failure. Each run creates its partial file
+  the metadata are written, and removed on any failure before it is complete; when only that
+  final rename fails or is refused, the finished partial file is kept and named in the error.
+  Each run creates its partial file
   exclusively (`O_CREAT | O_EXCL`) under a name of its own, `<output>.<random hex>.partial`, so
   two runs writing one output never touch each other's file. With `--force` the last rename
   wins; without it the rename refuses a file that appeared at the output during the run

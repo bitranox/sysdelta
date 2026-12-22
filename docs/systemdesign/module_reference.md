@@ -214,15 +214,22 @@ Entries `snap` could not read do not change its exit code: each is stored with t
 class name in its `error` column, counted per root, and reported by one `entry_errors` warning.
 A directory whose listing fails part way keeps the entries read before the failure, and its own
 row carries the error.
-A command whose stdout reader goes away before all output was written
-(`sysdelta show FILE | head -1`) prints `Error: [Errno 32] Broken pipe` and "Exception ignored
-while flushing sys.stdout" and ends with exit code 120 (an open question, see "Departures from
-the P1 plan").
-Ctrl+C ends a command with exit code 1 and `Abort:` on stderr, not the 130 of the interrupt
-mapping (an open question, see "Departures from the P1 plan"); the partial output file is
-removed, also when the interrupt arrives during the final rename. A file a worker thread is reading when Ctrl+C arrives is given up after the chunk in
-progress (`read_chunk_bytes`), so the interrupt takes effect after at most one more chunk per
-worker, whatever the size of the file.
+
+No command ends with 130 or 141 today, although the table names them for an interrupt and a
+closed output pipe; both cases are open questions waiting for a fix in the CLI template or
+`lib_cli_exit_tools` (see "Open questions (not decided)" below):
+
+- Ctrl+C (SIGINT) ends a command with exit code 1, and stderr holds an empty line and
+  `Abort: ` (click turns the interrupt into its `Abort` error before the exit-code mapping of
+  `lib_cli_exit_tools` sees it). The partial output file is removed, also when the interrupt
+  arrives during the final rename. A file a worker thread is reading when Ctrl+C arrives is
+  given up after the chunk in progress (`read_chunk_bytes`), so the interrupt takes effect
+  after at most one more chunk per worker, whatever the size of the file.
+- A command whose stdout reader goes away before all output was written ends with exit code
+  120: `sysdelta show FILE | head -1` prints `Error: [Errno 32] Broken pipe` and "Exception
+  ignored while flushing sys.stdout", and a command whose whole output fits in the stream buffer
+  (`sysdelta info` with its stdout already closed) prints only the second message. A failure
+  such as `OutputExistsError` keeps its own exit code 1 when its stdout reader is gone too.
 
 ### The `--json` envelope
 
@@ -243,9 +250,10 @@ root label present in one snapshot only, in ascending label order, then one `ent
 recorded entries it could not read, the old one before the new one). Without
 `--json`, each warning is one `Warning: <message>` line on stderr and a failure is one
 `Error: <message>` line on stderr; at the bundled console log level (WARNING) nothing else
-reaches stderr. Every path these commands print, in the envelope and in the human lines (an
-`output`, a root label, a warning or an error message), is in the stored (`safe_text`) form, the
-form `show` gives: an undecodable byte of a POSIX name reads as the six characters of its escape
+reaches stderr, except after Ctrl+C or a stdout reader that went away (see "Exit Codes").
+Every path these commands print, in the envelope and in the human lines (an `output`, a root
+label, a warning or an error message), is in the stored (`safe_text`) form, the form `show`
+gives: an undecodable byte of a POSIX name reads as the six characters of its escape
 (`\udcff`; in `--json` text `\\udcff`). A usage error (exit 2) and a configuration error (exit 78)
 are plain text on stderr with an empty stdout, with or without `--json`. `show --json` streams
 its rows into the document; if reading fails part-way, stdout holds an unfinished document, the
@@ -848,11 +856,14 @@ exists, or that the test replacing it is named below.
   text reaches 64 MiB, and no more files are read ahead than may keep 64 MiB of text. Why: with
   `hash_workers` up to 64 and `keep_text_under` up to 16 MiB the count bounds allow about 2 GiB
   in flight. No output is held back.
-- **The snapshot readers do not load kept text.** Plan line 843-844: a record with every field
+- **The snapshot readers do not load kept text.** Plan lines 843-844: a record with every field
   set comes back equal from the reader. `files()` and `root_files()` leave `text_content` None;
-  the text stays in the table and nothing in P1 reads it from a record. Why: loading it made a
-  diff of a large store several times slower. `test_records_round_trip_through_the_reader`
-  asserts every field except the text and reads the text from the table.
+  the text `--keep-text-under` kept stays in the table, and `diff`, `show` and `export` do not
+  use it (owner decision, 2026-12-22, Q14: keep skipping, state it). Why: loading it made a
+  diff of a large store several times slower. Seen: a record read back cannot tell a kept text
+  from "no text kept"; a later feature that shows kept text reads it from the table itself.
+  `test_records_round_trip_through_the_reader` asserts every field except the text and reads
+  the text from the table.
 - **`SnapshotPorts.content_reader` replaces `read_content`.** Plan line 1323. The field is a
   factory that takes the run's stop check and returns the `ReadContent` reader; the stop check
   is no parameter of `ReadContent` (whose argument changed for the device, below). Why: a read must end when Ctrl+C arrives, and the
@@ -869,7 +880,8 @@ exists, or that the test replacing it is named below.
   `ReadContent(path, record, *, plan)`. The walker yields `WalkedEntry(os_path, record,
   device)`, the device being the `st_dev` of the same stat call that gave `file_id`, and the
   reader takes that entry and refuses a file whose `(st_dev, st_ino)` is not the walked pair
-  (`FileReplacedError`). Why: inode numbers are unique per device only, so a file on another
+  (`FileReplacedError`) (owner decision, 2026-12-22, Q16: also compare the disk). Why: inode
+  numbers are unique per device only, so a file on another
   filesystem (one mounted over a directory between the walk and the read) could carry the
   walked inode, size and mtime and be hashed under the walked row. The device is not stored:
   `FileRecord` and the snapshot format are unchanged. Seen: such a file is an error row; callers
@@ -891,7 +903,8 @@ exists, or that the test replacing it is named below.
   directory at the output) or is refused (an output that appeared during the run, without
   `--force`), `snap`, `diff` and `export` keep the complete partial file and end the error
   message with `; the finished <snapshot|diff|export> is kept as <path> (rename it yourself, or
-  delete it)` (owner decision, 2026-12-22, Q12 first part: keep the complete partial). A
+  delete it)` (owner decisions, 2026-12-22: Q12 first part, keep the complete partial; and for
+  the output that appeared during the run, "Keep it here too"). A
   failure before the content is complete, or a Ctrl+C during the rename, still removes it, and a
   partial file that vanished before the rename is not named. Why: a long run's work was lost at
   its last step, and only the rename failed. Seen: the error names a file that stays beside the
@@ -990,36 +1003,71 @@ exists, or that the test replacing it is named below.
   `# noqa: S108  # nosec B108` on that line in `domain/volatile.py`; the alternatives are a
   project-wide rule change or a second spelling of the tuple.
 
+### Kept as the plan says
+
+The owner was asked about each of these and chose to keep the behaviour the plan pins; none is
+a departure.
+
+- **Temp areas below a root other than the filesystem root are not volatile.** Plan line 474
+  (`VOLATILE_ROOT_PREFIXES`) and Decision 12: the temp-directory prefixes `/tmp/`, `/var/tmp/`,
+  `/var/cache/` and `/windows/temp/` mark a row volatile only under a root that is a filesystem
+  root, and the macOS temp locations (`/private/tmp`, `/var/folders/...`) are none of the
+  fixed markers (owner decision, 2026-12-22, Q9: K30 stays as the plan says). Seen: under
+  `--path /var` the rows of `tmp/` are ordinary rows, shown by default.
+- **The `hidden:` line counts every hidden group, whatever `--include` shows.** Plan line 610:
+  "The second result does not depend on `include`" (owner decision, 2026-12-22, Q11: keep,
+  spec-conform). Seen: with `--include volatile` the volatile rows are listed and still counted
+  under `hidden:`, so the totals stay comparable whatever is included.
+- **One directory snapped with and without `--ignore-case` under default labels is diffed as
+  two unpaired roots.** Decision 6 and plan line 1650 refuse a label captured
+  case-insensitive in one snapshot and case-sensitive in the other (`RootMismatchError`), and
+  Decision 5 case-folds a default label on a case-insensitive root. A path holding an upper-case
+  letter therefore gets two different default labels, which pair with nothing: `diff` reports
+  every entry of both as `added` and `deleted` with one `unpaired_root` warning each, and does
+  not refuse (owner decision, 2026-12-22, Q10: keep as is). A path without upper-case letters
+  keeps one label and is refused as Decision 6 says.
+
+### Known behaviour without a notice of its own
+
+- **An owner or group name that cannot be looked up gives `metadata` rows.** Plan lines
+  1006-1007: `owner` and `group` are the names from `pwd` and `grp`, None when the id has no
+  entry. When a name cannot be looked up while one snapshot is taken (an account removed, a
+  directory service that does not answer) and can in the other, every entry of that owner or
+  group differs in that field, and `diff` reports each as `metadata` with `owner` or `group`
+  in `changed`, though the numeric `uid` and `gid` did not change. No warning names the cause
+  (owner decision, 2026-12-22, Q13 last part: document it, no code change).
+- **File times on FAT and exFAT can move by an hour across a daylight saving change on
+  Windows.** These filesystems store local time, and Windows is said to convert it with the
+  daylight saving offset in force when it is read (not verified here). Between two snapshots
+  taken on either side of a daylight saving change every file time of such a disk would then
+  move by one hour, and `diff` reports each file as `metadata` with `mtime_ns` among the
+  `changed` fields, content unchanged. No warning names the cause (owner decision,
+  2026-12-22, Q13 last part: document it, no code change).
+- **The `leftover_partials` warning matches the output's name exactly.** `diff` and the walker
+  fold case on a case-insensitive root, the warning does not: the output's directory need not
+  lie in any root and has no case rule of its own. So `OUT.sdsnap.<16 hex>.partial`, left by a
+  run to `-o OUT.sdsnap`, is recorded by a later snap of `-o out.sdsnap` on such a root and is
+  `self` in `diff`, but no warning names it.
+
 ### Open questions (not decided)
 
-These differences from what a user might expect are known and left as they are until the
-owner decides; the code does what the plan says unless a departure above says otherwise.
+These are known, left as they are, and wait for the work named with each:
 
-- On a case-insensitive root a new or removed case variant can move an unchanged entry to
-  another key (wrong pairing), and a POSIX name holding the unit separator can produce
-  another entry's suffixed key; the plan records both as known limitations.
-- Ctrl+C during a command ends with exit code 1 (`Abort:` on stderr) instead of the 130 of the
-  interrupt mapping; the exit path is shared with the CLI template.
-- A command whose stdout reader goes away early (`sysdelta show FILE | head -1`) prints
-  `Error: [Errno 32] Broken pipe` and "Exception ignored while flushing sys.stdout" and ends
-  with exit code 120, also when its whole output fit in the stream buffer (`sysdelta info`,
-  `--help`). The process boundary in `adapters/cli/main.py` comes from the CLI template, and the
-  helpers a fix needs already live inside `lib_cli_exit_tools`; the owner's decision (Q18) is to
-  fix it there or in the template first, together with the Ctrl+C exit path above, and then take
-  it into sysdelta.
-- One directory snapped once with and once without `--ignore-case` under default labels is
-  diffed as two unpaired roots, not refused.
-- The `hidden:` line of `diff` counts the hidden groups whether or not `--include` shows them.
-- The `leftover_partials` warning names a partial file only when its name begins with the
-  output's name exactly; `diff` folds case on a case-insensitive root. So
-  `OUT.sdsnap.<16 hex>.partial`, left by a run to `-o OUT.sdsnap`, is recorded by a later snap of
-  `-o out.sdsnap` on such a root and is `self` in `diff`, but no warning names it. The output's
-  directory has no case rule of its own: it need not lie in any root.
-- A directory that cannot be listed still turns its children into `deleted` (or `added`) rows
-  in a later diff; `diff` warns with `entry_errors` (above), but the rows keep that category.
-- These have no notice of their own: an owner name that cannot be resolved (`metadata` rows),
-  and FAT or exFAT mtimes that shift across a daylight saving change.
-- The snapshot readers return records without kept text (described above).
+- **Pairing keys on case-insensitive roots** (Decisions 57 and 58, recorded there as known
+  limitations). On a case-insensitive root a new or removed case variant can move an unchanged
+  entry to another key, so `diff` reports it as `modified` beside a false `added` or `deleted`,
+  and a POSIX name holding the unit separator `\x1f` can produce another entry's suffixed key.
+  Waits for a redesign of the key scheme, planned as its own task (owner decision, 2026-12-22,
+  Q3): keys built from each entry's own name, the separator escaped or length-prefixed; it
+  changes the snapshot file format.
+- **The exit code of Ctrl+C** ("Exit Codes" above). The exit path in `adapters/cli/main.py`
+  is the CLI template's. Waits for a fix in the CLI template, `bitranox_template_py_cli`, that
+  maps an `Abort` caused by a `KeyboardInterrupt` to the interrupt code, which is then taken
+  into sysdelta (owner decision, 2026-12-22, Q7: template first).
+- **A stdout reader that goes away** ("Exit Codes" above). The helpers a fix needs already live
+  inside `lib_cli_exit_tools`. Waits for the fix in `lib_cli_exit_tools` or the CLI template,
+  taken into sysdelta together with the Ctrl+C fix (owner decision, 2026-12-22, Q18: shared
+  code first).
 
 ---
 
@@ -1112,4 +1160,4 @@ and `export`: they need no external resource, and tests run them on `tmp_path`.
 
 ---
 
-**Last Updated:** 2026-12-05 (snapshot modules, snap/diff/show/export, file format)
+**Last Updated:** 2026-12-22 (departures from the P1 plan, behaviour kept as the plan says, known behaviour, open questions, exit codes of Ctrl+C and a closed stdout)
