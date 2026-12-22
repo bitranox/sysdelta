@@ -89,6 +89,7 @@ class Harness:
     text: str | None = None
     errors_every: int = 0
     size: int | None = 1
+    kind: EntryKind = EntryKind.FILE
     boundaries: tuple[str, ...] = ()
     #: Describe every root with the Windows capability, as ``describe_root`` does on Windows.
     windows_roots: bool = False
@@ -138,7 +139,7 @@ class Harness:
                 raise KeyboardInterrupt
             self.produced[0] += 1
             error = "PermissionError" if self.errors_every and index % self.errors_every == 0 else None
-            record = FileRecord(rel_path=f"f{index}", kind=EntryKind.FILE, size=self.size, error=error)
+            record = FileRecord(rel_path=f"f{index}", kind=self.kind, size=self.size, error=error)
             yield WalkedEntry(os_path=f"{root.os_path}/f{index}", record=record, device=None)
 
     def content_reader(self, *, should_stop: Callable[[], bool]) -> Callable[..., FileRecord]:
@@ -631,6 +632,33 @@ def test_records_without_a_size_reserve_the_most_text_the_reader_keeps() -> None
     assert sink.written == 200
     fitting = IN_FLIGHT_TEXT_MAX_BYTES // (keep_under - 1)
     assert sink.max_gap <= fitting + 1, (sink.max_gap, fitting)
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("kind", [EntryKind.DIR, EntryKind.SYMLINK, EntryKind.OTHER])
+def test_entries_the_reader_never_reads_reserve_no_text(kind: EntryKind) -> None:
+    """A directory, link or other entry has no size and is never read, so it uses the whole window."""
+    keep_under = KEEP_TEXT_MAX_BYTES
+    harness = Harness(records_per_root=200, size=None, kind=kind)
+
+    take_snapshot(_request(hash_workers=8, batch_rows=1, keep_text_under=keep_under), ports=harness.ports())
+
+    sink = _sink(harness)
+    assert sink.written == 200
+    assert sink.max_gap > IN_FLIGHT_TEXT_MAX_BYTES // (keep_under - 1) + 1, sink.max_gap
+
+
+@pytest.mark.os_agnostic
+def test_files_already_carrying_an_error_reserve_no_text() -> None:
+    """The reader returns an error row unread, so its unknown size reserves nothing."""
+    keep_under = KEEP_TEXT_MAX_BYTES
+    harness = Harness(records_per_root=200, size=None, errors_every=1)
+
+    take_snapshot(_request(hash_workers=8, batch_rows=1, keep_text_under=keep_under), ports=harness.ports())
+
+    sink = _sink(harness)
+    assert sink.written == 200
+    assert sink.max_gap > IN_FLIGHT_TEXT_MAX_BYTES // (keep_under - 1) + 1, sink.max_gap
 
 
 @pytest.mark.os_agnostic

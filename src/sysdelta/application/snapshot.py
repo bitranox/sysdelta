@@ -424,8 +424,13 @@ class _RootWalker:
         ``keep_text_under``), so the reads in flight cannot hold more text than the window
         reserved. A file over ``max_hash_size`` is counted too: the reader keeps its text all the
         same. A file that turns out not to be UTF-8 keeps nothing; reserving too much only reads
-        fewer files ahead, reserving too little would break the bound.
+        fewer files ahead, reserving too little would break the bound. An entry the reader passes
+        through unread (:attr:`FileRecord.has_content_to_read` is False: a directory, a link, an
+        error row) reserves 0, though it has no size: reserving ``keep_text_under - 1`` for it
+        would let four of them fill the budget and stop the reads running in parallel.
         """
+        if not record.has_content_to_read:
+            return 0
         limit = self._content_plan.kept_text_limit(record.size)
         return 0 if limit is None else limit
 

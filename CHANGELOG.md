@@ -29,7 +29,10 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   text content is never exported. Options: `--force`, `--json`.
 - The text `snap` keeps in memory does not grow with `hash_workers`: no more files are read
   ahead than may keep 64 MiB of text together, beside a batch, which is written once its kept
-  text reaches 64 MiB (so it holds less than 64 MiB plus the one text that closed it).
+  text reaches 64 MiB (so it holds less than 64 MiB plus the one text that closed it). Only a
+  regular file walked without an error counts toward that bound: a directory, a symbolic link,
+  another entry or an error row is never read and takes no share of it, so a tree of many
+  directories still reads its files in parallel under `--keep-text-under 16M`.
 - `show` and `export` check every column of a diff row as they do for a snapshot row: a damaged
   `.sddiff` (an unknown kind, a non-integer size) stops them with exit 1 and an error naming the
   column.

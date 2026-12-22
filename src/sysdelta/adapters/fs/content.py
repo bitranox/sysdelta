@@ -56,7 +56,7 @@ from typing import TYPE_CHECKING, Protocol
 import blake3
 import xxhash
 
-from ...domain.enums import EntryKind, HashAlgorithm, HashState
+from ...domain.enums import HashAlgorithm, HashState
 from ...domain.exetype import EXE_HEAD_BYTES, detect_exe_type
 
 if TYPE_CHECKING:
@@ -360,7 +360,7 @@ def read_content(entry: WalkedEntry, *, plan: ContentPlan) -> FileRecord:
 def _read_record(entry: WalkedEntry, *, plan: ContentPlan, should_stop: Callable[[], bool]) -> FileRecord:
     """:func:`read_content`, asking ``should_stop`` after every chunk it reads."""
     record = entry.record
-    if record.kind is not EntryKind.FILE or record.error is not None:
+    if not record.has_content_to_read:
         return record
     size = record.size if record.size is not None else 0
     hash_state = _planned_state(size, plan)

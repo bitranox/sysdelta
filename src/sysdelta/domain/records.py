@@ -92,6 +92,23 @@ class FileRecord:
     text_content: str | None = None
     error: str | None = None
 
+    @property
+    def has_content_to_read(self) -> bool:
+        """Whether a snapshot reads this entry's content: a regular file the walk recorded without an error.
+
+        The content reader passes every other entry through unread, so the read-ahead window
+        reserves text only for an entry this answers True for.
+
+        Example:
+            >>> FileRecord(rel_path="a", kind=EntryKind.FILE).has_content_to_read
+            True
+            >>> FileRecord(rel_path="d", kind=EntryKind.DIR).has_content_to_read
+            False
+            >>> FileRecord(rel_path="a", kind=EntryKind.FILE, error="PermissionError").has_content_to_read
+            False
+        """
+        return self.kind is EntryKind.FILE and self.error is None
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class RootInfo:

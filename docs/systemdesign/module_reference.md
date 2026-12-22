@@ -436,7 +436,9 @@ case-folded on a case-insensitive root and compare case on a case-sensitive one,
 root's case rule decides, never the platform's default of igittigitt, which the walker overrides.
 
 Content is read by `[snapshot] hash_workers` threads, with at most twice that many files read
-ahead, and fewer when the files read ahead could keep more than 64 MiB of text together; on
+ahead, and fewer when the files read ahead could keep more than 64 MiB of text together (only
+a regular file walked without an error can keep text; any other entry is passed through unread
+and counts 0, `FileRecord.has_content_to_read`); on
 Linux a file is opened with
 `O_NOATIME` where the kernel allows it, so reading it does not change its access time. A file
 is hashed only while it is the entry the walk recorded: the open file must have the recorded
