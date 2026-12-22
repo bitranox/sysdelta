@@ -75,6 +75,11 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   authority", or "unable to open database file" for `localhost`), because the `file:` URI
   `Path.as_uri()` builds puts the server in the authority, which SQLite refuses. The URI now has
   an empty authority with the server first in its path (`file:////server/share/x.sdsnap`).
+- `snap --keep-text-under` keeps the text of a file under that size also when the file is not
+  hashed because it is larger than `--max-hash-size`: such a file was stored with
+  `hash_state` `skipped_size` and no text, against the option's help and the documentation.
+  Its content is now read to the end (at most `--keep-text-under` bytes) to keep the text; the
+  hash is still not computed.
 - `snap --path ""` (an empty value, as from an unset shell variable) is a usage error (exit 2,
   "the path is empty") and writes no output; it snapshotted the current directory before.
 - `diff` warns with `options_differ` when the two snapshots were taken with different options

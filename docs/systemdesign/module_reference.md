@@ -353,7 +353,9 @@ left out too. Before writing, the output is refused (exit 1):
 
 Take a snapshot of directory trees (`--path`) or of the whole system (`--system`) into one
 `.sdsnap` file. Every entry gets its metadata; a regular file also gets a content hash, its
-executable type and, below `--keep-text-under`, its text when it is valid UTF-8.
+executable type and, below `--keep-text-under`, its text when it is valid UTF-8 without a NUL
+character. The text is kept whether or not the file is hashed: a file over `--max-hash-size`
+but under `--keep-text-under` gets `hash_state` `skipped_size` and its text.
 
 | Option                                | Description                                                                                |
 |---------------------------------------|--------------------------------------------------------------------------------------------|
@@ -362,7 +364,7 @@ executable type and, below `--keep-text-under`, its text when it is valid UTF-8.
 | `--system`                            | Snapshot the whole system instead of `--path` roots                                        |
 | `--hash [sha256\|xxh3\|blake3\|none]` | The content hash; `none` records no hash (default: `sha256`)                               |
 | `--max-hash-size SIZE`                | Do not hash files larger than SIZE (e.g. `100M`)                                           |
-| `--keep-text-under SIZE`              | Keep the text of UTF-8 files smaller than SIZE, at most `16M`                              |
+| `--keep-text-under SIZE`              | Keep the text of UTF-8 files smaller than SIZE, hashed or not, at most `16M`               |
 | `--exclude PATTERN`                   | A `.gitignore`-style rule; repeatable                                                      |
 | `--one-file-system`                   | Stay on the device of each root                                                            |
 | `--ignore-case / --no-ignore-case`    | Treat names as case-insensitive or sensitive; default: the platform's rule                 |

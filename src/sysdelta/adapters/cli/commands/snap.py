@@ -206,7 +206,7 @@ def _run(ctx: click.Context, request: SnapshotRequest, *, services: AppServices,
     "--keep-text-under",
     metavar="SIZE",
     default=None,
-    help=f"Keep the text of UTF-8 files smaller than SIZE, at most {_KEEP_TEXT_LIMIT_TEXT}.",
+    help=f"Keep the text of UTF-8 files smaller than SIZE, hashed or not, at most {_KEEP_TEXT_LIMIT_TEXT}.",
 )
 @option("--exclude", "excludes", multiple=True, metavar="PATTERN", help="A .gitignore-style rule; repeatable.")
 @option("--one-file-system", is_flag=True, default=False, help="Stay on the device of each root.")

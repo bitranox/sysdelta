@@ -405,6 +405,20 @@ def test_keep_text_under_stores_small_text_only(cli_runner: CliRunner, tree: Pat
 
 
 @pytest.mark.os_agnostic
+def test_keep_text_under_keeps_text_of_an_unhashed_file(cli_runner: CliRunner, tree: Path, output: Path) -> None:
+    text = "caf" + chr(0xE9) + " " + "x" * 45 + "\n"
+    (tree / "c.txt").write_bytes(text.encode("utf-8"))
+
+    result = _snap(
+        cli_runner, "-o", str(output), "--path", str(tree), "--max-hash-size", "10", "--keep-text-under", "1K"
+    )
+
+    assert result.exit_code == 0, result.output
+    assert _records(output)["c.txt"].hash_state is HashState.SKIPPED_SIZE
+    assert _stored_texts(output)["c.txt"] == text
+
+
+@pytest.mark.os_agnostic
 def test_exclude_patterns_reach_the_walk(cli_runner: CliRunner, tree: Path, output: Path) -> None:
     result = _snap(cli_runner, "-o", str(output), "--path", str(tree), "--exclude", "sub/", "--exclude", "*.log")
 

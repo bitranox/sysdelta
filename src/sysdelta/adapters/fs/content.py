@@ -3,9 +3,10 @@
 A file is opened read-only and read once, in chunks of ``ContentPlan.chunk_bytes`` into a
 buffer each thread allocates once and reuses for every file it reads. Its first
 :data:`~sysdelta.domain.exetype.EXE_HEAD_BYTES` bytes give the executable type, the chunks feed
-the hash, and a file under ``keep_text_under`` is collected so it can be kept as text. Memory is
-one chunk per reading thread plus, for such a file, at most ``keep_text_under`` bytes; nothing
-else grows with the file size.
+the hash, and a file under ``keep_text_under`` is collected so it can be kept as text, whether
+or not it is hashed. A file that is neither hashed nor under that limit is read only as far as
+its head. Memory is one chunk per reading thread plus, for a file under the limit, at most
+``keep_text_under`` bytes; nothing else grows with the file size.
 
 The file's times are never written: on Linux the open asks for ``O_NOATIME`` and falls back to a
 plain open only when the kernel refuses it (the caller does not own the file). The open never
@@ -249,6 +250,11 @@ def _read_all(fd: int, *, hasher: _Hasher | None, keep_under: int | None, chunk_
 def _read_file(path: str, record: FileRecord, *, size: int, plan: ContentPlan, hash_state: HashState) -> _Content:
     """Open and read the walked file as far as ``hash_state`` and the text option need it.
 
+    A file under ``keep_text_under`` is read to its end even when it is not hashed (over
+    ``max_hash_size``, or the algorithm is ``none``): its text is kept whatever the hash
+    setting, and the text limit already bounds what that read holds. Any other unhashed file
+    is read only as far as its executable-type head.
+
     Raises:
         FileReplacedError: The path names another file than ``record``.
         FileChangedError: The file was written after the walk or during the read.
@@ -256,7 +262,7 @@ def _read_file(path: str, record: FileRecord, *, size: int, plan: ContentPlan, h
     """
     hasher = _new_hasher(plan.algorithm) if hash_state is HashState.HASHED else None
     keep_text = plan.keep_text_under is not None and size < plan.keep_text_under
-    keep_under = plan.keep_text_under if keep_text and hash_state is not HashState.SKIPPED_SIZE else None
+    keep_under = plan.keep_text_under if keep_text else None
     fd, before = _open_regular(path)
     try:
         _require_walked(path, before, record)

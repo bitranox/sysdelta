@@ -118,6 +118,26 @@ def test_a_file_over_the_limit_is_skipped_and_one_at_the_limit_is_hashed(tmp_pat
 
 
 @pytest.mark.os_agnostic
+def test_text_under_the_limit_is_kept_when_the_file_is_too_large_to_hash(tmp_path: Path) -> None:
+    """Decision 28: any file under keep_text_under keeps its text, whatever max_hash_size says."""
+    text = "caf" + chr(0xE9) + " " + "x" * 45 + "\n"
+    data = text.encode("utf-8")
+    assert len(data) == 52
+    record = _read(_write(tmp_path / "t.txt", data), ContentPlan(max_hash_size=10, keep_text_under=1024))
+    assert record.hash_state is HashState.SKIPPED_SIZE
+    assert record.content_hash is None
+    assert record.text_content == text
+
+
+@pytest.mark.os_agnostic
+def test_a_file_too_large_to_hash_and_not_under_the_text_limit_keeps_no_text(tmp_path: Path) -> None:
+    data = b"plain text\n" * 10
+    record = _read(_write(tmp_path / "t.txt", data), ContentPlan(max_hash_size=10, keep_text_under=len(data)))
+    assert record.hash_state is HashState.SKIPPED_SIZE
+    assert record.text_content is None
+
+
+@pytest.mark.os_agnostic
 def test_a_directory_record_is_returned_unchanged(tmp_path: Path) -> None:
     record = FileRecord(rel_path="sub", kind=EntryKind.DIR)
     (tmp_path / "sub").mkdir()
