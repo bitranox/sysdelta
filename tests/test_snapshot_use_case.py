@@ -51,6 +51,13 @@ class FakeSink:
     meta: SnapshotMeta | None = None
     aborted: bool = False
     records: list[FileRecord] = field(default_factory=list[FileRecord])
+    leftovers: tuple[Path, ...] = ()
+    leftover_error: OSError | None = None
+
+    def leftover_partials(self) -> Iterator[Path]:
+        yield from self.leftovers
+        if self.leftover_error is not None:
+            raise self.leftover_error
 
     def add_root(self, info: RootInfo) -> int:
         self.roots.append(info)
@@ -94,6 +101,8 @@ class Harness:
     read_started: threading.Event = field(default_factory=threading.Event)
     reads_given_up: int = 0
     should_stop: Callable[[], bool] | None = None
+    leftovers: tuple[Path, ...] = ()
+    leftover_error: OSError | None = None
 
     def describe_root(
         self, path: str, *, label: str | None, source_kind: SourceKind, ignore_case: bool | None
@@ -152,7 +161,12 @@ class Harness:
         self.created.append((output, force))
         if self.create_error is not None:
             raise self.create_error
-        self.sink = FakeSink(produced=self.produced, partial_path=output.with_name(output.name + ".run1.partial"))
+        self.sink = FakeSink(
+            produced=self.produced,
+            partial_path=output.with_name(output.name + ".run1.partial"),
+            leftovers=self.leftovers,
+            leftover_error=self.leftover_error,
+        )
         return self.sink
 
     def host_facts(self) -> tuple[str, str, str]:
@@ -388,6 +402,79 @@ def test_directories_on_another_filesystem_are_counted_in_one_notice_before_entr
         "8 directories lie on another filesystem and were not descended into: /opt/tree/home, "
         "/opt/tree/boot/efi, /opt/tree/srv and 5 more; give each filesystem as its own --path root "
         "to include it"
+    )
+
+
+def _leftover(token: str) -> Path:
+    return cast("Path", PurePosixPath(f"/opt/tree/sub/out.sdsnap.{token}.partial"))
+
+
+@pytest.mark.os_agnostic
+def test_leftover_partial_files_are_counted_in_one_notice_after_output_inside_root() -> None:
+    leftovers = tuple(_leftover(f"{index:016x}") for index in range(5))
+    harness = Harness(records_per_root=2, leftovers=leftovers)
+    request = SnapshotRequest(
+        output=cast("Path", PurePosixPath("/opt/tree/sub/out.sdsnap")),
+        roots=(RootRequest(path="/opt/tree"),),
+        tool_version="1",
+        signatures=True,
+    )
+
+    result = take_snapshot(request, ports=harness.ports())
+
+    assert [notice.code for notice in result.notices] == [
+        NoticeCode.OUTPUT_INSIDE_ROOT,
+        NoticeCode.LEFTOVER_PARTIALS,
+        NoticeCode.SIGNATURES_UNAVAILABLE,
+    ]
+    assert result.notices[1].message == (
+        "5 partial files of this output lie beside it, left by runs that stopped or written by a run "
+        "still in progress: /opt/tree/sub/out.sdsnap.0000000000000000.partial, "
+        "/opt/tree/sub/out.sdsnap.0000000000000001.partial, "
+        "/opt/tree/sub/out.sdsnap.0000000000000002.partial and 2 more; sysdelta never deletes them, "
+        "remove each one no run is writing"
+    )
+
+
+@pytest.mark.os_agnostic
+def test_one_leftover_partial_file_is_named_in_the_singular() -> None:
+    leftover = cast("Path", PurePosixPath(OUTPUT + ".0123456789abcdef.partial"))
+    harness = Harness(records_per_root=1, leftovers=(leftover,))
+
+    result = take_snapshot(_request(), ports=harness.ports())
+
+    assert [notice.code for notice in result.notices] == [NoticeCode.LEFTOVER_PARTIALS]
+    assert result.notices[0].message == (
+        "1 partial file of this output lies beside it, left by a run that stopped or written by a run "
+        f"still in progress: {leftover}; sysdelta never deletes it, "
+        "remove it if no run is writing it"
+    )
+
+
+@pytest.mark.os_agnostic
+def test_a_directory_that_cannot_be_searched_for_leftover_partials_is_reported() -> None:
+    harness = Harness(records_per_root=1, leftover_error=PermissionError(13, "denied"))
+
+    result = take_snapshot(_request(), ports=harness.ports())
+
+    assert [notice.code for notice in result.notices] == [NoticeCode.LEFTOVER_PARTIALS]
+    assert result.notices[0].message == (
+        f"the directory of output {OUTPUT} could not be searched for partial files that earlier runs "
+        "left (PermissionError)"
+    )
+    assert _sink(harness).meta is not None
+
+
+@pytest.mark.os_agnostic
+def test_a_search_for_leftover_partials_cut_short_names_what_it_found_and_why_it_stopped() -> None:
+    leftover = cast("Path", PurePosixPath(OUTPUT + ".0123456789abcdef.partial"))
+    harness = Harness(records_per_root=1, leftovers=(leftover,), leftover_error=OSError(5, "io"))
+
+    result = take_snapshot(_request(), ports=harness.ports())
+
+    assert [notice.code for notice in result.notices] == [NoticeCode.LEFTOVER_PARTIALS]
+    assert result.notices[0].message.endswith(
+        "remove it if no run is writing it; the directory could not be searched to the end (OSError)"
     )
 
 

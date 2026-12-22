@@ -364,6 +364,22 @@ def test_a_skip_path_matches_without_case_on_a_case_insensitive_root(tmp_path: P
     assert "keep.txt" in records
 
 
+@pytest.mark.os_agnostic
+def test_a_leftover_partial_of_a_skip_path_is_left_out(tmp_path: Path) -> None:
+    leftover = "out.sdsnap.0123456789abcdef.partial"
+    kept = (
+        "out.sdsnap.0123456789abcde.partial",
+        "other.sdsnap.0123456789abcdef.partial",
+        "sub/out.sdsnap.0123456789abcdef.partial",
+    )
+    make_files(tmp_path, leftover, *kept)
+
+    records = walk_records(tmp_path, plan=WalkPlan(skip_paths=(str(tmp_path / "out.sdsnap"),)))
+
+    assert leftover not in records
+    assert [name for name in kept if name not in records] == []
+
+
 @pytest.mark.os_posix
 def test_a_skip_path_spelled_through_a_symlink_still_removes_the_entry(tmp_path: Path) -> None:
     # Creating a symlink on Windows needs a privilege a test cannot assume.

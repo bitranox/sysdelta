@@ -197,6 +197,26 @@ def test_the_first_snapshot_inside_the_tree_is_hidden_as_self(
 
 
 @pytest.mark.os_agnostic
+def test_a_leftover_partial_of_the_first_snapshot_is_hidden_as_self(
+    cli_runner: CliRunner, tree: Path, tmp_path: Path
+) -> None:
+    before = tree / "before.sdsnap"
+    _snap(cli_runner, before, "--path", f"t={tree}")
+    # A later run to the same output was killed and left its partial file in the tree.
+    leftover = tree / "before.sdsnap.0123456789abcdef.partial"
+    leftover.write_bytes(b"half a store")
+    after = tmp_path / "after.sdsnap"
+    _snap(cli_runner, after, "--path", f"t={tree}")
+    output = tmp_path / "out.sddiff"
+
+    result = _diff(cli_runner, str(before), str(after), "-o", str(output), "--json")
+
+    assert result.exit_code == 0, result.output
+    assert _by_rel_path(output)[leftover.name]["category"] == "self"
+    assert _envelope(result)["data"]["summary"]["added"] == 0
+
+
+@pytest.mark.os_agnostic
 def test_include_all_shows_every_group(cli_runner: CliRunner, tree: Path, tmp_path: Path) -> None:
     before = tree / "before.sdsnap"
     _snap(cli_runner, before, "--path", f"t={tree}")

@@ -39,7 +39,7 @@ from igittigitt import IgnoreParser
 from ...application.models import WalkedEntry
 from ...domain.acl import format_posix_acl
 from ...domain.enums import Capability, EntryKind
-from ...domain.paths import safe_text
+from ...domain.paths import partial_owner, safe_text
 from ...domain.records import FileRecord, stored_time_ns
 from ...domain.volatile import DEFAULT_EXCLUDE_PATTERNS, PSEUDO_FS_PATTERNS
 
@@ -161,14 +161,18 @@ class _Walk:
         return name.casefold() if self.root.case_insensitive else name
 
     def is_self_file(self, os_path: str) -> bool:
-        """Whether the entry at *os_path* is one of the plan's skip paths, by identity.
+        """Whether the entry at *os_path* is one of the plan's skip paths, or a partial file of one, by identity.
 
-        The directory is looked up only when the name matches, which is rare, so a walk pays
-        one ``stat`` per same-named entry and nothing for the others.
+        A partial file of a skip path, ``<name>.<16 hex>.partial`` in the same directory, is a
+        leftover of a run that stopped or the file of a run still writing (see
+        :func:`~sysdelta.domain.paths.partial_owner`). The directory is looked up only when the
+        name matches, which is rare, so a walk pays one ``stat`` per such entry and nothing for
+        the others.
         """
         parent, name = os.path.split(os_path)
         folded = self.fold(name)
-        candidates = {item.directory for item in self.self_files if item.name == folded}
+        owner = partial_owner(folded)
+        candidates = {item.directory for item in self.self_files if item.name in (folded, owner)}
         return bool(candidates) and _directory_identity(parent) in candidates
 
     def is_excluded(self, os_path: str, raw_rel: str, *, is_dir: bool) -> bool:

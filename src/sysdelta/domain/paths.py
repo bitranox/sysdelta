@@ -27,6 +27,15 @@ _SIZE_FACTORS: Final = {"": 1, "K": 1024, "M": 1024**2, "G": 1024**3}
 # C0 controls, DEL and C1 controls: the characters that can drive a terminal.
 _CONTROL_RE: Final = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
+#: Suffix of the file an output is written to before it is renamed into place.
+PARTIAL_SUFFIX: Final = ".partial"
+#: Hex digits of the per-run token in a partial file's name, ``<output>.<token>.partial``.
+PARTIAL_TOKEN_HEX_DIGITS: Final = 16
+# The explicit class keeps the token to lowercase ASCII hex: \d and [[:xdigit:]] would let other
+# digits and upper case through.
+_PARTIAL_TAIL_RE: Final = re.compile(rf"\.[0-9a-f]{{{PARTIAL_TOKEN_HEX_DIGITS}}}{re.escape(PARTIAL_SUFFIX)}")
+_PARTIAL_TAIL_LENGTH: Final = 1 + PARTIAL_TOKEN_HEX_DIGITS + len(PARTIAL_SUFFIX)
+
 
 def safe_text(text: str) -> str:
     r"""Return *text* with every lone surrogate replaced by its literal escape.
@@ -260,8 +269,46 @@ def printable(text: str) -> str:
     return _CONTROL_RE.sub(lambda m: f"\\x{ord(m.group()):02x}", text)
 
 
+def _is_partial_name(name: str) -> bool:
+    """Whether *name* ends in ``.<16 hex>.partial`` after at least one other character."""
+    start = len(name) - _PARTIAL_TAIL_LENGTH
+    return start > 0 and _PARTIAL_TAIL_RE.fullmatch(name, start) is not None
+
+
+def partial_owner(name: str) -> str | None:
+    """Return the output that *name* is a partial file of, or None.
+
+    sysdelta writes an output through a partial file named ``<output>.<16 hex>.partial`` in the
+    output's directory, one name per run. A run that is killed leaves that file behind, and a
+    run still in progress is writing one; either way it is sysdelta's own file, never a file of
+    the user's. The test is exact: 16 lowercase hex digits, ``.partial`` in lower case, nothing
+    after it. A partial of a name that is itself a partial name has no owner, because a partial
+    file is never an output. The same rule serves a file name and a whole path or key: the
+    owner is everything before the token.
+
+    Args:
+        name: A file name, a path or an :func:`absolute_key`.
+
+    Returns:
+        *name* without its ``.<16 hex>.partial`` tail, or None when *name* has no such tail
+        or what is left is itself a partial name.
+
+    Example:
+        >>> partial_owner("out.sdsnap.0123456789abcdef.partial")
+        'out.sdsnap'
+        >>> partial_owner("out.sdsnap.0123456789ABCDEF.partial") is None
+        True
+    """
+    if not name.endswith(PARTIAL_SUFFIX) or not _is_partial_name(name):
+        return None
+    owner = name[:-_PARTIAL_TAIL_LENGTH]
+    return None if _is_partial_name(owner) else owner
+
+
 __all__ = [
     "LABEL_PATTERN",
+    "PARTIAL_SUFFIX",
+    "PARTIAL_TOKEN_HEX_DIGITS",
     "absolute_key",
     "default_label",
     "display_path",
@@ -270,6 +317,7 @@ __all__ = [
     "parent_key",
     "parse_root_argument",
     "parse_size",
+    "partial_owner",
     "printable",
     "safe_text",
 ]

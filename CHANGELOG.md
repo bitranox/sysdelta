@@ -50,6 +50,13 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   `output_inside_root` on the real locations of output and root: an output spelled through a
   symlink into a scanned root is no longer walked and hashed while it is written, and it is
   warned about.
+- A partial file of an output (`<output>.<16 lowercase hex>.partial` in the output's directory),
+  left by a run that was killed or written by a run still in progress, is sysdelta's own file:
+  `snap` records no row for one inside a scanned root, and `diff` reports one as `self`, not
+  `added`. `snap` names those beside its output in a `leftover_partials` warning (the count and
+  the first three paths) and never deletes them, because a partial file another run is still
+  writing looks exactly like a leftover. A directory that cannot be searched for them is named
+  in the same warning.
 - `snap` lists a directory only if its path still names the directory it recorded (same device
   and inode). A directory replaced while the walk runs, by a symlink or junction to somewhere
   else or by another directory moved into its place, keeps its recorded row with the error

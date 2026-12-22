@@ -22,7 +22,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Final
 
 from .enums import Capability, DiffCategory, EntryKind, HashState, IncludeGroup
-from .paths import parent_key
+from .paths import parent_key, partial_owner
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -148,9 +148,11 @@ def _metadata_fields(old: FileRecord, new: FileRecord, comparable: frozenset[Cap
 def explains_as_self(*, abs_key: str, is_dir: bool, classification: Classification, self_keys: frozenset[str]) -> bool:
     """Tell whether a difference is the tool's own footprint.
 
-    A self path itself is always explained. Its parent directory is explained only when
-    nothing but its times changed, because writing a file into a directory changes exactly
-    those.
+    A self path itself is always explained, and so is a partial file of one
+    (``<self path>.<16 hex>.partial``, see :func:`~sysdelta.domain.paths.partial_owner`): a run
+    that stopped leaves it beside its output, and a run still writing creates it there. Its
+    parent directory is explained only when nothing but its times changed, because writing a
+    file into a directory changes exactly those.
 
     Args:
         abs_key: The entry's absolute key (see :func:`~sysdelta.domain.paths.absolute_key`).
@@ -166,7 +168,7 @@ def explains_as_self(*, abs_key: str, is_dir: bool, classification: Classificati
         >>> explains_as_self(abs_key="/tmp", is_dir=True, classification=times, self_keys=frozenset({"/tmp/o"}))
         True
     """
-    if abs_key in self_keys:
+    if abs_key in self_keys or partial_owner(abs_key) in self_keys:
         return True
     if not is_dir or classification.category is not DiffCategory.METADATA:
         return False

@@ -293,6 +293,8 @@ class NoticeCode(StrEnum):
         MOUNTS_SKIPPED: Directories on another filesystem were recorded but not descended into.
         OPTIONS_DIFFER: The two snapshots of a diff differ in an option that changes which entries
             a walk records (an :class:`EntrySetOption`).
+        LEFTOVER_PARTIALS: Partial files of the output from other runs lie beside it (a run that
+            stopped, or one still writing), or its directory could not be searched for them.
 
     Example:
         >>> NoticeCode.ENTRY_ERRORS.value
@@ -305,6 +307,7 @@ class NoticeCode(StrEnum):
     ENTRY_ERRORS = "entry_errors"
     MOUNTS_SKIPPED = "mounts_skipped"
     OPTIONS_DIFFER = "options_differ"
+    LEFTOVER_PARTIALS = "leftover_partials"
 
 
 __all__ = [

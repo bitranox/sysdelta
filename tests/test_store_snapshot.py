@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, cast
 
 import pytest
 
-from sysdelta.adapters.store.connection import CACHE_SIZE_KIB, create_partial, open_reader, open_writer
+from sysdelta.adapters.store.connection import CACHE_SIZE_KIB, create_partial, open_reader, open_writer, partial_name
 from sysdelta.adapters.store.snapshot import (
     PARTIAL_SUFFIX,
     SNAPSHOT_APPLICATION_ID,
@@ -27,7 +27,7 @@ from sysdelta.adapters.store.snapshot import (
 from sysdelta.application.models import SNAPSHOT_COLUMNS
 from sysdelta.domain.enums import Capability, EntryKind, ExeType, HashAlgorithm, HashState, SourceKind
 from sysdelta.domain.errors import OutputExistsError, SchemaVersionError, StoreAccessError, StoreFormatError
-from sysdelta.domain.paths import safe_text
+from sysdelta.domain.paths import partial_owner, safe_text
 from sysdelta.domain.records import FileRecord, RootInfo, SnapshotMeta, SnapshotOptions
 
 if TYPE_CHECKING:
@@ -463,6 +463,28 @@ def test_nothing_but_the_partial_file_exists_before_finish(tmp_path: Path) -> No
     assert writer.partial_path.name.startswith("s.sdsnap.")
     assert writer.partial_path.name.endswith(PARTIAL_SUFFIX)
     writer.abort()
+
+
+@pytest.mark.os_agnostic
+def test_every_partial_name_is_one_the_own_file_rule_recognises(tmp_path: Path) -> None:
+    # The writer names the file and the walker and diff recognise it; one rule must serve both.
+    output = tmp_path / "s.sdsnap"
+    assert {partial_owner(partial_name(output)) for _ in range(64)} == {"s.sdsnap"}
+
+
+@pytest.mark.os_agnostic
+def test_the_writer_lists_the_partial_files_of_its_output_other_than_its_own(tmp_path: Path) -> None:
+    leftovers = ("s.sdsnap.0123456789abcdef.partial", "s.sdsnap.fedcba9876543210.partial")
+    others = ("s.sdsnap.0123456789abcde.partial", "t.sdsnap.0123456789abcdef.partial", "s.sdsnap")
+    for name in (*leftovers, *others):
+        (tmp_path / name).write_bytes(b"x")
+    writer = create_snapshot(tmp_path / "s.sdsnap", force=True)
+
+    found = sorted(path.name for path in writer.leftover_partials())
+    writer.abort()
+
+    assert found == sorted(leftovers)
+    assert all((tmp_path / name).exists() for name in leftovers)
 
 
 @pytest.mark.os_agnostic

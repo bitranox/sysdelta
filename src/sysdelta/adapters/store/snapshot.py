@@ -45,6 +45,7 @@ from .connection import (
     create_store,
     discard_partial,
     open_reader,
+    other_partials,
     prepare_output,
     put_in_place,
     read_identity,
@@ -288,6 +289,21 @@ class SnapshotWriter:
     def partial_path(self) -> Path:
         """The file this writer writes; it becomes the output at :meth:`finish`."""
         return self._partial
+
+    def leftover_partials(self) -> Iterator[Path]:
+        """Yield the other partial files of this writer's output, found in its directory now.
+
+        Each one is another run's: one that stopped before it finished, or one that is writing
+        the same output at this moment. None is removed (see
+        :func:`~sysdelta.adapters.store.connection.other_partials`).
+
+        Yields:
+            The path of each partial file of the output other than :attr:`partial_path`.
+
+        Raises:
+            OSError: The output's directory cannot be listed to the end.
+        """
+        return other_partials(self._output.path, own=self._partial)
 
     def _open(self) -> sqlite3.Connection:
         if self._connection is None:

@@ -243,6 +243,28 @@ def test_a_file_beside_a_self_path_is_not_self() -> None:
     assert not explains_as_self(abs_key="/tmp", is_dir=True, classification=times, self_keys=SELF_KEYS)
 
 
+@pytest.mark.os_agnostic
+def test_a_partial_file_of_a_self_path_is_self() -> None:
+    # A run that stopped leaves <output>.<16 hex>.partial beside its output.
+    added = Classification(category=DiffCategory.ADDED, changed=(), noise=False)
+    leftover = "/tmp/out/run.sdsnap.0123456789abcdef.partial"
+    assert explains_as_self(abs_key=leftover, is_dir=False, classification=added, self_keys=SELF_KEYS)
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    "abs_key",
+    [
+        "/tmp/out/run.sdsnap.0123456789abcde.partial",
+        "/tmp/out/other.sdsnap.0123456789abcdef.partial",
+        "/tmp/elsewhere/run.sdsnap.0123456789abcdef.partial",
+    ],
+)
+def test_a_name_that_is_not_a_partial_of_a_self_path_is_not_self(abs_key: str) -> None:
+    added = Classification(category=DiffCategory.ADDED, changed=(), noise=False)
+    assert not explains_as_self(abs_key=abs_key, is_dir=False, classification=added, self_keys=SELF_KEYS)
+
+
 Tally = dict[tuple[DiffCategory, bool, bool], int]
 
 TALLY: Tally = {

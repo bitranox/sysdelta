@@ -231,7 +231,7 @@ to stdout, and nothing else:
 ```
 
 `error.type` is the exception's class name. Warning codes are `output_inside_root`,
-`signatures_unavailable`, `mounts_skipped`, `entry_errors` (from `snap`, in that order) and `options_differ`,
+`leftover_partials`, `signatures_unavailable`, `mounts_skipped`, `entry_errors` (from `snap`, in that order) and `options_differ`,
 `unpaired_root`, `entry_errors` (from `diff`, in that order: one `options_differ` per option that changes the
 entry set and differs between the snapshots, `one_file_system` before `excludes`, then one `unpaired_root` per
 root label present in one snapshot only, in ascending label order, then one `entry_errors` per snapshot that
@@ -343,13 +343,17 @@ the file gets the output name by `link`, which refuses a taken name, and then lo
 name. On a file system without hard links (FAT, exFAT, many SMB shares) `link` fails; there the
 output name is checked and then renamed onto, and a file created between the check and the
 rename, a window of a few system calls, is still replaced. A partial file left by a
-crashed run is never removed by another run. The written file is
+crashed run is never removed by another run: it cannot be told from the partial file of a run
+that is writing the same output right now. Every name of the form `<output>.<16 lowercase
+hex>.partial` in the output's directory is such a file (`domain.paths.partial_owner`), and it
+is sysdelta's own: `snap` records no row for one and `diff` reports one as `self`, and `snap`
+names the ones beside its output in a `leftover_partials` warning. The written file is
 mode 0600 on POSIX. A store on a UNC path (`\\server\share\...`, an administrative share such as
 `\\localhost\C$\...` included), written or read, is opened through `file:////server/share/...`:
 `Path.as_uri()` puts the server in the URI authority, which SQLite refuses (and drops when it is
 `localhost`), while an empty authority hands the Windows build the path `//server/share/...`,
-which it opens as the UNC path. `snap` never records its own output or partial file: the walker leaves out
-an entry with the same name (case-folded on a case-insensitive root) in the same directory, the
+which it opens as the UNC path. `snap` never records its own output or a partial file of it: the walker leaves out
+an entry with the same name, or a partial name of it, (case-folded on a case-insensitive root) in the same directory, the
 directory compared by device and inode, so an output spelled through a symlink into a root is
 left out too. Before writing, the output is refused (exit 1):
 
@@ -410,7 +414,11 @@ are written in batches of `[snapshot] batch_rows`, and a batch is also written o
 text reaches 64 MiB, whichever comes first.
 
 Warnings: `output_inside_root` (the output's real location, symlinks resolved, lies below the
-real location of a scanned root, so writing it changes what is examined), `signatures_unavailable`, `mounts_skipped` (with `--one-file-system`, or `--system`
+real location of a scanned root, so writing it changes what is examined), `leftover_partials`
+(N partial files of the output from other runs lie beside it, left by runs that stopped or
+written by a run still in progress; the warning names the first three and sysdelta never deletes
+them; or the output's directory could not be searched for them, with the error's type),
+`signatures_unavailable`, `mounts_skipped` (with `--one-file-system`, or `--system`
 on POSIX: N directories lie on another filesystem; each is recorded as a row but nothing below
 it is, and the warning names the first three), `entry_errors` (N entries could not be read).
 
@@ -443,8 +451,9 @@ Compare snapshot OLD with snapshot NEW and write every difference to a `.sddiff`
 
 Every difference is stored in one category: `added`, `deleted`, `modified` (content differs,
 mtime too, or the mtime of either side is unknown), `silent` (content differs, mtime known on
-both sides and the same), `metadata`, `type_changed` or `self` (the tool's own output files and
-the times of their parent directories). Three groups are hidden
+both sides and the same), `metadata`, `type_changed` or `self` (the tool's own output files,
+their partial files `<output>.<16 lowercase hex>.partial`, and the times of their parent
+directories). Three groups are hidden
 from the summary unless `--include` names them: `noise` (a metadata change of the access time
 alone), `volatile` (cache and temp areas, such as `/tmp/` or `/var/cache/` below a filesystem
 root, or a `.cache` directory anywhere) and `self`. The diff file holds every row whatever
@@ -642,10 +651,29 @@ exists, or that the test replacing it is named below.
   gains `partial_path`, and the second `self_paths` entry is that name; nothing removes a
   leftover. Why: the plan is silent on two runs writing one output, and with one fixed name they
   deleted or shared each other's file. Seen: a killed run leaves a uniquely named partial file
-  behind (open question below). Tests kept under their plan name assert the new name:
+  behind, which the next item makes sysdelta's own. Tests kept under their plan name assert the new name:
   `test_nothing_but_the_partial_file_exists_before_finish`,
   `test_meta_carries_the_options_and_self_paths`,
   `test_an_output_inside_the_root_warns_and_is_not_recorded`.
+- **Every partial file of an output is sysdelta's own, and `snap` warns of the ones beside its
+  output.** Plan line 721 (Task 4) removes a leftover `<output>.partial` before the work, plan
+  lines 1340-1342 (Task 7) and Decision 15 make `self_paths` the output and one partial name,
+  and plan lines 171 and 285-287 pin the snap notices and the `NoticeCode` values. The code
+  treats every name `<output>.<16 lowercase hex>.partial` in the output's directory as a file of
+  that output (`domain.paths.partial_owner`, the one rule both sides use): the walker records no
+  row for one (`_Walk.is_self_file`), `diff` reports one as `self` (`explains_as_self`), and
+  `snap` lists them beside its output after the walk (`SnapshotSink.leftover_partials`, built on
+  `adapters.store.connection.other_partials`) and gives one `leftover_partials` warning, right
+  after `output_inside_root`, naming the count and the first three paths; it deletes none (owner
+  decision, 2026-12-22, Q2: keep the per-run names, mark and warn). A directory that cannot be
+  searched gives the same code with the error's type. Why: a partial file of a run still writing
+  looks exactly like a killed run's leftover, so deleting one could break a concurrent run, while
+  leaving it unmarked showed it as `added` in every later diff of a root holding it and said
+  nothing of it in `snap`. Seen: one more warning code; such a file is a `self` row in `diff`
+  and no row in `snap`. The match is exact (16 lowercase hex digits, `.partial` in lower case)
+  and case-folded on a case-insensitive root; a name that is itself a partial name has no
+  partial of its own. A user's file named exactly like a partial of an output beside that output
+  is hidden the same way.
 - **A missing output directory is a `StoreAccessError` caused by `FileNotFoundError`.** Plan
   lines 150-152 and 297: the cause is a `sqlite3.Error`. The exclusive create of the partial
   file fails before SQLite opens anything. `test_a_missing_parent_directory_is_a_store_access_error`
@@ -776,8 +804,6 @@ exists, or that the test replacing it is named below.
 These differences from what a user might expect are known and left as they are until the
 owner decides; the code does what the plan says unless a departure above says otherwise.
 
-- A partial file left by a killed run is never removed, and a later `diff` of a root holding
-  it reports it as `added`.
 - On a case-insensitive root a new or removed case variant can move an unchanged entry to
   another key (wrong pairing), and a POSIX name holding the unit separator can produce
   another entry's suffixed key; the plan records both as known limitations.

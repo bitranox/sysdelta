@@ -69,6 +69,7 @@ PINNED_ENUM_VALUES: tuple[tuple[type[StrEnum], tuple[str, ...]], ...] = (
             "entry_errors",
             "mounts_skipped",
             "options_differ",
+            "leftover_partials",
         ),
     ),
 )

@@ -16,6 +16,7 @@ from sysdelta.domain.paths import (
     parent_key,
     parse_root_argument,
     parse_size,
+    partial_owner,
     printable,
     safe_text,
 )
@@ -190,3 +191,48 @@ def test_printable_escapes_c0_del_and_c1(char: str, expected: str) -> None:
 @pytest.mark.parametrize("char", [" ", "~", chr(0xA0), chr(0xE9), chr(0x1F600)])
 def test_printable_keeps_characters_outside_the_control_ranges(char: str) -> None:
     assert printable(char) == char
+
+
+#: A partial file token: exactly 16 lowercase hex digits.
+_TOKEN = "0123456789abcdef"
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("name", "owner"),
+    [
+        (f"out.sdsnap.{_TOKEN}.partial", "out.sdsnap"),
+        (f"/tmp/t/out.sdsnap.{_TOKEN}.partial", "/tmp/t/out.sdsnap"),
+        (f"x.{_TOKEN}.partial", "x"),
+    ],
+)
+def test_a_partial_name_gives_the_output_it_belongs_to(name: str, owner: str) -> None:
+    assert partial_owner(name) == owner
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    "name",
+    [
+        "out.sdsnap",
+        "out.sdsnap.partial",
+        f".{_TOKEN}.partial",
+        f"out.sdsnap.{_TOKEN[:-1]}.partial",
+        f"out.sdsnap.{_TOKEN}0.partial",
+        f"out.sdsnap.{_TOKEN.upper()}.partial",
+        f"out.sdsnap.{_TOKEN[:-1]}g.partial",
+        f"out.sdsnap.{_TOKEN}.partial.bak",
+        f"out.sdsnap.{_TOKEN}.PARTIAL",
+        f"out.sdsnap.{_TOKEN}.partial\n",
+        f"out.sdsnap-{_TOKEN}.partial",
+        f"out.sdsnap.{_TOKEN[:-1]}{chr(0x0662)}.partial",
+    ],
+)
+def test_a_name_that_is_not_exactly_a_partial_name_has_no_owner(name: str) -> None:
+    assert partial_owner(name) is None
+
+
+@pytest.mark.os_agnostic
+def test_a_partial_of_a_partial_has_no_owner() -> None:
+    # Only an output's partial is sysdelta's own; a partial file is never an output.
+    assert partial_owner(f"out.sdsnap.{_TOKEN}.partial.{_TOKEN}.partial") is None

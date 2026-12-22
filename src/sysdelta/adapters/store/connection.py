@@ -16,7 +16,7 @@ spread over several calls, :func:`create_store`, :func:`put_in_place` and
 included, and a failing delete never replaces that exception. :func:`refuse_output_among` refuses
 an output that is one of the files the run reads. A crash leaves its partial file behind; no run
 removes another's, because a partial file of a run that is still working looks exactly like one
-that a crash left.
+that a crash left; :func:`other_partials` lists them so a caller can say they are there.
 
 No ``sqlite3`` exception leaves the store package: :func:`store_error` turns each into a
 :class:`~sysdelta.domain.errors.StoreFormatError` (the file is not a database) or a
@@ -35,10 +35,10 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, TypeVar
 
 from ...domain.errors import OutputExistsError, StoreAccessError, StoreFormatError, SysdeltaError
-from ...domain.paths import safe_text
+from ...domain.paths import PARTIAL_SUFFIX, PARTIAL_TOKEN_HEX_DIGITS, partial_owner, safe_text
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Iterator, Sequence
     from pathlib import Path
 
 #: Page cache of every connection, in KiB (``PRAGMA cache_size`` takes it negated).
@@ -52,14 +52,13 @@ _FILE_SCHEME: Final = "file://"
 #: Start of a ``file:`` URI with an empty authority, the only kind SQLite opens unchanged.
 _EMPTY_AUTHORITY: Final = "file:///"
 
-#: Suffix of the file a store or an export is written to before it is renamed into place.
-PARTIAL_SUFFIX: Final = ".partial"
-
 #: Mode of a written store or export on POSIX: it can hold kept file contents and the names and
 #: ACLs of a whole system.
 _PRIVATE_FILE_MODE: Final = 0o600
-#: Random bytes in a partial file's name; 64 bits make a clash between two runs negligible.
-_PARTIAL_TOKEN_BYTES: Final = 8
+#: Random bytes in a partial file's name, two hex digits each, so the name has the exact form
+#: :func:`~sysdelta.domain.paths.partial_owner` recognises; 64 bits make a clash between two runs
+#: negligible.
+_PARTIAL_TOKEN_BYTES: Final = PARTIAL_TOKEN_HEX_DIGITS // 2
 #: Names tried before giving up; a clash on every try means something else is creating them.
 _PARTIAL_ATTEMPTS: Final = 8
 
@@ -349,6 +348,32 @@ def create_partial(output: Path) -> Path:
     raise StoreAccessError(f"{output}: cannot create a partial file: every name tried already exists")
 
 
+def other_partials(output: Path, *, own: Path) -> Iterator[Path]:
+    """Yield the partial files of *output* in its directory, other than the file *own*.
+
+    A partial file of *output* is named ``<output name>.<16 hex>.partial`` (see
+    :func:`~sysdelta.domain.paths.partial_owner`); each one is a crashed run's leftover or the
+    file of a run that is writing *output* right now, and the two cannot be told apart, so
+    nothing here removes one. The directory is streamed, one entry at a time; only the files
+    found are yielded, nothing is kept.
+
+    Args:
+        output: Absolute path of the output.
+        own: The partial file of the calling run, which is not reported.
+
+    Yields:
+        The path of each other partial file, in the order the directory lists them.
+
+    Raises:
+        OSError: The directory cannot be listed, or its listing fails part-way; the files
+            yielded before stay valid.
+    """
+    with os.scandir(output.parent) as entries:
+        for entry in entries:
+            if entry.name != own.name and partial_owner(entry.name) == output.name:
+                yield output.with_name(entry.name)
+
+
 def create_store(partial: Path, schema: str) -> sqlite3.Connection:
     """Open the empty partial file *partial* for writing and create *schema* in it.
 
@@ -521,6 +546,7 @@ __all__ = [
     "discard_partial",
     "open_reader",
     "open_writer",
+    "other_partials",
     "partial_name",
     "prepare_output",
     "put_in_place",

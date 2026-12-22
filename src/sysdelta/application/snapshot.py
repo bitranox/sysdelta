@@ -63,8 +63,9 @@ IN_FLIGHT_TEXT_MAX_BYTES: Final = BATCH_TEXT_MAX_BYTES
 _LINUX_ATIME_POLICY: Final = "o_noatime_where_permitted"
 _OTHER_ATIME_POLICY: Final = "not_guaranteed"
 _SIGNATURES_MESSAGE: Final = "signature status is not available from this source yet; it is recorded as not comparable"
-#: How many of the directories not descended into the ``MOUNTS_SKIPPED`` notice names.
-BOUNDARY_EXAMPLES: Final = 3
+#: How many paths a notice that counts paths names: the directories not descended into
+#: (``MOUNTS_SKIPPED``) and the leftover partial files (``LEFTOVER_PARTIALS``).
+NAMED_EXAMPLES: Final = 3
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -219,14 +220,14 @@ class ReadWindow(Generic[_T]):
         return entry
 
 
-class BoundaryTally:
-    """Counts the directories a walk did not descend into, keeping the first few paths.
+class PathTally:
+    """Counts paths a notice reports, keeping the first few.
 
-    Memory stays bounded whatever the number of mount points: only
-    :data:`BOUNDARY_EXAMPLES` paths are kept.
+    Memory stays bounded whatever the number of paths (mount points, leftover partial files):
+    only :data:`NAMED_EXAMPLES` paths are kept.
 
     Example:
-        >>> tally = BoundaryTally()
+        >>> tally = PathTally()
         >>> for path in ("/a", "/b", "/c", "/d"):
         ...     tally.add(path)
         >>> tally.count, tally.examples
@@ -240,21 +241,21 @@ class BoundaryTally:
 
     @property
     def examples(self) -> tuple[str, ...]:
-        """The first paths reported, at most :data:`BOUNDARY_EXAMPLES`."""
+        """The first paths reported, at most :data:`NAMED_EXAMPLES`."""
         return tuple(self._examples)
 
     def add(self, path: str) -> None:
-        """Count one directory not descended into.
+        """Count one path.
 
         Args:
-            path: The directory's path as the walk spells it.
+            path: The path as the caller spells it.
         """
         self.count += 1
-        if len(self._examples) < BOUNDARY_EXAMPLES:
+        if len(self._examples) < NAMED_EXAMPLES:
             self._examples.append(safe_text(path))
 
 
-def _boundary_notice(tally: BoundaryTally) -> Notice:
+def _boundary_notice(tally: PathTally) -> Notice:
     """The ``MOUNTS_SKIPPED`` notice: how many directories, the first few of them."""
     subject = "1 directory lies" if tally.count == 1 else f"{tally.count} directories lie"
     named = ", ".join(tally.examples)
@@ -267,6 +268,61 @@ def _boundary_notice(tally: BoundaryTally) -> Notice:
             "give each filesystem as its own --path root to include it"
         ),
     )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _LeftoverSearch:
+    """What a look for leftover partial files of the output found.
+
+    Attributes:
+        found: The partial files of other runs, counted, the first few by path.
+        error: The class name of the ``OSError`` that ended the look early, or None.
+    """
+
+    found: PathTally
+    error: str | None = None
+
+
+def _search_leftovers(sink: SnapshotSink) -> _LeftoverSearch:
+    """Count the other partial files of the output; an ``OSError`` ends the look, not the run.
+
+    The snapshot is complete at this point, so a directory that cannot be listed (one the user
+    may write to but not read) costs only the notice its error is named in.
+    """
+    found = PathTally()
+    try:
+        for path in sink.leftover_partials():
+            found.add(str(path))
+    except OSError as exc:
+        return _LeftoverSearch(found=found, error=type(exc).__name__)
+    return _LeftoverSearch(found=found)
+
+
+def _leftover_notice(output: str, search: _LeftoverSearch) -> Notice | None:
+    """The ``LEFTOVER_PARTIALS`` notice, or None when nothing was found and nothing failed."""
+    found = search.found
+    stopped = f"({search.error})" if search.error is not None else ""
+    if not found.count:
+        if not stopped:
+            return None
+        message = (
+            f"the directory of output {safe_text(output)} could not be searched for partial files that "
+            f"earlier runs left {stopped}"
+        )
+        return Notice(code=NoticeCode.LEFTOVER_PARTIALS, message=message)
+    named = ", ".join(found.examples)
+    rest = found.count - len(found.examples)
+    more = f" and {rest} more" if rest else ""
+    if found.count == 1:
+        head = "1 partial file of this output lies beside it, left by a run that stopped"
+        tail = "sysdelta never deletes it, remove it if no run is writing it"
+    else:
+        head = f"{found.count} partial files of this output lie beside it, left by runs that stopped"
+        tail = "sysdelta never deletes them, remove each one no run is writing"
+    message = f"{head} or written by a run still in progress: {named}{more}; {tail}"
+    if stopped:
+        message += f"; the directory could not be searched to the end {stopped}"
+    return Notice(code=NoticeCode.LEFTOVER_PARTIALS, message=message)
 
 
 def _utc_now() -> str:
@@ -302,7 +358,7 @@ class _RootWalker:
         self._ports = ports
         self._sink = sink
         self._stop = threading.Event()
-        self.boundaries = BoundaryTally()
+        self.boundaries = PathTally()
         self._window = 2 * request.hash_workers
         self._read_content = ports.content_reader(should_stop=self._stop.is_set)
         self._content_plan = ContentPlan(
@@ -387,10 +443,11 @@ def _notices(
     request: SnapshotRequest,
     summaries: Sequence[RootSummary],
     *,
-    boundaries: BoundaryTally,
+    boundaries: PathTally,
+    leftovers: _LeftoverSearch,
     is_inside_root: IsInsideRoot,
 ) -> tuple[Notice, ...]:
-    """The run's warnings, in the pinned order."""
+    """The run's warnings, in the pinned order, with ``LEFTOVER_PARTIALS`` after ``OUTPUT_INSIDE_ROOT``."""
     notices: list[Notice] = []
     output = str(request.output)
     container = next((summary.info for summary in summaries if is_inside_root(output, summary.info)), None)
@@ -404,6 +461,9 @@ def _notices(
                 ),
             )
         )
+    leftover = _leftover_notice(output, leftovers)
+    if leftover is not None:
+        notices.append(leftover)
     if request.signatures:
         notices.append(Notice(code=NoticeCode.SIGNATURES_UNAVAILABLE, message=_SIGNATURES_MESSAGE))
     if boundaries.count:
@@ -512,7 +572,13 @@ def take_snapshot(request: SnapshotRequest, *, ports: SnapshotPorts) -> Snapshot
     try:
         walker = _RootWalker(request, ports, sink=sink)
         summaries = _walk_all(walker, infos, workers=request.hash_workers)
-        notices = _notices(request, summaries, boundaries=walker.boundaries, is_inside_root=ports.is_inside_root)
+        notices = _notices(
+            request,
+            summaries,
+            boundaries=walker.boundaries,
+            leftovers=_search_leftovers(sink),
+            is_inside_root=ports.is_inside_root,
+        )
         finished_utc = _utc_now()
         sink.finish(_meta(request, facts, sink=sink, finished_utc=finished_utc))
     except BaseException:
@@ -530,9 +596,9 @@ def take_snapshot(request: SnapshotRequest, *, ports: SnapshotPorts) -> Snapshot
 
 __all__ = [
     "BATCH_TEXT_MAX_BYTES",
-    "BOUNDARY_EXAMPLES",
     "IN_FLIGHT_TEXT_MAX_BYTES",
-    "BoundaryTally",
+    "NAMED_EXAMPLES",
+    "PathTally",
     "ReadWindow",
     "RecordBatch",
     "SnapshotPorts",

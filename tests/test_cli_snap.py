@@ -730,6 +730,41 @@ def test_an_output_spelled_through_a_symlink_into_the_root_warns_and_is_not_reco
     assert [name for name in records if name.startswith("out.sdsnap")] == []
 
 
+#: A partial file a killed run to ``out.sdsnap`` left behind: ``<output>.<16 hex>.partial``.
+_LEFTOVER = "out.sdsnap.0123456789abcdef.partial"
+
+
+@pytest.mark.os_agnostic
+def test_a_leftover_partial_beside_the_output_is_warned_of_and_kept(
+    cli_runner: CliRunner, tree: Path, output: Path
+) -> None:
+    leftover = output.with_name(_LEFTOVER)
+    leftover.write_bytes(b"half a store")
+
+    result = _snap(cli_runner, "-o", str(output), "--path", str(tree), "--json")
+
+    assert result.exit_code == 0, result.output
+    assert _codes(result) == ["leftover_partials"]
+    assert str(leftover) in _envelope(result)["warnings"][0]["message"]
+    assert leftover.read_bytes() == b"half a store"
+    assert sorted(entry.name for entry in output.parent.iterdir() if entry.name.startswith("out.")) == [
+        "out.sdsnap",
+        _LEFTOVER,
+    ]
+
+
+@pytest.mark.os_agnostic
+def test_a_leftover_partial_inside_the_root_is_not_recorded(cli_runner: CliRunner, tree: Path) -> None:
+    output = tree / "out.sdsnap"
+    (tree / _LEFTOVER).write_bytes(b"half a store")
+
+    result = _snap(cli_runner, "-o", str(output), "--path", str(tree), "--json")
+
+    assert result.exit_code == 0, result.output
+    assert _codes(result) == ["output_inside_root", "leftover_partials"]
+    assert [name for name in _records(output) if name.startswith("out.sdsnap")] == []
+
+
 def _walker_acting_after(rel_path: str, action: Callable[[], None]) -> WalkFiles:
     """The real walker, running *action* once it has described *rel_path* and before the row is read.
 
