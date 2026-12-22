@@ -85,7 +85,11 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   output or its partial file only in that form, or only in case on a case-insensitive root, is
   left out only when it is the same file: on a filesystem that keeps the spellings apart (a root
   snapped with `--ignore-case` on Linux, a decomposed name beside a composed one on ext4) it is a
-  user's file or directory and is recorded with everything below it, no longer left out.
+  user's file or directory and `snap` records it with everything below it, no longer leaving it
+  out. `diff` still matches such a name to the own output by its folded spelling, without
+  checking that it is the same file, so it puts that row in the `self` group, which `show` hides
+  by default (it is counted under `self` and listed with `--include self`); the entries below a
+  directory of that name are reported as usual.
 - `snap` lists a directory only if its path still names the directory it recorded (same device
   and inode). A directory replaced while the walk runs, by a symlink or junction to somewhere
   else or by another directory moved into its place, keeps its recorded row with the error
