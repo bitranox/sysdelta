@@ -39,7 +39,7 @@ from sysdelta.domain.records import (
     SnapshotMeta,
     SnapshotOptions,
     differing_entry_set_options,
-    stored_time_ns,
+    fits_signed_64,
 )
 
 if TYPE_CHECKING:
@@ -223,18 +223,15 @@ def test_schema_version_error_is_a_store_format_error() -> None:
 
 
 @pytest.mark.os_agnostic
-@pytest.mark.parametrize(
-    ("value", "expected"),
-    [
-        (TIME_NS_MAX, TIME_NS_MAX),
-        (TIME_NS_MIN, TIME_NS_MIN),
-        (TIME_NS_MAX + 1, None),
-        (TIME_NS_MIN - 1, None),
-        (0, 0),
-    ],
-)
-def test_a_time_is_kept_only_when_it_fits_64_bits(value: int, expected: int | None) -> None:
-    assert stored_time_ns(value) == expected
+@pytest.mark.parametrize("value", [TIME_NS_MAX, TIME_NS_MIN, 0])
+def test_a_time_inside_64_bits_fits_a_store_column(value: int) -> None:
+    assert fits_signed_64(value)
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("value", [TIME_NS_MAX + 1, TIME_NS_MIN - 1])
+def test_a_time_beyond_64_bits_does_not_fit_a_store_column(value: int) -> None:
+    assert not fits_signed_64(value)
 
 
 #: The options that change only what is recorded about an entry, or which roots a run has.

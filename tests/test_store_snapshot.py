@@ -71,6 +71,7 @@ PINNED_FILES_COLUMNS = (
     "content_hash",
     "text_content",
     "error",
+    "exact_times",
 )
 PINNED_ROOTS_COLUMNS = (
     "root_id",
@@ -155,7 +156,7 @@ def test_a_finished_snapshot_has_the_pinned_schema(tmp_path: Path) -> None:
     connection = sqlite3.connect(path)
     try:
         assert connection.execute("PRAGMA application_id").fetchone()[0] == SNAPSHOT_APPLICATION_ID == 1396986673
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == SNAPSHOT_SCHEMA_VERSION == 1
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == SNAPSHOT_SCHEMA_VERSION == 2
         tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         assert tables == {"meta", "roots", "files"}
         files = tuple(row[1] for row in connection.execute("PRAGMA table_info(files)"))
@@ -176,7 +177,7 @@ def test_meta_holds_exactly_the_pinned_keys(tmp_path: Path) -> None:
         connection.close()
     assert set(meta) == PINNED_META_KEYS
     assert meta["format"] == "sdsnap"
-    assert meta["schema_version"] == "1"
+    assert meta["schema_version"] == "2"
     options: object = json.loads(meta["options"])
     assert isinstance(options, dict)
     assert set(cast("dict[str, object]", options)) == {
@@ -322,7 +323,8 @@ def test_root_files_yields_the_stored_key(tmp_path: Path) -> None:
 def test_the_column_tuple_matches_the_files_table() -> None:
     stored = {"grp" if name == "group" else name for name in SNAPSHOT_COLUMNS if name not in {"root", "path"}}
     assert stored <= set(PINNED_FILES_COLUMNS)
-    assert set(PINNED_FILES_COLUMNS) - stored == {"root_id", "match_key", "name_key", "text_content"}
+    # exact_times is read into the time columns of a row, not exported as a column of its own.
+    assert set(PINNED_FILES_COLUMNS) - stored == {"root_id", "match_key", "name_key", "text_content", "exact_times"}
 
 
 @pytest.mark.os_agnostic
@@ -692,11 +694,12 @@ def test_the_reader_does_not_modify_the_file(tmp_path: Path) -> None:
 
 
 @pytest.mark.os_agnostic
-@pytest.mark.parametrize("mtime_ns", [2**63, -(2**63) - 1])
-def test_a_value_sqlite_cannot_bind_is_a_store_access_error(tmp_path: Path, mtime_ns: int) -> None:
+@pytest.mark.parametrize("size", [2**63, -(2**63) - 1])
+def test_a_value_sqlite_cannot_bind_is_a_store_access_error(tmp_path: Path, size: int) -> None:
     writer = create_snapshot(tmp_path / "s.sdsnap", force=False)
     root_id = writer.add_root(_root())
-    record = FileRecord(rel_path="a", kind=EntryKind.FILE, mtime_ns=mtime_ns)
+    # A size, not a time: a time beyond 64 bits is stored with its exact value beside the column.
+    record = FileRecord(rel_path="a", kind=EntryKind.FILE, size=size)
     try:
         with pytest.raises(StoreAccessError, match="cannot access the store") as caught:
             writer.add_files(root_id, [record])
@@ -813,3 +816,96 @@ def test_abort_does_not_raise_when_the_partial_file_cannot_be_deleted(tmp_path: 
     finally:
         folder.chmod(0o700)
     assert [entry.name for entry in folder.iterdir()] == [writer.partial_path.name]
+
+
+@pytest.mark.os_agnostic
+def test_times_beyond_64_bits_are_read_back_exactly(tmp_path: Path) -> None:
+    # Every time field, each beyond the signed 64-bit range, both directions and far from the bound.
+    record = FileRecord(
+        rel_path="a", kind=EntryKind.FILE, mtime_ns=2**63, ctime_ns=10**22, atime_ns=-(2**63) - 1, birth_ns=-(10**22)
+    )
+    path = _snapshot(tmp_path / "s.sdsnap", (_root(), [record, _file("b")]))
+    stored = _stored_keys(path)
+    assert stored["a"] == record
+    assert (stored["b"].mtime_ns, stored["b"].atime_ns) == (None, None)
+
+
+@pytest.mark.os_agnostic
+def test_a_time_beyond_64_bits_is_stored_as_the_nearest_bound_with_its_exact_value_beside_it(tmp_path: Path) -> None:
+    record = FileRecord(rel_path="a", kind=EntryKind.FILE, mtime_ns=2**63, atime_ns=-(2**63) - 1, ctime_ns=5)
+    path = _snapshot(tmp_path / "s.sdsnap", (_root(), [record, _file("b")]))
+    connection = sqlite3.connect(path)
+    try:
+        selected = connection.execute("SELECT rel_path, mtime_ns, atime_ns, ctime_ns, exact_times FROM files")
+        rows = {rel_path: (mtime, atime, ctime, exact) for rel_path, mtime, atime, ctime, exact in selected}
+    finally:
+        connection.close()
+    assert rows["a"][:3] == (2**63 - 1, -(2**63), 5)
+    assert json.loads(rows["a"][3]) == {"atime_ns": str(-(2**63) - 1), "mtime_ns": str(2**63)}
+    assert rows["b"] == (None, None, None, None)
+
+
+def _set_exact_times(path: Path, *, mtime_ns: int, exact_times: str) -> None:
+    connection = sqlite3.connect(path)
+    try:
+        connection.execute("UPDATE files SET mtime_ns = ?, exact_times = ?", (mtime_ns, exact_times))
+        connection.commit()
+    finally:
+        connection.close()
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("mtime_ns", "exact_times", "reason"),
+    [
+        (2**63 - 1, "not json", "Expecting value"),
+        (2**63 - 1, "[]", "not a non-empty JSON object"),
+        (2**63 - 1, "{}", "not a non-empty JSON object"),
+        (2**63 - 1, '{"size": "9223372036854775808"}', "not a time column"),
+        (2**63 - 1, '{"mtime_ns": 9223372036854775808}', "no decimal integer text"),
+        (2**63 - 1, '{"mtime_ns": "1e30"}', "no decimal integer text"),
+        (2**63 - 1, '{"mtime_ns": "5"}', "fits its column"),
+        (5, '{"mtime_ns": "9223372036854775808"}', "bound of its exact value"),
+        (-(2**63), '{"mtime_ns": "9223372036854775808"}', "bound of its exact value"),
+        (2**63 - 1, "[" * 600 + "]" * 600, "longer than 512"),
+    ],
+)
+def test_a_malformed_exact_time_is_a_format_error(tmp_path: Path, mtime_ns: int, exact_times: str, reason: str) -> None:
+    path = _snapshot(tmp_path / "s.sdsnap", (_root(), [_file("a")]))
+    _set_exact_times(path, mtime_ns=mtime_ns, exact_times=exact_times)
+    with open_snapshot(path) as reader:
+        with pytest.raises(StoreFormatError, match=reason) as caught:
+            list(reader.files())
+        message = str(caught.value)
+        # The traceback holds the suspended row generator; dropped while the reader is open, it
+        # closes cleanly. Collected after the reader closed, it reports the closed database (a
+        # defect of the reader's own, not of this test).
+        caught.value.__traceback__ = None
+        del caught
+    assert str(path) in message
+
+
+def _as_schema_1(path: Path) -> None:
+    """Turn a snapshot of this release into one of schema 1, which had no ``exact_times``."""
+    connection = sqlite3.connect(path)
+    try:
+        connection.execute("ALTER TABLE files DROP COLUMN exact_times")
+        connection.execute("UPDATE meta SET value = '1' WHERE key = 'schema_version'")
+        connection.execute("PRAGMA user_version = 1")
+        connection.commit()
+    finally:
+        connection.close()
+
+
+@pytest.mark.os_agnostic
+def test_a_snapshot_of_schema_1_is_still_read(tmp_path: Path) -> None:
+    record = FileRecord(rel_path="a", kind=EntryKind.FILE, mtime_ns=5, atime_ns=None)
+    path = _snapshot(tmp_path / "s.sdsnap", (_root(), [record]))
+    _as_schema_1(path)
+    with open_snapshot(path) as reader:
+        files = list(reader.files())
+        keyed = list(reader.root_files(1))
+        only = list(reader.files("data"))
+    assert [stored for _, stored in files] == [record]
+    assert [stored for _, stored in keyed] == [record]
+    assert [stored for _, stored in only] == [record]

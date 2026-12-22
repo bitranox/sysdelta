@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from cli_text import squeezed
-from fs_walk_helpers import decomposed_names_survive
+from fs_walk_helpers import YEAR_2300_NS, YEAR_2400_NS, decomposed_names_survive, set_far_future_mtime_ns
 from lib_layered_config import Config
 
 from sysdelta.adapters import cli as cli_mod
@@ -647,3 +647,70 @@ def test_an_entry_unreadable_in_one_snapshot_is_metadata_with_error(cli_runner: 
     assert result.exit_code == 0, result.output
     assert (row["category"], json.loads(row["changed"])) == ("metadata", ["error"])
     assert (row["old_kind"], row["new_kind"]) == ("other", "file")
+
+
+@pytest.mark.os_agnostic
+def test_a_change_between_two_times_beyond_64_bits_is_reported(
+    cli_runner: CliRunner, tree: Path, tmp_path: Path
+) -> None:
+    """Two modification times past 2262 differ: the diff compares them, not only the change time."""
+    future = tree / "future.txt"
+    future.write_text("x\n", encoding="utf-8")
+    set_far_future_mtime_ns(future, YEAR_2300_NS)
+    before, after = _before_and_after(cli_runner, tree, tmp_path)
+    set_far_future_mtime_ns(future, YEAR_2400_NS)
+    _snap(cli_runner, after, "--path", f"t={tree}")
+    output = tmp_path / "out.sddiff"
+
+    result = _diff(cli_runner, str(before), str(after), "-o", str(output))
+
+    assert result.exit_code == 0, result.output
+    row = _by_rel_path(output)["future.txt"]
+    assert row["category"] == "metadata"
+    assert {"mtime_ns", "atime_ns"} <= set(json.loads(row["changed"]))
+    # The diff's mtime columns hold 64-bit integers; the snapshots keep the exact values.
+    assert (row["old_mtime_ns"], row["new_mtime_ns"]) == (None, None)
+
+
+def _as_schema_1(path: Path) -> None:
+    """Turn a snapshot into one of schema 1, which kept each time beyond 64 bits as NULL."""
+    connection = sqlite3.connect(path)
+    try:
+        held = connection.execute(
+            "SELECT root_id, match_key, exact_times FROM files WHERE exact_times IS NOT NULL"
+        ).fetchall()
+        assert held, "the snapshot holds no time beyond 64 bits"
+        for root_id, key, exact in held:
+            for name in json.loads(exact):
+                connection.execute(
+                    f"UPDATE files SET {name} = NULL WHERE root_id = ? AND match_key = ?",  # noqa: S608 - a time column name the store wrote
+                    (root_id, key),
+                )
+        connection.execute("ALTER TABLE files DROP COLUMN exact_times")
+        connection.execute("UPDATE meta SET value = '1' WHERE key = 'schema_version'")
+        connection.execute("PRAGMA user_version = 1")
+        connection.commit()
+    finally:
+        connection.close()
+
+
+@pytest.mark.os_agnostic
+def test_a_snapshot_of_schema_1_is_diffed_against_one_of_schema_2(
+    cli_runner: CliRunner, tree: Path, tmp_path: Path
+) -> None:
+    """Schema 1 kept a time beyond 64 bits as NULL; beside the exact value it is no change."""
+    future = tree / "future.txt"
+    future.write_text("x\n", encoding="utf-8")
+    set_far_future_mtime_ns(future, YEAR_2300_NS)
+    before, after = _before_and_after(cli_runner, tree, tmp_path)
+    _as_schema_1(before)
+    (tree / "keep.txt").write_text("changed\n", encoding="utf-8")
+    _snap(cli_runner, after, "--path", f"t={tree}")
+    output = tmp_path / "out.sddiff"
+
+    result = _diff(cli_runner, str(before), str(after), "-o", str(output))
+
+    assert result.exit_code == 0, result.output
+    rows = _by_rel_path(output)
+    assert _is_absent_or_atime_only(rows.get("future.txt"))
+    assert rows["keep.txt"]["category"] in {"modified", "silent"}

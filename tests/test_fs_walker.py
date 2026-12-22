@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 from fs_walk_helpers import (
+    INT64_MAX,
     decomposed_names_survive,
     ignore_self_path,
     make_files,
@@ -490,14 +491,17 @@ def test_pending_work_does_not_grow_with_the_file_count(tmp_path: Path) -> None:
 
 
 @pytest.mark.os_agnostic
-def test_a_time_beyond_64_bits_is_recorded_as_none(tmp_path: Path) -> None:
+def test_a_time_beyond_64_bits_is_recorded_exactly(tmp_path: Path) -> None:
     make_files(tmp_path, "future.txt", "plain.txt")
     set_far_future_times(tmp_path / "future.txt")
+    info = (tmp_path / "future.txt").stat()
 
     records = walk_records(tmp_path)
 
     future = records["future.txt"]
-    assert (future.mtime_ns, future.atime_ns) == (None, None)
+    assert (future.mtime_ns, future.atime_ns) == (info.st_mtime_ns, info.st_atime_ns)
+    assert future.mtime_ns is not None
+    assert future.mtime_ns > INT64_MAX
     assert future.error is None
     assert future.size == 1
     assert records["plain.txt"].mtime_ns is not None

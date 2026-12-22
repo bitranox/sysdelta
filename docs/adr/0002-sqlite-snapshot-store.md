@@ -21,7 +21,8 @@ and writes every difference; `show` and `export` read either result back. The st
 
 - **One SQLite file per snapshot (`.sdsnap`) and one per diff (`.sddiff`).** Each carries its
   own `PRAGMA application_id` (`SDS1` for a snapshot, `SDD1` for a diff) and
-  `PRAGMA user_version` (the schema version, 1), and a `meta` table describing the run. A
+  `PRAGMA user_version` (the schema version: 2 for a snapshot, 1 for a diff), and a `meta`
+  table describing the run. A
   reader tells the kind of a file from the application id, never from its name. Every
   connection is opened through a `file:` URI and runs with a 256 KiB page cache; no connection
   attaches a second database.

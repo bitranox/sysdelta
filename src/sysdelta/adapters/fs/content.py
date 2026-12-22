@@ -58,7 +58,6 @@ import xxhash
 
 from ...domain.enums import EntryKind, HashAlgorithm, HashState
 from ...domain.exetype import EXE_HEAD_BYTES, detect_exe_type
-from ...domain.records import stored_time_ns
 
 if TYPE_CHECKING:
     from collections.abc import Buffer, Callable
@@ -187,8 +186,8 @@ def _require_walked(entry: WalkedEntry, result: os.stat_result) -> None:
     The identity is the pair the walk read, ``(st_dev, st_ino)``: inode numbers are unique per
     device only, so a file on another filesystem can carry the walked inode, size and mtime. A
     value the walk did not record (None) is not compared: an entry without a device or a record
-    without ``file_id`` makes no claim about that half of the identity, and an mtime outside 64
-    bits was recorded as None. The walker sets all four for every regular file.
+    without ``file_id`` makes no claim about that half of the identity. The walker sets all four
+    for every regular file, the mtime exactly even outside the signed 64-bit range.
 
     Raises:
         FileReplacedError: The device is not the walked one, or the inode is not the record's
@@ -201,7 +200,7 @@ def _require_walked(entry: WalkedEntry, result: os.stat_result) -> None:
     if other_device or other_inode:
         raise FileReplacedError(errno.ESTALE, "another file than the walked one is at the path", path)
     size_moved = record.size is not None and result.st_size != record.size
-    mtime_moved = record.mtime_ns is not None and stored_time_ns(result.st_mtime_ns) != record.mtime_ns
+    mtime_moved = record.mtime_ns is not None and result.st_mtime_ns != record.mtime_ns
     if size_moved or mtime_moved:
         raise FileChangedError(errno.ESTALE, "file changed since it was walked", path)
 

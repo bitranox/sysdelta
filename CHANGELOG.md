@@ -138,6 +138,13 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   input snapshot that recorded entries it could not read (old before new), naming the side and
   the count: a directory one snapshot could not list has no children there, so files that still
   exist are reported as `deleted` (new side) or `added` (old side). `diff` warned nothing before.
+- A file time outside the signed 64-bit nanosecond range (before 1678 or after 2262) is kept
+  exactly: the snapshot stores the nearest bound in the time column and the exact value in the
+  new `files.exact_times` column, so `diff` reports a change between two such times. It was
+  stored as NULL, and two such times were never compared. Snapshots are now schema 2; this
+  release still reads schema 1, while a release that knows only schema 1 refuses schema 2 with
+  `SchemaVersionError`. Beside a schema 1 snapshot's NULL such a time is no change. The
+  `.sddiff` mtime columns stay 64-bit integers and are NULL for such a time.
 - `diff` reports an entry that one snapshot could not stat (stored as kind `other` with its
   error, for example a file in a directory without search permission, or one deleted between
   its directory's listing and its stat) as `metadata` with `changed` `["error"]`. It was

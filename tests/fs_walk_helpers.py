@@ -67,6 +67,10 @@ def walk_records(
 YEAR_2300_SECONDS: Final = 10_413_792_000
 #: The largest value a signed 64-bit integer holds.
 INT64_MAX: Final = 2**63 - 1
+#: 2300-01-01T00:00:00Z in nanoseconds.
+YEAR_2300_NS: Final = YEAR_2300_SECONDS * 1_000_000_000
+#: 2400-06-01T00:00:00Z in nanoseconds: also beyond the signed 64-bit range, and later.
+YEAR_2400_NS: Final = 13_582_598_400 * 1_000_000_000
 
 
 def set_far_future_times(path: Path) -> None:
@@ -78,6 +82,17 @@ def set_far_future_times(path: Path) -> None:
     os.utime(path, (YEAR_2300_SECONDS, YEAR_2300_SECONDS))
     if path.stat().st_mtime_ns <= INT64_MAX:
         pytest.skip("this filesystem cannot store a time beyond the signed 64-bit nanosecond range")
+
+
+def set_far_future_mtime_ns(path: Path, mtime_ns: int) -> None:
+    """Set *path*'s access and modification times to *mtime_ns* exactly, or skip the test.
+
+    A filesystem that cannot store the time exactly keeps another one; then the case under test
+    does not exist there.
+    """
+    os.utime(path, ns=(mtime_ns, mtime_ns))
+    if path.stat().st_mtime_ns != mtime_ns:
+        pytest.skip("this filesystem cannot store this time beyond the signed 64-bit nanosecond range")
 
 
 def make_files(base: Path, *rel_paths: str) -> None:
@@ -105,11 +120,14 @@ def decomposed_names_survive(directory: Path) -> bool:
 
 __all__ = [
     "INT64_MAX",
+    "YEAR_2300_NS",
     "YEAR_2300_SECONDS",
+    "YEAR_2400_NS",
     "decomposed_names_survive",
     "ignore_self_path",
     "make_files",
     "root_of",
+    "set_far_future_mtime_ns",
     "set_far_future_times",
     "walk_items",
     "walk_records",

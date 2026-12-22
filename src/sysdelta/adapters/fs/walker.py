@@ -40,7 +40,7 @@ from ...application.models import WalkedEntry
 from ...domain.acl import format_posix_acl
 from ...domain.enums import Capability, EntryKind
 from ...domain.paths import own_name_key, partial_owner, safe_text
-from ...domain.records import FileRecord, stored_time_ns
+from ...domain.records import FileRecord
 from ...domain.volatile import DEFAULT_EXCLUDE_PATTERNS, PSEUDO_FS_PATTERNS
 
 if sys.platform != "win32":
@@ -453,9 +453,9 @@ def _describe(walk: _Walk, os_path: str, raw_rel: str, result: os.stat_result) -
         file_id=str(result.st_ino),
         name_key=_name_key(raw_rel, rel_path),
         nlink=result.st_nlink,
-        mtime_ns=stored_time_ns(result.st_mtime_ns),
+        mtime_ns=result.st_mtime_ns,
         ctime_ns=ownership.ctime_ns,
-        atime_ns=stored_time_ns(result.st_atime_ns),
+        atime_ns=result.st_atime_ns,
         birth_ns=_birth_ns(result) if Capability.BIRTH_TIME in walk.root.capabilities else None,
         acl_hash=acl.hash,
         acl_text=acl.text,
@@ -521,7 +521,7 @@ def _ownership(result: os.stat_result, names: _NameCache) -> _Ownership:
         gid=result.st_gid,
         owner=names.user(result.st_uid),
         group=names.group(result.st_gid),
-        ctime_ns=stored_time_ns(result.st_ctime_ns),
+        ctime_ns=result.st_ctime_ns,
     )
 
 
@@ -533,7 +533,7 @@ def _win_fields(result: os.stat_result) -> _WinFields:
 
 def _birth_ns(result: os.stat_result) -> int | None:
     value: object = getattr(result, "st_birthtime_ns", None)
-    return stored_time_ns(value) if isinstance(value, int) else None
+    return value if isinstance(value, int) else None
 
 
 def _link_target(os_path: str) -> str | None:

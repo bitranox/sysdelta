@@ -575,7 +575,8 @@ data: `output`, `format`, `kind`, `rows` (the count).
 
 Both are SQLite databases (ADR 0002), told apart by `PRAGMA application_id`. A reader refuses a
 file whose application id is not the expected one (`StoreFormatError`) or whose
-`PRAGMA user_version` it does not know (`SchemaVersionError`). Every column of every row read
+`PRAGMA user_version` it does not know (`SchemaVersionError`); this release reads snapshot
+schemas 1 and 2 and diff schema 1. Every column of every row read
 from either kind is checked against its type and vocabulary; a row holding a value its column
 cannot hold stops `show`, `diff` or `export` with `StoreFormatError` naming the row kind and
 column (`invalid entry row: ...`, `invalid change row: <column> ...`). A change row whose
@@ -584,7 +585,8 @@ column (`invalid entry row: ...`, `invalid change row: <column> ...`). A change 
 
 ### Snapshot (`.sdsnap`)
 
-`application_id` 1396986673 (ASCII `SDS1`), `user_version` 1.
+`application_id` 1396986673 (ASCII `SDS1`), `user_version` 2 (schema 1 lacks only
+`files.exact_times` and is still read; a release that knows only schema 1 refuses schema 2).
 
 - `meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`, keys: `format` (`sdsnap`),
   `schema_version`, `tool_version`, `host`, `os` (`sys.platform`), `os_release`, `started_utc`,
@@ -599,12 +601,16 @@ column (`invalid entry row: ...`, `invalid change row: <column> ...`). A change 
 - `files`, primary key `(root_id, match_key)`: `match_key`, `rel_path` (`/` separators, `.` for
   the root itself), `kind` (`file`, `dir`, `symlink`, `other`), `size`, `mode`, `uid`, `gid`,
   `owner`, `grp`, `win_attributes`, `reparse_tag`, `link_target`, `file_id`, `name_key`,
-  `nlink`, `mtime_ns`, `ctime_ns`, `atime_ns`, `birth_ns` (integer nanoseconds; NULL for a time
-  outside the signed 64-bit range), `acl_hash`,
+  `nlink`, `mtime_ns`, `ctime_ns`, `atime_ns`, `birth_ns` (integer nanoseconds; a time outside
+  the signed 64-bit range holds the nearest bound of that range), `acl_hash`,
   `acl_text`, `exe_type` (`pe`, `elf`, `macho`, `script`), `signature`, `hash_state` (`hashed`,
   `disabled`, `skipped_size`, `not_applicable`, `error`), `content_hash`, `text_content`,
-  `error`. A field the root's source cannot provide is NULL. `text_content` is written by `snap`
-  only; `diff`, `show` and `export` never read it.
+  `error`, `exact_times` (NULL, or a JSON object naming each time column whose value lies
+  outside the signed 64-bit range with its exact nanosecond count as decimal text, such as
+  `{"mtime_ns": "10413792000000000000"}`; a reader gives the record that exact value and
+  refuses a row whose column does not hold the bound of it). A field the root's source cannot
+  provide is NULL. `text_content` is written by `snap` only; `diff`, `show` and `export` never
+  read it. In a snapshot of schema 1 a time outside the 64-bit range is NULL.
 
 `match_key` is `rel_path`, case-folded on a case-insensitive root. Two entries of one root that
 share a key keep both: the smallest by `(rel_path, file_id, name_key)` holds the plain key, the
@@ -625,7 +631,9 @@ others get the key followed by `\x1f` and their `rel_path` (and, for further ent
 - `changes`, unique `(root, match_key)`, indexed by `category`: `change_id`, `root`,
   `match_key`, `rel_path`, `path` (the full path in the root's spelling), `category`, `noise`,
   `volatile`, `changed` (JSON list of the differing field names), `old_kind`, `new_kind`,
-  `old_size`, `new_size`, `old_mtime_ns`, `new_mtime_ns`, `old_hash`, `new_hash`.
+  `old_size`, `new_size`, `old_mtime_ns`, `new_mtime_ns` (NULL for a side without the entry or
+  for a time outside the signed 64-bit range: `changed` still names the field, and the
+  snapshots keep the exact value), `old_hash`, `new_hash`.
 
 ### Exported columns
 
@@ -734,12 +742,26 @@ exists, or that the test replacing it is named below.
   filesystem, and `snap` warns once (between `signatures_unavailable` and `entry_errors`).
   Why: a `--system` snapshot otherwise leaves out separate mounts without a word. Seen: one more
   warning code; `test_pending_work_does_not_grow_with_the_file_count` passes the new keyword.
-- **File times outside a signed 64-bit integer are stored as NULL.** Plan line 808
-  (`mtime_ns INTEGER` holding `st_mtime_ns`). Why: a time such as `touch -d 2300-01-01` made the
-  store write fail with an uncaught `OverflowError`. Seen: such a time reads back as absent.
+- **File times outside a signed 64-bit integer keep their exact value beside the column.**
+  Plan line 808 (`mtime_ns INTEGER` holding `st_mtime_ns`) and plan line 197 (file times are
+  integer nanoseconds). The column holds the nearest bound of the 64-bit range and the new
+  `files.exact_times` column the exact count as decimal text; the snapshot schema is 2 (owner
+  decision, 2026-12-22, Q6: store a marker). Why: a time such as `touch -d 2300-01-01` made the
+  store write fail with an uncaught `OverflowError`, and storing it as NULL instead made two
+  such times compare as unknown, so a change between them went unreported. Seen: a change
+  between two times past 2262 is a `metadata` row naming the field; the `.sddiff` mtime columns
+  of such a row are NULL (plan lines 1622-1623 keep them 64-bit integers); a release that reads only schema 1
+  refuses a new snapshot with `SchemaVersionError`.
+- **A time unknown on one side beside one outside the 64-bit range is no change.** Plan lines
+  584-590 (rule 4) compare every time field by value. A snapshot of schema 1 recorded a time outside the
+  range as NULL, so beside the exact value from schema 2 the two say the same thing about the
+  file; any other unknown time beside a known one is still a change. Why: diffing a snapshot
+  taken before this release against one taken after would otherwise report every such file.
+  Seen: no row for such a file, unless something else about it differs.
 - **`silent` needs a known mtime on both sides.** Plan line 592: `silent` when
-  `old.mtime_ns == new.mtime_ns`. Two NULL times (previous item) would call a real content
-  change silent, the sign of tampering; with an unknown time it is `modified`.
+  `old.mtime_ns == new.mtime_ns`. Two unknown times (a source without an mtime, or a schema 1
+  snapshot's time outside the 64-bit range) would call a real content change silent, the sign of
+  tampering; with an unknown time it is `modified`.
 - **Kept text is bounded by 64 MiB, beside the count bounds.** Plan lines 1346-1348 bound the
   files read ahead and the rows of a batch by count only. A batch is also written once its kept
   text reaches 64 MiB, and no more files are read ahead than may keep 64 MiB of text. Why: with
@@ -876,7 +898,6 @@ owner decides; the code does what the plan says unless a departure above says ot
 - On a case-insensitive root a new or removed case variant can move an unchanged entry to
   another key (wrong pairing), and a POSIX name holding the unit separator can produce
   another entry's suffixed key; the plan records both as known limitations.
-- Two file times that both lie outside a signed 64-bit integer are not compared.
 - Ctrl+C during a command ends with exit code 1 (`Abort:` on stderr) instead of the 130 of the
   interrupt mapping; the exit path is shared with the CLI template.
 - A root given through a symbolic link reports the type of the filesystem that holds the

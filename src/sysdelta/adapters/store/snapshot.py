@@ -20,6 +20,13 @@ The comparisons use the text exactly as it is stored (after ``safe_text``). The 
 nothing per entry: whether a key is taken, and by which entry, is read back from the table by
 its primary key when an insert meets an existing key.
 
+Times beyond 64 bits. A time column is a signed 64-bit integer. A time outside that range (a
+file dated after 2262 or before 1678) is stored as the nearest bound of the range, and its exact
+nanosecond count is kept in ``exact_times``, a JSON object of decimal strings keyed by the
+column name (``{"mtime_ns": "10413792000000000000"}``); a row whose times all fit has NULL there.
+A reader gives the record the exact value back, so two such times still compare. Schema 2 added
+the column; a store of schema 1 holds NULL for such a time and is read as it is.
+
 Example:
     >>> hex(SNAPSHOT_APPLICATION_ID)
     '0x53445331'
@@ -28,15 +35,25 @@ Example:
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, Self, cast
 
 from ...application.models import StoredRoot
 from ...domain.enums import Capability, EntryKind, ExeType, HashAlgorithm, HashState, SourceKind
 from ...domain.errors import SchemaVersionError, StoreAccessError, StoreFormatError, SysdeltaError
 from ...domain.paths import match_key, safe_text
-from ...domain.records import FileRecord, RootInfo, SnapshotMeta, SnapshotOptions
+from ...domain.records import (
+    TIME_NS_MAX,
+    TIME_NS_MIN,
+    FileRecord,
+    RootInfo,
+    SnapshotMeta,
+    SnapshotOptions,
+    fits_signed_64,
+)
 from .connection import (
     PARTIAL_SUFFIX,
     PreparedOutput,
@@ -59,8 +76,10 @@ if TYPE_CHECKING:
 
 #: ``PRAGMA application_id`` of a snapshot store: ASCII ``SDS1``.
 SNAPSHOT_APPLICATION_ID: Final = 1396986673
-#: ``PRAGMA user_version`` of the schema this release writes and reads.
-SNAPSHOT_SCHEMA_VERSION: Final = 1
+#: ``PRAGMA user_version`` of the schema this release writes.
+SNAPSHOT_SCHEMA_VERSION: Final = 2
+#: The schema versions this release reads: 1 lacks only ``files.exact_times``.
+READABLE_SNAPSHOT_SCHEMA_VERSIONS: Final = frozenset({1, 2})
 
 _FORMAT_NAME: Final = "sdsnap"
 _KEY_SEPARATOR: Final = "\x1f"
@@ -68,7 +87,7 @@ _PRIMARY_KEY_CONFLICT: Final = "SQLITE_CONSTRAINT_PRIMARYKEY"
 
 _SCHEMA: Final = """
 PRAGMA application_id = 1396986673;
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;
 
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 
@@ -113,6 +132,7 @@ CREATE TABLE files (
     content_hash TEXT,
     text_content TEXT,
     error TEXT,
+    exact_times TEXT,
     PRIMARY KEY (root_id, match_key)
 ) WITHOUT ROWID;
 """
@@ -124,8 +144,8 @@ _SELECT_CASE: Final = "SELECT case_insensitive FROM roots WHERE root_id = ?"
 _INSERT_FILE: Final = (
     "INSERT INTO files (root_id, match_key, rel_path, kind, size, mode, uid, gid, owner, grp, "
     "win_attributes, reparse_tag, link_target, file_id, name_key, nlink, mtime_ns, ctime_ns, atime_ns, "
-    "birth_ns, acl_hash, acl_text, exe_type, signature, hash_state, content_hash, text_content, error) "
-    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    "birth_ns, acl_hash, acl_text, exe_type, signature, hash_state, content_hash, text_content, error, "
+    "exact_times) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 )
 _SELECT_OCCUPANT: Final = "SELECT rel_path, file_id, name_key FROM files WHERE root_id = ? AND match_key = ?"
 _REKEY: Final = "UPDATE files SET match_key = ? WHERE root_id = ? AND match_key = ?"
@@ -145,7 +165,7 @@ _SELECT_FILES: Final = (
     "files.uid, files.gid, files.owner, files.grp, files.win_attributes, files.reparse_tag, files.link_target, "
     "files.file_id, files.name_key, files.nlink, files.mtime_ns, files.ctime_ns, files.atime_ns, "
     "files.birth_ns, files.acl_hash, files.acl_text, files.exe_type, files.signature, files.hash_state, "
-    "files.content_hash, files.error "
+    "files.content_hash, files.error, {exact} AS exact_times "
     "FROM files JOIN roots ON roots.root_id = files.root_id "
     "ORDER BY roots.label, files.match_key"
 )
@@ -154,16 +174,27 @@ _SELECT_FILES_OF_LABEL: Final = (
     "files.uid, files.gid, files.owner, files.grp, files.win_attributes, files.reparse_tag, files.link_target, "
     "files.file_id, files.name_key, files.nlink, files.mtime_ns, files.ctime_ns, files.atime_ns, "
     "files.birth_ns, files.acl_hash, files.acl_text, files.exe_type, files.signature, files.hash_state, "
-    "files.content_hash, files.error "
+    "files.content_hash, files.error, {exact} AS exact_times "
     "FROM files JOIN roots ON roots.root_id = files.root_id WHERE roots.label = ? "
     "ORDER BY roots.label, files.match_key"
 )
 _SELECT_ROOT_FILES: Final = (
     "SELECT match_key, rel_path, kind, size, mode, uid, gid, owner, grp, win_attributes, reparse_tag, "
     "link_target, file_id, name_key, nlink, mtime_ns, ctime_ns, atime_ns, birth_ns, acl_hash, acl_text, "
-    "exe_type, signature, hash_state, content_hash, error "
+    "exe_type, signature, hash_state, content_hash, error, {exact} AS exact_times "
     "FROM files WHERE root_id = ? ORDER BY match_key"
 )
+#: What the selects read as ``exact_times`` per schema version: schema 1 has no such column.
+_EXACT_TIMES_COLUMN: Final = MappingProxyType({1: "NULL", 2: "files.exact_times"})
+#: The time columns, in ``files`` order; ``exact_times`` keys are these names.
+_TIME_COLUMNS: Final = ("mtime_ns", "ctime_ns", "atime_ns", "birth_ns")
+#: An exact time in ``exact_times``: a decimal integer, at most 40 digits (the walker's values
+#: come from ``os.stat`` and stay far below that).
+_EXACT_TIME_TEXT: Final = re.compile(r"-?[0-9]{1,40}")
+#: The longest ``exact_times`` text read: four keys with 40-digit values fit in about 220
+#: characters, and the bound keeps a crafted store's nesting far below the JSON parser's
+#: recursion limit.
+_EXACT_TIMES_MAX_LENGTH: Final = 512
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -220,10 +251,7 @@ def _file_values(record: FileRecord) -> tuple[object, ...]:
         record.file_id,
         record.name_key,
         record.nlink,
-        record.mtime_ns,
-        record.ctime_ns,
-        record.atime_ns,
-        record.birth_ns,
+        *(_column_time(value) for value in _times_of(record)),
         record.acl_hash,
         record.acl_text,
         None if record.exe_type is None else record.exe_type.value,
@@ -232,8 +260,31 @@ def _file_values(record: FileRecord) -> tuple[object, ...]:
         record.content_hash,
         record.text_content,
         record.error,
+        _exact_times_text(record),
     )
     return tuple(bindable(value) for value in values)
+
+
+def _times_of(record: FileRecord) -> tuple[int | None, int | None, int | None, int | None]:
+    """The times of *record* in ``_TIME_COLUMNS`` order."""
+    return (record.mtime_ns, record.ctime_ns, record.atime_ns, record.birth_ns)
+
+
+def _column_time(value: int | None) -> int | None:
+    """*value* as its 64-bit column holds it: unchanged when it fits, else the nearest bound."""
+    if value is None or fits_signed_64(value):
+        return value
+    return TIME_NS_MAX if value > TIME_NS_MAX else TIME_NS_MIN
+
+
+def _exact_times_text(record: FileRecord) -> str | None:
+    """The ``exact_times`` value of *record*: its times beyond 64 bits as decimal text, or None."""
+    exact = {
+        name: str(value)
+        for name, value in zip(_TIME_COLUMNS, _times_of(record), strict=True)
+        if value is not None and not fits_signed_64(value)
+    }
+    return _json_text(exact) if exact else None
 
 
 def _json_text(value: object) -> str:
@@ -346,8 +397,9 @@ class SnapshotWriter:
         except sqlite3.Error as exc:
             raise store_error(exc, self._partial) from exc
         except OverflowError as exc:
-            # Binding an integer beyond 64 bits raises this, not a sqlite3.Error; the walker
-            # keeps such times out, so only another producer of records can get here.
+            # Binding an integer beyond 64 bits raises this, not a sqlite3.Error. Times beyond
+            # 64 bits are stored as a bound plus their exact text, so only another integer
+            # field (a size, a mode) from another producer of records can get here.
             raise StoreAccessError(f"{self._partial}: cannot access the store: {exc}") from exc
 
     def _case_insensitive(self, connection: sqlite3.Connection, root_id: int) -> bool:
@@ -520,6 +572,8 @@ def _record_from_row(row: sqlite3.Row) -> FileRecord:
     ``text_content`` is left None: no reader (diff, show, export) uses kept text, and loading it
     would read every stored text, up to 16 MiB per entry, for nothing.
     """
+    exact = _exact_times(row["exact_times"])
+    mtime_ns, ctime_ns, atime_ns, birth_ns = (_stored_time(row, name, exact) for name in _TIME_COLUMNS)
     return FileRecord(
         rel_path=_text(row["rel_path"]),
         kind=EntryKind(_text(row["kind"])),
@@ -535,10 +589,10 @@ def _record_from_row(row: sqlite3.Row) -> FileRecord:
         file_id=_optional_text(row["file_id"]),
         name_key=_optional_text(row["name_key"]),
         nlink=_optional_int(row["nlink"]),
-        mtime_ns=_optional_int(row["mtime_ns"]),
-        ctime_ns=_optional_int(row["ctime_ns"]),
-        atime_ns=_optional_int(row["atime_ns"]),
-        birth_ns=_optional_int(row["birth_ns"]),
+        mtime_ns=mtime_ns,
+        ctime_ns=ctime_ns,
+        atime_ns=atime_ns,
+        birth_ns=birth_ns,
         acl_hash=_optional_text(row["acl_hash"]),
         acl_text=_optional_text(row["acl_text"]),
         exe_type=_optional_exe_type(row["exe_type"]),
@@ -547,6 +601,42 @@ def _record_from_row(row: sqlite3.Row) -> FileRecord:
         content_hash=_optional_text(row["content_hash"]),
         error=_optional_text(row["error"]),
     )
+
+
+def _exact_times(value: object) -> dict[str, int]:
+    """Decode ``exact_times``: each named time beyond 64 bits; empty for NULL."""
+    if value is None:
+        return {}
+    text = _text(value)
+    if len(text) > _EXACT_TIMES_MAX_LENGTH:
+        raise ValueError(f"exact_times is longer than {_EXACT_TIMES_MAX_LENGTH} characters")
+    parsed = _json_value(text)
+    if not isinstance(parsed, dict) or not parsed:
+        raise ValueError("exact_times is not a non-empty JSON object")
+    # json.loads builds an object's keys as str and its values as JSON values.
+    entries = cast("dict[str, object]", parsed)
+    exact: dict[str, int] = {}
+    for name, text in entries.items():
+        if name not in _TIME_COLUMNS:
+            raise ValueError(f"exact_times names {name!r}, which is not a time column")
+        if not isinstance(text, str) or _EXACT_TIME_TEXT.fullmatch(text) is None:
+            raise ValueError(f"exact_times holds no decimal integer text for {name}")
+        number = int(text)
+        if fits_signed_64(number):
+            raise ValueError(f"exact_times holds a {name} that fits its column")
+        exact[name] = number
+    return exact
+
+
+def _stored_time(row: sqlite3.Row, name: str, exact: dict[str, int]) -> int | None:
+    """The time *name* of a row: its column, or the exact value beside it for a time beyond 64 bits."""
+    column = _optional_int(row[name])
+    if name not in exact:
+        return column
+    value = exact[name]
+    if column != _column_time(value):
+        raise ValueError(f"{name} does not hold the bound of its exact value")
+    return value
 
 
 def _json_value(text: str) -> object:
@@ -623,10 +713,11 @@ class SnapshotReader:
     streamed from a cursor and never collected into a list.
     """
 
-    def __init__(self, connection: sqlite3.Connection, *, path: Path, meta: SnapshotMeta) -> None:
-        """Take over an open, already validated read-only *connection* to *path*."""
+    def __init__(self, connection: sqlite3.Connection, *, path: Path, meta: SnapshotMeta, schema_version: int) -> None:
+        """Take over an open, already validated read-only *connection* to *path* of *schema_version*."""
         self._connection = connection
         self._path = path
+        self._exact_times = _EXACT_TIMES_COLUMN[schema_version]
         self.meta = meta
 
     def __enter__(self) -> Self:
@@ -669,9 +760,9 @@ class SnapshotReader:
             StoreAccessError: The file cannot be read.
         """
         if label is None:
-            rows = self._rows(_SELECT_FILES, ())
+            rows = self._rows(_SELECT_FILES.format(exact=self._exact_times), ())
         else:
-            rows = self._rows(_SELECT_FILES_OF_LABEL, (bindable(label),))
+            rows = self._rows(_SELECT_FILES_OF_LABEL.format(exact=self._exact_times), (bindable(label),))
         for row in rows:
             yield _text(row["stored_label"]), self._decode(row)
 
@@ -686,7 +777,7 @@ class SnapshotReader:
             StoreFormatError: A row holds a value it cannot hold.
             StoreAccessError: The file cannot be read.
         """
-        for row in self._rows(_SELECT_ROOT_FILES, (root_id,)):
+        for row in self._rows(_SELECT_ROOT_FILES.format(exact=self._exact_times), (root_id,)):
             yield _text(row["match_key"]), self._decode(row)
 
     def _decode(self, row: sqlite3.Row) -> FileRecord:
@@ -718,15 +809,17 @@ def _read_meta(connection: sqlite3.Connection, path: Path) -> SnapshotMeta:
         raise StoreFormatError(f"{path}: invalid snapshot metadata: {exc}") from exc
 
 
-def _validated_meta(connection: sqlite3.Connection, path: Path) -> SnapshotMeta:
+def _validated_schema_version(connection: sqlite3.Connection, path: Path) -> int:
+    """The schema version of the snapshot store at *path*, refused unless this release reads it."""
     application_id, user_version = read_identity(connection, path)
     if application_id != SNAPSHOT_APPLICATION_ID:
         raise StoreFormatError(f"{path}: not a sysdelta snapshot")
-    if user_version != SNAPSHOT_SCHEMA_VERSION:
+    if user_version not in READABLE_SNAPSHOT_SCHEMA_VERSIONS:
+        readable = " or ".join(str(version) for version in sorted(READABLE_SNAPSHOT_SCHEMA_VERSIONS))
         raise SchemaVersionError(
-            f"{path}: snapshot schema version {user_version} is not supported (expected {SNAPSHOT_SCHEMA_VERSION})"
+            f"{path}: snapshot schema version {user_version} is not supported (expected {readable})"
         )
-    return _read_meta(connection, path)
+    return user_version
 
 
 def open_snapshot(path: Path) -> SnapshotReader:
@@ -747,15 +840,17 @@ def open_snapshot(path: Path) -> SnapshotReader:
     connection = open_reader(path)
     connection.row_factory = sqlite3.Row
     try:
-        meta = _validated_meta(connection, path)
+        schema_version = _validated_schema_version(connection, path)
+        meta = _read_meta(connection, path)
     except SysdeltaError:
         connection.close()
         raise
-    return SnapshotReader(connection, path=path, meta=meta)
+    return SnapshotReader(connection, path=path, meta=meta, schema_version=schema_version)
 
 
 __all__ = [
     "PARTIAL_SUFFIX",
+    "READABLE_SNAPSHOT_SCHEMA_VERSIONS",
     "SNAPSHOT_APPLICATION_ID",
     "SNAPSHOT_SCHEMA_VERSION",
     "SnapshotReader",

@@ -28,7 +28,7 @@ from ...domain.classify import classify_pair, explains_as_self
 from ...domain.enums import DiffCategory, EntryKind, EntrySetOption, HashAlgorithm, NoticeCode
 from ...domain.errors import RootMismatchError
 from ...domain.paths import display_path, is_filesystem_root, safe_text, self_key
-from ...domain.records import differing_entry_set_options
+from ...domain.records import differing_entry_set_options, fits_signed_64
 from ...domain.volatile import is_volatile
 from .connection import bindable, create_store, prepare_output, refuse_output_among, store_error, write_via_partial
 from .snapshot import open_snapshot
@@ -328,10 +328,16 @@ def _present(pair: _RootPair, old: FileRecord | None, new: FileRecord | None) ->
 
 
 def _side_values(record: FileRecord | None) -> tuple[object, object, object, object]:
-    """``(kind, size, mtime_ns, content_hash)`` of one side; all None for a missing side."""
+    """``(kind, size, mtime_ns, content_hash)`` of one side; all None for a missing side.
+
+    The mtime is None when it lies outside the signed 64-bit range of its column: the column only
+    shows the value, the classification compared the exact one (``changed`` names it), and the
+    snapshots keep it.
+    """
     if record is None:
         return None, None, None, None
-    return record.kind.value, record.size, record.mtime_ns, record.content_hash
+    mtime_ns = record.mtime_ns if record.mtime_ns is None or fits_signed_64(record.mtime_ns) else None
+    return record.kind.value, record.size, mtime_ns, record.content_hash
 
 
 def _category(pair: _RootPair, classification: Classification, *, path: str, record: FileRecord) -> DiffCategory:

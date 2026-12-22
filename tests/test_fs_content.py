@@ -15,11 +15,12 @@ from typing import TYPE_CHECKING
 import blake3
 import pytest
 import xxhash
+from fs_walk_helpers import YEAR_2300_NS, YEAR_2400_NS, set_far_future_mtime_ns
 
 from sysdelta.adapters.fs.content import ContentReader, read_content
 from sysdelta.application.models import ContentPlan, WalkedEntry
 from sysdelta.domain.enums import EntryKind, ExeType, HashAlgorithm, HashState
-from sysdelta.domain.records import FileRecord, stored_time_ns
+from sysdelta.domain.records import FileRecord
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -37,7 +38,7 @@ def _record_from(name: str, info: os.stat_result) -> FileRecord:
         size=info.st_size,
         mode=info.st_mode,
         file_id=str(info.st_ino),
-        mtime_ns=stored_time_ns(info.st_mtime_ns),
+        mtime_ns=info.st_mtime_ns,
     )
 
 
@@ -531,3 +532,21 @@ def test_a_reader_never_asked_to_stop_reads_the_whole_file(tmp_path: Path) -> No
     reader = ContentReader(should_stop=lambda: False)
     result = reader(_walked(path), plan=ContentPlan(chunk_bytes=4096))
     assert (result.hash_state, result.content_hash) == (HashState.HASHED, hashlib.sha256(data).hexdigest())
+
+
+@pytest.mark.os_agnostic
+def test_a_file_whose_time_lies_beyond_64_bits_is_hashed_when_unchanged(tmp_path: Path) -> None:
+    path = _write(tmp_path / "future.txt", b"x")
+    set_far_future_mtime_ns(path, YEAR_2300_NS)
+    record = _read(path)
+    assert (record.hash_state, record.error) == (HashState.HASHED, None)
+
+
+@pytest.mark.os_agnostic
+def test_a_time_beyond_64_bits_that_moved_after_the_walk_is_a_changed_file(tmp_path: Path) -> None:
+    path = _write(tmp_path / "future.txt", b"x")
+    set_far_future_mtime_ns(path, YEAR_2300_NS)
+    walked = _walked(path)
+    set_far_future_mtime_ns(path, YEAR_2400_NS)
+    record = read_content(walked, plan=ContentPlan())
+    assert (record.hash_state, record.error) == (HashState.ERROR, "FileChangedError")

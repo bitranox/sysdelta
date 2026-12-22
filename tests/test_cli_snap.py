@@ -630,6 +630,7 @@ def _row_count_after(runner: CliRunner, tree: Path, output: Path) -> int:
 @pytest.mark.os_agnostic
 def test_a_time_beyond_64_bits_does_not_stop_the_snapshot(cli_runner: CliRunner, tree: Path, output: Path) -> None:
     set_far_future_times(tree / "a.txt")
+    info = (tree / "a.txt").stat()
 
     result = _snap(cli_runner, "-o", str(output), "--path", str(tree), "--json")
 
@@ -638,8 +639,8 @@ def test_a_time_beyond_64_bits_does_not_stop_the_snapshot(cli_runner: CliRunner,
     assert envelope["ok"] is True
     assert envelope["data"]["entries"] == 4
     stored = _records(output)["a.txt"]
-    assert (stored.mtime_ns, stored.atime_ns) == (None, None)
-    assert stored.error is None
+    assert (stored.mtime_ns, stored.atime_ns) == (info.st_mtime_ns, info.st_atime_ns)
+    assert (stored.error, stored.hash_state) == (None, HashState.HASHED)
 
 
 def _failing_listing(directory: Path) -> Callable[[str, tuple[int, int]], Generator[os.DirEntry[str]]]:
