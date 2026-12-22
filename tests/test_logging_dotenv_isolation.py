@@ -17,14 +17,13 @@ from __future__ import annotations
 
 import logging
 import os
-import subprocess
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import lib_log_rich.runtime
 import pytest
-from layer_roots import SYSTEM_LAYER_ROOT_VARIABLES
+from isolated_cli import APP_PREFIX, run_isolated_cli
 from lib_layered_config import Config
 
 from sysdelta import __init__conf__
@@ -35,31 +34,11 @@ from sysdelta.adapters.logging.setup import (
 )
 
 if TYPE_CHECKING:
+    import subprocess
     from collections.abc import Iterator
 
-PREFIX = __init__conf__.LAYEREDCONF_SLUG.upper().replace("-", "_")
-_HOMES = ("HOME", "USERPROFILE", "XDG_CONFIG_HOME", "APPDATA", "LOCALAPPDATA")
-
-
-def _inherited(name: str) -> bool:
-    """Keep the system-layer redirect the autouse fixture set; drop the developer's own config variables."""
-    return name in SYSTEM_LAYER_ROOT_VARIABLES or not name.startswith((PREFIX, "LOG_", "LIB_LAYERED_CONFIG"))
-
-
-def _run(cwd: Path, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
-    clean = {k: v for k, v in os.environ.items() if _inherited(k)}
-    clean.update(dict.fromkeys(_HOMES, str(cwd)))
-    clean.update(env or {})
-    return subprocess.run(  # noqa: S603 - fixed argv: this interpreter running this package
-        [sys.executable, "-m", "sysdelta", *args],
-        cwd=cwd,
-        env=clean,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-    )
+PREFIX = APP_PREFIX
+_run = run_isolated_cli
 
 
 @pytest.fixture
