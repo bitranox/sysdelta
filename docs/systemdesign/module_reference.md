@@ -191,7 +191,7 @@ POSIX-conventional exit codes defined in `adapters/cli/exit_codes.py`:
 | 78   | `CONFIG_ERROR`      | Configuration missing, not loadable or invalid                                                           |
 | 110  | `TIMEOUT`           | Operation timed out                                                                                      |
 | 130  | `SIGNAL_INT`        | Interrupted (SIGINT/Ctrl+C)                                                                              |
-| 141  | `BROKEN_PIPE`       | Output pipe closed                                                                                       |
+| 141  | `BROKEN_PIPE`       | The reader of stdout went away (`sysdelta show FILE \| head -1`) before all output was written           |
 | 143  | `SIGNAL_TERM`       | Terminated (SIGTERM)                                                                                     |
 
 The snapshot commands `snap`, `diff`, `show` and `export` use four of these:
@@ -207,6 +207,11 @@ Entries `snap` could not read do not change its exit code: each is stored with t
 class name in its `error` column, counted per root, and reported by one `entry_errors` warning.
 A directory whose listing fails part way keeps the entries read before the failure, and its own
 row carries the error.
+Every command ends with 141 and nothing on stderr when the reader of its stdout goes away
+before all output was written (`sysdelta show FILE | head -1`): `adapters/cli/main.py` flushes
+stdout and stderr once more at the process boundary, so output still in the buffer cannot fail
+in the interpreter's own exit flush. A run that already failed keeps its code when only that
+last flush meets the gone reader.
 An interrupt keeps the mapping of the root command (130 for Ctrl+C); the partial output file is
 removed. A file a worker thread is reading when Ctrl+C arrives is given up after the chunk in
 progress (`read_chunk_bytes`), so the interrupt takes effect after at most one more chunk per

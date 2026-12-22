@@ -107,6 +107,10 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 - `show` and `export` refuse a `.sddiff` whose change rows name a root that has no row in its
   `roots` table (`StoreFormatError`, "invalid change row: root ... has no roots row", exit 1):
   such rows were left out of the listing, its total and the export without a word.
+- A command whose stdout reader goes away early (`sysdelta show FILE | head -1`) ends with exit
+  code 141 and writes nothing to stderr. It printed `Error: [Errno 32] Broken pipe` and
+  "Exception ignored while flushing sys.stdout" and ended with exit code 120, also for a
+  command whose whole output fit in the stream buffer (`sysdelta info`, `--help`).
 
 ### Changed
 

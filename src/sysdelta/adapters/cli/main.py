@@ -9,6 +9,7 @@ Contents:
 
 from __future__ import annotations
 
+import os
 import sys
 import threading
 from typing import TYPE_CHECKING
@@ -16,6 +17,7 @@ from typing import TYPE_CHECKING
 import click
 import lib_cli_exit_tools
 import lib_log_rich.runtime
+from lib_cli_exit_tools.application.runner import is_gone_reader_error
 
 from sysdelta import __init__conf__
 
@@ -29,6 +31,7 @@ from .context import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
+    from typing import TextIO
 
     from sysdelta.composition import AppServices
 
@@ -70,6 +73,8 @@ def _run_cli(argv: Sequence[str] | None, *, services_factory: Callable[[], AppSe
         # Catch BaseException (not just Exception) to handle SystemExit, KeyboardInterrupt,
         # and all errors at the CLI boundary. This ensures consistent error formatting via
         # lib_cli_exit_tools regardless of exception type. Intentional, not a bug.
+        if _reader_left(exc):
+            return _broken_pipe_code()
         tracebacks_enabled = bool(getattr(lib_cli_exit_tools.config, "traceback", False))
         apply_traceback_preferences(tracebacks_enabled)
         length_limit = TRACEBACK_VERBOSE_LIMIT if tracebacks_enabled else TRACEBACK_SUMMARY_LIMIT
@@ -95,7 +100,9 @@ def main(
             Callers outside the adapters layer should pass ``build_production``.
 
     Returns:
-        Exit code reported by the CLI run.
+        Exit code reported by the CLI run; 141 when the reader of stdout went away before
+        everything was written and the run would otherwise have exited 0 (or its own failure
+        report was what met the gone reader).
 
     Raises:
         ValueError: If services_factory is not provided.
@@ -110,8 +117,9 @@ def main(
         raise ValueError("services_factory is required. Pass build_production from composition layer.")
 
     previous_state = snapshot_traceback_state()
+    exit_code = 1
     try:
-        return _run_cli(argv, services_factory=services_factory)
+        exit_code = _run_cli(argv, services_factory=services_factory)
     finally:
         if restore_traceback:
             restore_traceback_state(previous_state)
@@ -119,6 +127,77 @@ def main(
         is_main_thread = threading.current_thread() is threading.main_thread()
         if is_main_thread and lib_log_rich.runtime.is_initialised():
             _shutdown_logging()
+        reader_gone = _flush_standard_streams()
+    # A gone reader turns only a success into the broken-pipe code: a command's own failure
+    # keeps its code, so a refusal never reads as "the reader left".
+    return _broken_pipe_code() if reader_gone and exit_code == 0 else exit_code
+
+
+def _broken_pipe_code() -> int:
+    """The exit code of a run whose output reader went away (141 unless reconfigured)."""
+    return int(lib_cli_exit_tools.config.broken_pipe_exit_code)
+
+
+def _reader_left(exc: BaseException) -> bool:
+    """Whether *exc* ended the run because the reader of its output went away.
+
+    click's ``main()`` (rich_click's too) turns an ``EPIPE`` into ``SystemExit(1)`` raised while
+    it handles that error, so for a ``SystemExit`` the error it was raised during decides.
+
+    Example:
+        >>> import errno
+        >>> _reader_left(BrokenPipeError(errno.EPIPE, "Broken pipe"))
+        True
+        >>> _reader_left(SystemExit(1))
+        False
+    """
+    cause = exc.__context__ if isinstance(exc, SystemExit) else exc
+    return isinstance(cause, OSError) and is_gone_reader_error(cause)
+
+
+def _flush_standard_streams() -> bool:
+    """Flush stdout and stderr once more and return whether a reader had gone.
+
+    Output smaller than a stream's buffer reaches the pipe only here. Without this, the
+    interpreter's own exit flush meets the closed pipe after every handler has run, prints
+    "Exception ignored" and turns the exit code into 120. The original streams are flushed too:
+    click replaces ``sys.stdout`` with a wrapper that swallows the error, which leaves the bytes in
+    the original stream for the interpreter to fail on.
+    """
+    streams = (sys.stdout, sys.stderr, sys.__stdout__, sys.__stderr__)
+    unique = {id(stream): stream for stream in streams if stream is not None}
+    # Every stream is flushed, also after one reported a gone reader: any() would stop there.
+    results = [_flush_one(stream) for stream in unique.values()]
+    return any(results)
+
+
+def _flush_one(stream: TextIO) -> bool:
+    """Flush *stream*; on a failure discard its bytes and return whether its reader had gone."""
+    try:
+        stream.flush()
+    except OSError as exc:
+        _discard_stream(stream)
+        return is_gone_reader_error(exc)
+    except ValueError:
+        # A closed stream has nothing left to flush.
+        return False
+    return False
+
+
+def _discard_stream(stream: TextIO) -> None:
+    """Point *stream*'s descriptor at the null device, so a later flush of its bytes succeeds."""
+    try:
+        descriptor = stream.fileno()
+        null = os.open(os.devnull, os.O_WRONLY)
+    except (OSError, ValueError):
+        # A stream with no descriptor (a captured one) has no exit flush to protect.
+        return
+    try:
+        os.dup2(null, descriptor)
+    except OSError:
+        return
+    finally:
+        os.close(null)
 
 
 def _shutdown_logging() -> None:

@@ -5,9 +5,9 @@ command carries a meaningful, grep-friendly integer instead of a bare ``1``.
 Commands exit through click's ``Exit`` (what ``ctx.exit()`` raises), never a bare
 ``SystemExit``; ``adapters/cli/main.py`` turns it into the process exit code.
 
-Signal codes (130, 141, 143) are informational constants only - the application
-never exits with these values itself; ``lib_cli_exit_tools`` handles
-signal-to-exit-code translation automatically.
+No command exits with the signal codes (130, 141, 143) itself:
+``lib_cli_exit_tools`` translates an interrupt or termination, and
+``adapters/cli/main.py`` gives 141 when the reader of the output went away.
 
 Contents:
     * :class:`ExitCode` - IntEnum of all exit codes used by this application.

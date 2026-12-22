@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, NoReturn, cast
 
 import lib_log_rich.runtime
 import rich_click as click
+from lib_cli_exit_tools.application.runner import is_gone_reader_error
 
 from sysdelta.adapters.fs.roots import absolute_path
 from sysdelta.application.models import RowQuery
@@ -108,6 +109,10 @@ def _list(ctx: click.Context, view: StoreView, query: RowQuery, *, limit: int | 
         else:
             _echo_human(view.kind, rows, shown=shown, total=total)
     except (SysdeltaError, OSError) as exc:
+        if isinstance(exc, OSError) and is_gone_reader_error(exc):
+            # The reader of stdout went away (`show FILE | head -1`): no store failure, so no
+            # Error: line; the process boundary in ``main`` ends the run with the broken-pipe code.
+            raise
         # Output has begun, so the failure goes to stderr whatever --json says.
         _fail(ctx, exc, as_json=False)
 
