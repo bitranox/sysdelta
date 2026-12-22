@@ -774,8 +774,14 @@ def _walker_acting_after(rel_path: str, action: Callable[[], None]) -> WalkFiles
     """
     inner = make_walker()
 
-    def walk(root: RootInfo, *, plan: WalkPlan, on_boundary: Callable[[str], None]) -> Iterator[WalkedEntry]:
-        for item in inner(root, plan=plan, on_boundary=on_boundary):
+    def walk(
+        root: RootInfo,
+        *,
+        plan: WalkPlan,
+        on_boundary: Callable[[str], None],
+        on_self_path: Callable[[str, str], None],
+    ) -> Iterator[WalkedEntry]:
+        for item in inner(root, plan=plan, on_boundary=on_boundary, on_self_path=on_self_path):
             if item.record.rel_path == rel_path:
                 action()
             yield item
@@ -839,8 +845,14 @@ def _walker_moving_to_another_device(rel_path: str) -> WalkFiles:
     """
     inner = make_walker()
 
-    def walk(root: RootInfo, *, plan: WalkPlan, on_boundary: Callable[[str], None]) -> Iterator[WalkedEntry]:
-        for item in inner(root, plan=plan, on_boundary=on_boundary):
+    def walk(
+        root: RootInfo,
+        *,
+        plan: WalkPlan,
+        on_boundary: Callable[[str], None],
+        on_self_path: Callable[[str, str], None],
+    ) -> Iterator[WalkedEntry]:
+        for item in inner(root, plan=plan, on_boundary=on_boundary, on_self_path=on_self_path):
             if item.record.rel_path == rel_path and item.device is not None:
                 yield dataclasses.replace(item, device=item.device + 1)
             else:

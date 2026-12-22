@@ -24,6 +24,10 @@ def _ignore(_path: str) -> None:
     """Drop a reported filesystem boundary; the tests that count them pass their own callback."""
 
 
+def ignore_self_path(_skip_path: str, _seen_as: str) -> None:
+    """Drop a reported spelling of a skip path; the tests that check them pass their own callback."""
+
+
 def root_of(path: Path, *, ignore_case: bool | None = None) -> RootInfo:
     """Describe *path* as a PATH root."""
     return describe_root(str(path), label=None, source_kind=SourceKind.PATH, ignore_case=ignore_case)
@@ -37,7 +41,14 @@ def walk_items(
     ignore_case: bool | None = None,
 ) -> list[WalkedEntry]:
     """Walk *path* and return every entry in order."""
-    return list(walker(root_of(path, ignore_case=ignore_case), plan=plan or WalkPlan(), on_boundary=_ignore))
+    return list(
+        walker(
+            root_of(path, ignore_case=ignore_case),
+            plan=plan or WalkPlan(),
+            on_boundary=_ignore,
+            on_self_path=ignore_self_path,
+        )
+    )
 
 
 def walk_records(
@@ -80,6 +91,7 @@ def make_files(base: Path, *rel_paths: str) -> None:
 __all__ = [
     "INT64_MAX",
     "YEAR_2300_SECONDS",
+    "ignore_self_path",
     "make_files",
     "root_of",
     "set_far_future_times",

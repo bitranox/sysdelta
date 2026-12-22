@@ -96,10 +96,24 @@ class _Pending:
 
 @dataclass(frozen=True, slots=True)
 class _SelfFile:
-    """A file the walk must leave out: its name and the identity of the directory holding it."""
+    """A file the walk must leave out: its name and the identity of the directory holding it.
+
+    ``name`` is compared (case-folded on a case-insensitive root); ``path`` is the skip path as
+    the plan gives it and ``spelling`` its last part as given, for :func:`_report_self_paths`.
+    """
 
     name: str
     directory: tuple[int, int]
+    path: str
+    spelling: str
+
+
+@dataclass(frozen=True, slots=True)
+class _Reports:
+    """The callbacks a walk reports through, besides the entries it yields (see ``WalkFiles``)."""
+
+    on_boundary: Callable[[str], None]
+    on_self_path: Callable[[str, str], None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,6 +168,7 @@ class _Walk:
     root_device: int | None
     names: _NameCache
     on_boundary: Callable[[str], None]
+    on_self_path: Callable[[str, str], None]
     self_files: tuple[_SelfFile, ...]
 
     def fold(self, name: str) -> str:
@@ -216,7 +231,13 @@ def make_walker(*, device_of: DeviceOf | None = None, list_directory: ListDirect
     chosen: DeviceOf = device_of if device_of is not None else _st_dev
     lister: ListDirectory = list_directory if list_directory is not None else _scandir
 
-    def walk(root: RootInfo, *, plan: WalkPlan, on_boundary: Callable[[str], None]) -> Iterator[WalkedEntry]:
+    def walk(
+        root: RootInfo,
+        *,
+        plan: WalkPlan,
+        on_boundary: Callable[[str], None],
+        on_self_path: Callable[[str, str], None],
+    ) -> Iterator[WalkedEntry]:
         """Yield a :class:`WalkedEntry` for the root and every entry below it the plan keeps.
 
         A directory's row comes after the rows of its own entries, except the subdirectories
@@ -233,13 +254,17 @@ def make_walker(*, device_of: DeviceOf | None = None, list_directory: ListDirect
             plan: Excludes, keys to skip and whether to stay on the root's filesystem.
             on_boundary: Called with the path of each directory recorded but not descended
                 into because it lies on another filesystem than the root.
+            on_self_path: Called with a skip path and the path this walk spells it as, once for
+                every listing of the directory that holds it (by identity), before that
+                directory's entries; the file itself need not exist yet.
 
         Returns:
             A generator of entries: the real path as the operating system spells it, the record
             and the ``st_dev`` the walk read for it (None for an entry whose stat failed);
             nothing is read before the first item is requested.
         """
-        return _walk_root(root, plan=plan, device_of=chosen, list_directory=lister, on_boundary=on_boundary)
+        reports = _Reports(on_boundary=on_boundary, on_self_path=on_self_path)
+        return _walk_root(root, plan=plan, device_of=chosen, list_directory=lister, reports=reports)
 
     return walk
 
@@ -250,7 +275,7 @@ def _walk_root(
     plan: WalkPlan,
     device_of: DeviceOf,
     list_directory: ListDirectory,
-    on_boundary: Callable[[str], None],
+    reports: _Reports,
 ) -> Iterator[WalkedEntry]:
     try:
         result = os.stat(root.os_path)
@@ -265,7 +290,8 @@ def _walk_root(
         list_directory=list_directory,
         root_device=device_of(root.os_path, result) if plan.one_file_system else None,
         names=_NameCache(),
-        on_boundary=on_boundary,
+        on_boundary=reports.on_boundary,
+        on_self_path=reports.on_self_path,
         self_files=_self_files(plan.skip_paths, case_insensitive=root.case_insensitive),
     )
     record = _describe(walk, root.os_path, "", result)
@@ -285,6 +311,7 @@ def _list_directory(walk: _Walk, pending: _Pending, stack: list[_Pending]) -> It
     ``_visit`` handles the errors of one entry.
     """
     error: str | None = None
+    _report_self_paths(walk, pending)
     with contextlib.closing(walk.list_directory(pending.os_path, pending.identity)) as entries:
         while True:
             try:
@@ -299,6 +326,19 @@ def _list_directory(walk: _Walk, pending: _Pending, stack: list[_Pending]) -> It
                 yield item
     record = pending.record if error is None else replace(pending.record, error=error)
     yield WalkedEntry(os_path=pending.os_path, record=record, device=pending.identity[0])
+
+
+def _report_self_paths(walk: _Walk, pending: _Pending) -> None:
+    """Tell ``on_self_path`` how this walk spells each skip path whose directory *pending* is.
+
+    The walk spells every path from the root down, so a skip path given through a symbolic link
+    (or another mount of the same directory) has a second spelling inside the root; a ``diff``
+    matches its own files by that text. The skip path's own last part is kept, so the case the
+    caller gave survives on a case-insensitive root.
+    """
+    for item in walk.self_files:
+        if item.directory == pending.identity:
+            walk.on_self_path(item.path, os.path.join(pending.os_path, item.spelling))
 
 
 def _scandir(path: str, identity: tuple[int, int]) -> Generator[os.DirEntry[str]]:
@@ -372,7 +412,8 @@ def _self_files(paths: tuple[str, ...], *, case_insensitive: bool) -> tuple[_Sel
         parent, name = os.path.split(path)
         directory = _directory_identity(parent)
         if directory is not None:
-            files.append(_SelfFile(name=name.casefold() if case_insensitive else name, directory=directory))
+            folded = name.casefold() if case_insensitive else name
+            files.append(_SelfFile(name=folded, directory=directory, path=path, spelling=name))
     return tuple(files)
 
 

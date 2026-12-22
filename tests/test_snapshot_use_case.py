@@ -103,6 +103,7 @@ class Harness:
     should_stop: Callable[[], bool] | None = None
     leftovers: tuple[Path, ...] = ()
     leftover_error: OSError | None = None
+    self_spellings: tuple[tuple[str, str], ...] = ()
 
     def describe_root(
         self, path: str, *, label: str | None, source_kind: SourceKind, ignore_case: bool | None
@@ -117,11 +118,18 @@ class Harness:
         )
 
     def walk_files(
-        self, root: RootInfo, *, plan: WalkPlan, on_boundary: Callable[[str], None]
+        self,
+        root: RootInfo,
+        *,
+        plan: WalkPlan,
+        on_boundary: Callable[[str], None],
+        on_self_path: Callable[[str, str], None],
     ) -> Iterator[WalkedEntry]:
         self.walked.append(plan)
         for boundary in self.boundaries:
             on_boundary(f"{root.os_path}/{boundary}")
+        for skip_path, spelled in self.self_spellings:
+            on_self_path(skip_path, spelled)
         for index in range(self.records_per_root):
             if self.interrupt_after is not None and index == self.interrupt_after:
                 raise KeyboardInterrupt
@@ -253,8 +261,14 @@ def test_an_interrupt_gives_up_a_read_in_flight_instead_of_waiting_for_its_end()
     # The read stands for a file that takes 20 s to read; the interrupt comes once it started.
     harness = Harness(slow_read_seconds=20.0)
 
-    def walk(root: RootInfo, *, plan: WalkPlan, on_boundary: Callable[[str], None]) -> Iterator[WalkedEntry]:
-        del plan, on_boundary
+    def walk(
+        root: RootInfo,
+        *,
+        plan: WalkPlan,
+        on_boundary: Callable[[str], None],
+        on_self_path: Callable[[str, str], None],
+    ) -> Iterator[WalkedEntry]:
+        del plan, on_boundary, on_self_path
         record = FileRecord(rel_path="large.bin", kind=EntryKind.FILE, size=1)
         yield WalkedEntry(os_path=f"{root.os_path}/large.bin", record=record, device=None)
         assert harness.read_started.wait(10)
@@ -331,6 +345,21 @@ def test_meta_carries_the_options_and_self_paths() -> None:
     assert harness.walked[0].excludes == ("*.log", "!keep.log")
     assert harness.walked[0].one_file_system
     assert harness.walked[0].skip_paths == (OUTPUT, OUTPUT + ".run1.partial")
+
+
+@pytest.mark.os_agnostic
+def test_meta_adds_the_spelling_a_walk_gave_the_output_once() -> None:
+    partial = OUTPUT + ".run1.partial"
+    inside = "/opt/tree/link/snap.sdsnap"
+    spellings = ((OUTPUT, inside), (OUTPUT, OUTPUT), (partial, "/opt/tree/link/snap.sdsnap.run1.partial"))
+    harness = Harness(records_per_root=1, self_spellings=spellings)
+    request = _request(RootRequest(path="/opt/tree", label="a"), RootRequest(path="/opt/tree2", label="b"))
+
+    take_snapshot(request, ports=harness.ports())
+
+    meta = _sink(harness).meta
+    assert meta is not None
+    assert meta.self_paths == (OUTPUT, partial, inside)
 
 
 @pytest.mark.os_agnostic

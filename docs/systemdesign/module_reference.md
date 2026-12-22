@@ -355,7 +355,10 @@ mode 0600 on POSIX. A store on a UNC path (`\\server\share\...`, an administrati
 which it opens as the UNC path. `snap` never records its own output or a partial file of it: the walker leaves out
 an entry with the same name, or a partial name of it, (case-folded on a case-insensitive root) in the same directory, the
 directory compared by device and inode, so an output spelled through a symlink into a root is
-left out too. Before writing, the output is refused (exit 1):
+left out too. Such a walk also reports how it spells the output (the root's path joined with
+the directories below it), and `snap` adds each spelling that differs from the output's own text
+to `self_paths`, so a later `diff`, which compares path text and resolves no link, reports the
+file as `self` too. Before writing, the output is refused (exit 1):
 
 - when it is a directory, or exists and is not a regular file (a FIFO, a device node, a socket),
   with or without `--force`;
@@ -576,7 +579,9 @@ column (`invalid entry row: ...`, `invalid change row: <column> ...`). A change 
   `finished_utc` (`YYYY-MM-DDTHH:MM:SS.ffffffZ`), `hash_algorithm`, `atime_policy`
   (`o_noatime_where_permitted` on Linux, else `not_guaranteed`), `options` (JSON:
   `max_hash_size`, `keep_text_under`, `one_file_system`, `signatures`, `excludes`, `system`),
-  `self_paths` (JSON list: the output and this run's partial file name).
+  `self_paths` (JSON list: the output, this run's partial file name, then every other path a
+  walk spelled the output as, such as the root's spelling of an output given through a
+  symbolic link into a root, each once in the order first seen).
 - `roots`: `root_id`, `label` (unique), `source_kind` (`live` or `path`), `os_path`, `fs_type`,
   `case_insensitive`, `capabilities` (JSON list), `entries`, `errors`.
 - `files`, primary key `(root_id, match_key)`: `match_key`, `rel_path` (`/` separators, `.` for
@@ -685,6 +690,20 @@ exists, or that the test replacing it is named below.
   Why: an output spelled through a symbolic link into the root was walked and hashed while it
   was written. The plan's `test_skip_keys_remove_an_entry` is replaced by
   `test_skip_paths_remove_an_entry`.
+- **`snap` also records its output under the path a walk spells it as.** Plan lines
+  1340-1342 (Task 7) and Decision 15 pin `self_paths` at two entries, the output and the partial
+  file name; Decision 45 makes every path absolute without resolving a symbolic link, and `diff`
+  rule 8 recognises the tool's own files by `absolute_key` text. `WalkFiles` takes a further
+  required keyword, `on_self_path(skip_path, spelled)`: when the walk lists the directory that
+  holds a skip path (matched by device and inode), it reports the root's spelling of that path,
+  and `snap` appends each spelling of the output that differs from the output's own text to
+  `self_paths` (owner decision, 2026-12-22, Q5: record the root spelling). Why: an output given
+  through a symbolic link into a root, `-o /opt/link/before.sdsnap` with `/opt/link` pointing at
+  the root, was left out by `snap` (identity) but reported as `added` by a later `diff` (text),
+  and resolving links in `diff` would break Decision 45. Seen: such a file is `self` in the
+  diff; its snapshot's `self_paths` holds a third entry; `WalkFiles` implementations and fakes
+  take the new keyword. The partial file needs no entry of its own: `diff` matches it by its name
+  pattern against each spelling of the output.
 - **`WalkFiles` takes a required `on_boundary` keyword, and `snap` has a `mounts_skipped`
   notice.** Plan line 953 pins `WalkFiles(root, *, plan)` and line 171 three snap notices.
   The walker reports each directory it does not descend into because it is another
@@ -809,19 +828,22 @@ owner decides; the code does what the plan says unless a departure above says ot
   another entry's suffixed key; the plan records both as known limitations.
 - A row that failed to read on one side (kind `other` with an error) is compared as a real
   kind, so the pair is `type_changed`.
-- `snap` recognises its own output by identity, `diff` by path text: an output reached through
-  a symbolic link is skipped by `snap` but not `self` in a later `diff`.
 - Two file times that both lie outside a signed 64-bit integer are not compared.
 - Ctrl+C during a command ends with exit code 1 (`Abort:` on stderr) instead of the 130 of the
   interrupt mapping; the exit path is shared with the CLI template.
 - A root given through a symbolic link reports the type of the filesystem that holds the
   link, not of its target.
-- `WalkFiles` keeps the required `on_boundary` keyword described above.
+- `WalkFiles` keeps the required `on_boundary` and `on_self_path` keywords described above.
 - A pseudo filesystem mounted below a root other than `/` is descended, and temp areas below
   such a root (and the macOS temp spellings) are not flagged volatile.
 - One directory snapped once with and once without `--ignore-case` under default labels is
   diffed as two unpaired roots, not refused.
 - The `hidden:` line of `diff` counts the hidden groups whether or not `--include` shows them.
+- The `leftover_partials` warning names a partial file only when its name begins with the
+  output's name exactly; the walker and `diff` fold case on a case-insensitive root. So
+  `OUT.sdsnap.<16 hex>.partial`, left by a run to `-o OUT.sdsnap`, is left out of a later snap of
+  `-o out.sdsnap` on such a root and is `self` in `diff`, but no warning names it. The output's
+  directory has no case rule of its own: it need not lie in any root.
 - `snap` writes INFO log lines on stderr beside its `Warning:` and `Error:` lines.
 - The own partial file is not recognised when the listing returns the NFD form of an NFC
   output name, and on Windows a failed final rename deletes the finished snapshot.

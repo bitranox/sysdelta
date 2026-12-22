@@ -350,6 +350,31 @@ def _self_paths(request: SnapshotRequest, sink: SnapshotSink) -> tuple[str, str]
     return (str(request.output), str(sink.partial_path))
 
 
+class _OutputSpellings:
+    """The other paths the walks spelled the output as, in the order first seen, each once.
+
+    A ``diff`` recognises the tool's own files by path text and resolves no symbolic link, so an
+    output given through a link into a root needs the spelling the walk gave it as well. Only
+    the output is kept: a partial file is matched by its name pattern against the output's
+    spellings (:func:`~sysdelta.domain.paths.partial_owner`). One spelling per directory listing
+    that holds the output, so the list stays as short as the number of ways a root reaches it.
+    """
+
+    def __init__(self, output: str) -> None:
+        self._output = output
+        self._seen: dict[str, None] = {}
+
+    def add(self, skip_path: str, spelled: str) -> None:
+        """Keep *spelled* when *skip_path* is the output and the text differs from it."""
+        if skip_path == self._output and spelled != self._output:
+            self._seen.setdefault(spelled)
+
+    @property
+    def paths(self) -> tuple[str, ...]:
+        """The kept spellings, in the order first seen."""
+        return tuple(self._seen)
+
+
 class _RootWalker:
     """Walks the roots of one run into the sink, reading content on the executor."""
 
@@ -359,6 +384,7 @@ class _RootWalker:
         self._sink = sink
         self._stop = threading.Event()
         self.boundaries = PathTally()
+        self.output_spellings = _OutputSpellings(str(request.output))
         self._window = 2 * request.hash_workers
         self._read_content = ports.content_reader(should_stop=self._stop.is_set)
         self._content_plan = ContentPlan(
@@ -401,7 +427,10 @@ class _RootWalker:
         root_id = self._sink.add_root(info)
         writer = _BatchWriter(self._sink, root_id=root_id, max_rows=self._request.batch_rows)
         pending: ReadWindow[Future[FileRecord]] = ReadWindow(max_entries=self._window)
-        for entry in self._ports.walk_files(info, plan=self._walk_plan(), on_boundary=self.boundaries.add):
+        walked = self._ports.walk_files(
+            info, plan=self._walk_plan(), on_boundary=self.boundaries.add, on_self_path=self.output_spellings.add
+        )
+        for entry in walked:
             text_bytes = self._keepable_text(entry.record)
             while pending.needs_room(text_bytes=text_bytes):
                 writer.add(_collect(pending))
@@ -497,7 +526,14 @@ class _RunFacts:
     started_utc: str
 
 
-def _meta(request: SnapshotRequest, facts: _RunFacts, *, sink: SnapshotSink, finished_utc: str) -> SnapshotMeta:
+def _meta(
+    request: SnapshotRequest,
+    facts: _RunFacts,
+    *,
+    sink: SnapshotSink,
+    spellings: Sequence[str],
+    finished_utc: str,
+) -> SnapshotMeta:
     atime_policy = _LINUX_ATIME_POLICY if facts.os.startswith("linux") else _OTHER_ATIME_POLICY
     return SnapshotMeta(
         tool_version=request.tool_version,
@@ -508,7 +544,7 @@ def _meta(request: SnapshotRequest, facts: _RunFacts, *, sink: SnapshotSink, fin
         finished_utc=finished_utc,
         hash_algorithm=request.hash_algorithm,
         options=_options(request),
-        self_paths=_self_paths(request, sink),
+        self_paths=(*_self_paths(request, sink), *spellings),
         atime_policy=atime_policy,
     )
 
@@ -580,7 +616,8 @@ def take_snapshot(request: SnapshotRequest, *, ports: SnapshotPorts) -> Snapshot
             is_inside_root=ports.is_inside_root,
         )
         finished_utc = _utc_now()
-        sink.finish(_meta(request, facts, sink=sink, finished_utc=finished_utc))
+        meta = _meta(request, facts, sink=sink, spellings=walker.output_spellings.paths, finished_utc=finished_utc)
+        sink.finish(meta)
     except BaseException:
         sink.abort()
         raise

@@ -196,6 +196,26 @@ def test_the_first_snapshot_inside_the_tree_is_hidden_as_self(
     assert shown_data["summary"]["self"] >= 1
 
 
+@pytest.mark.os_posix
+def test_a_first_snapshot_spelled_through_a_symlink_into_the_tree_is_hidden_as_self(
+    cli_runner: CliRunner, tree: Path, tmp_path: Path
+) -> None:
+    # Creating a symlink on Windows needs a privilege a test cannot assume.
+    link = tmp_path / "link"
+    link.symlink_to(tree, target_is_directory=True)
+    before = link / "before.sdsnap"
+    _snap(cli_runner, before, "--path", f"t={tree}")
+    after = tmp_path / "after.sdsnap"
+    _snap(cli_runner, after, "--path", f"t={tree}")
+    output = tmp_path / "out.sddiff"
+
+    result = _diff(cli_runner, str(before), str(after), "-o", str(output), "--json")
+
+    assert result.exit_code == 0, result.output
+    assert _by_rel_path(output)["before.sdsnap"]["category"] == "self"
+    assert _envelope(result)["data"]["summary"]["added"] == 0
+
+
 @pytest.mark.os_agnostic
 def test_a_leftover_partial_of_the_first_snapshot_is_hidden_as_self(
     cli_runner: CliRunner, tree: Path, tmp_path: Path

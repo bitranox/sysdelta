@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
-from fs_walk_helpers import make_files, root_of, set_far_future_times, walk_items, walk_records
+from fs_walk_helpers import ignore_self_path, make_files, root_of, set_far_future_times, walk_items, walk_records
 
 from sysdelta.adapters.fs.walker import make_walker, walk_files
 from sysdelta.application.models import WalkPlan
@@ -129,7 +129,7 @@ def test_a_directory_swapped_for_a_symlink_after_it_was_listed_is_not_followed(t
     make_files(outside, "secret.txt")
     walker = make_walker()
     rows: dict[str, str | None] = {}
-    for item in walker(root_of(tree), plan=WalkPlan(), on_boundary=lambda _path: None):
+    for item in walker(root_of(tree), plan=WalkPlan(), on_boundary=lambda _path: None, on_self_path=ignore_self_path):
         record = item.record
         rows[record.rel_path] = record.error
         if record.rel_path == ".":
@@ -149,7 +149,7 @@ def test_a_directory_replaced_by_another_after_it_was_listed_is_not_listed(tmp_p
     make_files(tmp_path, "other/elsewhere.txt")
     walker = make_walker()
     rows: dict[str, str | None] = {}
-    for item in walker(root_of(tree), plan=WalkPlan(), on_boundary=lambda _path: None):
+    for item in walker(root_of(tree), plan=WalkPlan(), on_boundary=lambda _path: None, on_self_path=ignore_self_path):
         record = item.record
         rows[record.rel_path] = record.error
         if record.rel_path == ".":
@@ -331,12 +331,19 @@ def test_one_file_system_reports_each_directory_it_does_not_descend_into(tmp_pat
 
     walker = make_walker(device_of=device_of)
     reported: list[str] = []
-    items = list(walker(root_of(tree), plan=WalkPlan(one_file_system=True), on_boundary=reported.append))
+    items = list(
+        walker(
+            root_of(tree),
+            plan=WalkPlan(one_file_system=True),
+            on_boundary=reported.append,
+            on_self_path=ignore_self_path,
+        )
+    )
 
     assert sorted(reported) == sorted(foreign)
     assert len(items) == len(walk_records(tree, walker=walker, plan=WalkPlan(one_file_system=True)))
     unrestricted: list[str] = []
-    list(walker(root_of(tree), plan=WalkPlan(), on_boundary=unrestricted.append))
+    list(walker(root_of(tree), plan=WalkPlan(), on_boundary=unrestricted.append, on_self_path=ignore_self_path))
     assert unrestricted == []
 
 
@@ -395,10 +402,53 @@ def test_a_skip_path_spelled_through_a_symlink_still_removes_the_entry(tmp_path:
     assert "keep.txt" in records
 
 
+@pytest.mark.os_posix
+def test_the_walk_reports_how_it_spells_a_skip_path_reached_through_a_symlink(tmp_path: Path) -> None:
+    # Creating a symlink on Windows needs a privilege a test cannot assume.
+    real = tmp_path / "real"
+    make_files(real, "keep.txt")
+    (tmp_path / "link").symlink_to(real, target_is_directory=True)
+    skip = str(tmp_path / "link" / "out.sdsnap")
+    elsewhere = str(tmp_path / "out.sdsnap")
+    seen: list[tuple[str, str]] = []
+
+    list(
+        walk_files(
+            root_of(real),
+            plan=WalkPlan(skip_paths=(skip, elsewhere)),
+            on_boundary=lambda _path: None,
+            on_self_path=lambda path, spelled: seen.append((path, spelled)),
+        )
+    )
+
+    assert seen == [(skip, str(Path(root_of(real).os_path) / "out.sdsnap"))]
+
+
+@pytest.mark.os_agnostic
+def test_the_walk_keeps_the_given_case_of_a_skip_path_on_a_case_insensitive_root(tmp_path: Path) -> None:
+    make_files(tmp_path, "keep.txt")
+    skip = str(tmp_path / "Out.SDSNAP")
+    seen: list[tuple[str, str]] = []
+    root = root_of(tmp_path, ignore_case=True)
+
+    list(
+        walk_files(
+            root,
+            plan=WalkPlan(skip_paths=(skip,)),
+            on_boundary=lambda _path: None,
+            on_self_path=lambda path, spelled: seen.append((path, spelled)),
+        )
+    )
+
+    assert seen == [(skip, str(Path(root.os_path) / "Out.SDSNAP"))]
+
+
 @pytest.mark.os_agnostic
 def test_pending_work_does_not_grow_with_the_file_count(tmp_path: Path) -> None:
     make_files(tmp_path / "warm", "a.txt", "s/b.txt")
-    for _ in walk_files(root_of(tmp_path / "warm"), plan=WalkPlan(), on_boundary=lambda _path: None):
+    for _ in walk_files(
+        root_of(tmp_path / "warm"), plan=WalkPlan(), on_boundary=lambda _path: None, on_self_path=ignore_self_path
+    ):
         pass
     big = tmp_path / "big"
     big.mkdir()
@@ -409,7 +459,7 @@ def test_pending_work_does_not_grow_with_the_file_count(tmp_path: Path) -> None:
     tracemalloc.start()
     try:
         count = 0
-        for _ in walk_files(root, plan=WalkPlan(), on_boundary=lambda _path: None):
+        for _ in walk_files(root, plan=WalkPlan(), on_boundary=lambda _path: None, on_self_path=ignore_self_path):
             count += 1
         _, peak = tracemalloc.get_traced_memory()
     finally:

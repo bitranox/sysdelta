@@ -88,10 +88,18 @@ class WalkFiles(Protocol):
 
     ``on_boundary`` is called with the path of each directory the walk records but does not
     descend into because ``plan.one_file_system`` is set and it lies on another filesystem.
+    ``on_self_path`` is called with a path of ``plan.skip_paths`` and the path the walk spells
+    it as, each time the walk lists the directory that holds it (matched by identity, so a skip
+    path given through a symbolic link is reported with the root's spelling).
     """
 
     def __call__(
-        self, root: RootInfo, *, plan: WalkPlan, on_boundary: Callable[[str], None]
+        self,
+        root: RootInfo,
+        *,
+        plan: WalkPlan,
+        on_boundary: Callable[[str], None],
+        on_self_path: Callable[[str, str], None],
     ) -> Iterator[WalkedEntry]: ...
 
 
