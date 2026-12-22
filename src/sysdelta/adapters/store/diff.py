@@ -225,6 +225,29 @@ def _unpaired_notice(pair: _RootPair) -> Notice:
     return Notice(code=NoticeCode.UNPAIRED_ROOT, message=message)
 
 
+def _entry_errors_notices(pairs: tuple[_RootPair, ...]) -> tuple[Notice, ...]:
+    """One ``ENTRY_ERRORS`` notice per snapshot holding entries it could not read, the old one first.
+
+    ``snap`` warns of those entries when it runs; repeating it here tells the reader of the diff
+    that some rows come from a read error rather than a change on disk.
+    """
+    sides = (
+        ("old", DiffCategory.ADDED, sum(pair.old.errors for pair in pairs if pair.old is not None)),
+        ("new", DiffCategory.DELETED, sum(pair.new.errors for pair in pairs if pair.new is not None)),
+    )
+    return tuple(
+        Notice(
+            code=NoticeCode.ENTRY_ERRORS,
+            message=(
+                f"the {side} snapshot recorded read errors for {errors} of its entries (see its error column); "
+                f"the entries below a directory it could not list are reported as {category.value}"
+            ),
+        )
+        for side, category, errors in sides
+        if errors
+    )
+
+
 def _option_message(option: EntrySetOption, old: SnapshotOptions) -> str:
     """What a difference in *option* does to the diff, in words."""
     match option:
@@ -443,7 +466,8 @@ def diff_snapshots(request: DiffRequest) -> DiffResult:
         notice per option that changes the entry set and differs between the snapshots, in
         :class:`~sysdelta.domain.enums.EntrySetOption` order (see
         :func:`~sysdelta.domain.records.differing_entry_set_options`), then one ``UNPAIRED_ROOT``
-        notice per label present in one snapshot only, in ascending label order.
+        notice per label present in one snapshot only, in ascending label order, then one
+        ``ENTRY_ERRORS`` notice per snapshot that recorded entries it could not read, old before new.
 
     Raises:
         StoreFormatError: An input is not a snapshot store (a diff file included) or holds an
@@ -470,7 +494,11 @@ def diff_snapshots(request: DiffRequest) -> DiffResult:
         roots=tuple(
             DiffRootSummary(label=pair.label, paired=pair.paired, not_comparable=pair.not_comparable) for pair in pairs
         ),
-        notices=options_notices + tuple(_unpaired_notice(pair) for pair in pairs if not pair.paired),
+        notices=(
+            options_notices
+            + tuple(_unpaired_notice(pair) for pair in pairs if not pair.paired)
+            + _entry_errors_notices(pairs)
+        ),
     )
 
 

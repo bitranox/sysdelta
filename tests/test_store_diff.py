@@ -733,3 +733,51 @@ def test_snapshots_taken_with_the_same_options_do_not_warn(tmp_path: Path) -> No
     result = _diff(old, new, tmp_path / "out.sddiff")
 
     assert result.notices == ()
+
+
+def _entry_errors_message(side: str, count: int, category: str) -> str:
+    return (
+        f"the {side} snapshot recorded read errors for {count} of its entries (see its error column); "
+        f"the entries below a directory it could not list are reported as {category}"
+    )
+
+
+@pytest.mark.os_agnostic
+def test_read_errors_in_the_old_snapshot_repeat_entry_errors_naming_the_old_side(tmp_path: Path) -> None:
+    old = _one_root(tmp_path / "old.sdsnap", [_dir("keep", error="PermissionError")])
+    new = _one_root(tmp_path / "new.sdsnap", [_dir("keep"), _file("keep/x")])
+
+    result = _diff(old, new, tmp_path / "out.sddiff")
+
+    assert [(notice.code, notice.message) for notice in result.notices] == [
+        (NoticeCode.ENTRY_ERRORS, _entry_errors_message("old", 1, "added"))
+    ]
+
+
+@pytest.mark.os_agnostic
+def test_read_errors_on_both_sides_come_last_old_before_new_and_count_unpaired_roots(tmp_path: Path) -> None:
+    old = _snap(
+        tmp_path / "old.sdsnap",
+        {root_info("data", ROOT): [_file("a", error="PermissionError")]},
+        options=SnapshotOptions(excludes=("*.log",)),
+    )
+    new = _snap(
+        tmp_path / "new.sdsnap",
+        {
+            root_info("data", ROOT): [_file("a"), _dir("d", error="PermissionError")],
+            root_info("extra", "/opt/extra"): [_file("e", error="OSError")],
+        },
+    )
+
+    result = _diff(old, new, tmp_path / "out.sddiff")
+
+    assert [notice.code for notice in result.notices] == [
+        NoticeCode.OPTIONS_DIFFER,
+        NoticeCode.UNPAIRED_ROOT,
+        NoticeCode.ENTRY_ERRORS,
+        NoticeCode.ENTRY_ERRORS,
+    ]
+    assert [notice.message for notice in result.notices[2:]] == [
+        _entry_errors_message("old", 1, "added"),
+        _entry_errors_message("new", 2, "deleted"),
+    ]

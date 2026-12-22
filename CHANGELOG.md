@@ -109,6 +109,10 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   different hash algorithm, `--max-hash-size`, `--keep-text-under`, `--signatures` or
   `--system` gives no warning: they change what is recorded about an entry, not which entries
   are recorded.
+- `diff` repeats the `entry_errors` warning, after any `unpaired_root` warning, once for each
+  input snapshot that recorded entries it could not read (old before new), naming the side and
+  the count: a directory one snapshot could not list has no children there, so files that still
+  exist are reported as `deleted` (new side) or `added` (old side). `diff` warned nothing before.
 - `show` and `export` refuse a `.sddiff` whose change rows name a root that has no row in its
   `roots` table (`StoreFormatError`, "invalid change row: root ... has no roots row", exit 1):
   such rows were left out of the listing, its total and the export without a word.

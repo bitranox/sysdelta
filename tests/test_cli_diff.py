@@ -7,6 +7,7 @@ import json
 import os
 import sqlite3
 import stat
+import sys
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -522,3 +523,37 @@ def test_snapshots_differing_only_in_keep_text_under_do_not_warn(
 
     assert result.exit_code == 0, result.output
     assert _envelope(result)["warnings"] == []
+
+
+@pytest.mark.os_posix
+@pytest.mark.skipif(
+    sys.platform != "win32" and os.geteuid() == 0, reason="root lists a directory whatever its mode bits say"
+)
+def test_a_directory_unreadable_in_the_new_snapshot_repeats_the_entry_errors_warning(
+    cli_runner: CliRunner, tmp_path: Path
+) -> None:
+    root = tmp_path / "t"
+    keep = root / "keep"
+    keep.mkdir(parents=True)
+    for index in range(3):
+        (keep / f"x{index}").write_text("x\n", encoding="utf-8")
+    old, new = tmp_path / "a.sdsnap", tmp_path / "b.sdsnap"
+    _snap(cli_runner, old, "--path", str(root))
+    keep.chmod(0)
+    try:
+        _snap(cli_runner, new, "--path", str(root))
+    finally:
+        keep.chmod(0o700)
+
+    result = _diff(cli_runner, str(old), str(new), "-o", str(tmp_path / "out.sddiff"), "--json")
+
+    assert result.exit_code == 0, result.output
+    assert _envelope(result)["warnings"] == [
+        {
+            "code": "entry_errors",
+            "message": "the new snapshot recorded read errors for 1 of its entries (see its error column); "
+            "the entries below a directory it could not list are reported as deleted",
+        }
+    ]
+    rows = _by_rel_path(tmp_path / "out.sddiff")
+    assert [rows[f"keep/x{index}"]["category"] for index in range(3)] == ["deleted"] * 3

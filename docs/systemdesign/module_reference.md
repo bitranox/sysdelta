@@ -232,9 +232,10 @@ to stdout, and nothing else:
 
 `error.type` is the exception's class name. Warning codes are `output_inside_root`,
 `signatures_unavailable`, `mounts_skipped`, `entry_errors` (from `snap`, in that order) and `options_differ`,
-`unpaired_root` (from `diff`, in that order: one `options_differ` per option that changes the entry set and
-differs between the snapshots, `one_file_system` before `excludes`, then one `unpaired_root` per root label
-present in one snapshot only, in ascending label order). Without
+`unpaired_root`, `entry_errors` (from `diff`, in that order: one `options_differ` per option that changes the
+entry set and differs between the snapshots, `one_file_system` before `excludes`, then one `unpaired_root` per
+root label present in one snapshot only, in ascending label order, then one `entry_errors` per snapshot that
+recorded entries it could not read, the old one before the new one). Without
 `--json`, each warning is one `Warning: <message>` line on stderr and a failure is one
 `Error: <message>` line on stderr. A usage error (exit 2) and a configuration error (exit 78)
 are plain text on stderr with an empty stdout, with or without `--json`. `show --json` streams
@@ -460,6 +461,13 @@ reported as `added` or `deleted`. A different `hash_algorithm`, `max_hash_size`,
 `keep_text_under`, `signatures` or `system` gives no warning: the first four change what is
 recorded about an entry, and `system` changes which roots a run has, which the root labels show
 (`unpaired_root`). The diff itself is unchanged by any warning.
+
+A snapshot holding entries it could not read (a non-zero `errors` count on any of its roots,
+the entries `snap` warned of with `entry_errors`) gives one `entry_errors` warning in `diff`,
+naming the side and the count. A directory one snapshot could not list has no children in it, so
+its entries are reported as `deleted` when the new snapshot could not list it and as `added`
+when the old one could not, and the warning says which of the two applies to its side; the rows
+themselves keep their category.
 
 Roots are paired by label. A label present in one snapshot only gives an `unpaired_root`
 warning and all its entries as `added` or `deleted`. A label captured case-insensitive in one
@@ -723,6 +731,13 @@ exists, or that the test replacing it is named below.
   reports entries as `added` or `deleted` that did not change on disk, and nothing else in the
   output says so. Seen: an extra warning naming the option and the category it produces; no
   warning for the options that change only what is recorded about an entry.
+- **`diff` repeats `entry_errors`, after `unpaired_root`.** Plan line 171 names `unpaired_root`
+  as the only `diff` notice; the code also gives one `entry_errors` per input snapshot that
+  recorded read errors, the old one first, naming the side and the count (owner decision,
+  2026-12-22, Q13 first part: repeat snap's warning). Why: a directory readable in one snapshot
+  and unlistable in the other turns its children into `added` or `deleted` rows for files that
+  still exist, and `diff` said nothing of it. Seen: an extra warning; the rows still carry
+  `added` or `deleted`.
 
 ### Conditions the plan does not carry
 
@@ -784,8 +799,9 @@ owner decides; the code does what the plan says unless a departure above says ot
 - `snap` writes INFO log lines on stderr beside its `Warning:` and `Error:` lines.
 - The own partial file is not recognised when the listing returns the NFD form of an NFC
   output name, and on Windows a failed final rename deletes the finished snapshot.
-- These have no notice of their own: a directory that cannot be listed (its children read as
-  `deleted` in a later diff), an owner name that cannot be resolved (`metadata` rows), a
+- A directory that cannot be listed still turns its children into `deleted` (or `added`) rows
+  in a later diff; `diff` warns with `entry_errors` (above), but the rows keep that category.
+- These have no notice of their own: an owner name that cannot be resolved (`metadata` rows), a
   Windows reparse directory left out of the walk, and FAT or exFAT mtimes that shift across a
   daylight saving change.
 - The snapshot readers return records without kept text (described above).
