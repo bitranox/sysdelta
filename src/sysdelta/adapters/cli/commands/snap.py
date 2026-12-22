@@ -92,6 +92,10 @@ def _path_roots(paths: tuple[str, ...]) -> tuple[RootRequest, ...]:
     roots: list[RootRequest] = []
     for value in paths:
         label, path = parse_root_argument(value)
+        # Path("") is Path("."), so an empty value (an unset shell variable) would pass the
+        # directory check and snapshot the working directory.
+        if not path:
+            raise click.UsageError('--path "": the path is empty')
         if not Path(path).is_dir():
             raise click.UsageError(f"--path {printable(value)}: {printable(path)} is not a directory")
         roots.append(RootRequest(path=absolute_path(path), label=label))

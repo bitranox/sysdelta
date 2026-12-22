@@ -196,12 +196,12 @@ POSIX-conventional exit codes defined in `adapters/cli/exit_codes.py`:
 
 The snapshot commands `snap`, `diff`, `show` and `export` use four of these:
 
-| Code | Meaning for `snap`, `diff`, `show`, `export`                                                                                                                                      |
-|------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| 0    | The file was written (`snap`, `diff`, `export`) or listed (`show`)                                                                                                                |
-| 1    | An operational failure: a refused or existing output, a file that is not a sysdelta store, a store that cannot be created or read, an I/O error                                   |
-| 2    | A usage error: unknown option, bad value, missing or conflicting options, a missing input file, a `--path` that is not a directory, a diff-only option given to `show` a snapshot |
-| 78   | An invalid `[snapshot]` or `[diff]` configuration value, or a configuration that did not load (`snap` and `diff` only; `show` and `export` read no configuration)                 |
+| Code | Meaning for `snap`, `diff`, `show`, `export`                                                                                                                                               |
+|------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| 0    | The file was written (`snap`, `diff`, `export`) or listed (`show`)                                                                                                                         |
+| 1    | An operational failure: a refused or existing output, a file that is not a sysdelta store, a store that cannot be created or read, an I/O error                                            |
+| 2    | A usage error: unknown option, bad value, missing or conflicting options, a missing input file, a `--path` that is empty or not a directory, a diff-only option given to `show` a snapshot |
+| 78   | An invalid `[snapshot]` or `[diff]` configuration value, or a configuration that did not load (`snap` and `diff` only; `show` and `export` read no configuration)                          |
 
 Entries `snap` could not read do not change its exit code: each is stored with the exception's
 class name in its `error` column, counted per root, and reported by one `entry_errors` warning.

@@ -195,6 +195,43 @@ def test_a_root_that_is_not_a_directory_is_a_usage_error(
 
 
 @pytest.mark.os_agnostic
+def test_an_empty_root_is_a_usage_error_and_never_the_current_directory(
+    cli_runner: CliRunner, tmp_path: Path, output: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The working directory is a small real directory, so an empty value taken as "." would
+    # snapshot it (exit 0) instead of the repository the test runs from.
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    (cwd / "f.txt").write_bytes(b"x")
+    monkeypatch.chdir(cwd)
+
+    result = _snap(cli_runner, "-o", str(output), "--path", "")
+
+    assert result.exit_code == 2
+    assert "the path is empty" in flat(result.stderr)
+    assert result.stdout == ""
+    assert not output.exists()
+
+
+@pytest.mark.os_agnostic
+def test_a_label_with_an_empty_directory_part_is_a_usage_error(
+    cli_runner: CliRunner, tmp_path: Path, output: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # "L=" carries no directory, so it is no label form: the whole value is the path, which
+    # names no directory in this working directory.
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+
+    result = _snap(cli_runner, "-o", str(output), "--path", "L=")
+
+    assert result.exit_code == 2
+    assert "is not a directory" in flat(result.stderr)
+    assert result.stdout == ""
+    assert not output.exists()
+
+
+@pytest.mark.os_agnostic
 def test_an_existing_output_is_refused_with_exit_1(cli_runner: CliRunner, tree: Path, output: Path) -> None:
     output.write_bytes(b"keep me")
 
