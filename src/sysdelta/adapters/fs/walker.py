@@ -51,7 +51,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterator
 
     from ...application.models import WalkPlan
-    from ...application.ports import WalkFiles
+    from ...application.ports import ReportingWalkFiles
     from ...domain.records import RootInfo
 
     #: Returns the device of the entry at a path from its stat result.
@@ -210,7 +210,17 @@ class _Walk:
         return False
 
 
-def make_walker(*, device_of: DeviceOf | None = None, list_directory: ListDirectory | None = None) -> WalkFiles:
+def _ignore_boundary(_path: str) -> None:
+    """Drop a reported boundary: the default of a walk called with the pinned signature."""
+
+
+def _ignore_self_path(_skip_path: str, _spelled: str) -> None:
+    """Drop a reported spelling of a skip path: the default of a walk called with the pinned signature."""
+
+
+def make_walker(
+    *, device_of: DeviceOf | None = None, list_directory: ListDirectory | None = None
+) -> ReportingWalkFiles:
     """Return a walker whose notion of a filesystem boundary comes from *device_of*.
 
     Args:
@@ -224,7 +234,7 @@ def make_walker(*, device_of: DeviceOf | None = None, list_directory: ListDirect
             demand.
 
     Returns:
-        A function satisfying the ``WalkFiles`` port.
+        A function satisfying the ``WalkFiles`` port that also takes both report keywords.
 
     Example:
         >>> make_walker(device_of=lambda path, result: 0) is not None
@@ -237,8 +247,8 @@ def make_walker(*, device_of: DeviceOf | None = None, list_directory: ListDirect
         root: RootInfo,
         *,
         plan: WalkPlan,
-        on_boundary: Callable[[str], None],
-        on_self_path: Callable[[str, str], None],
+        on_boundary: Callable[[str], None] = _ignore_boundary,
+        on_self_path: Callable[[str, str], None] = _ignore_self_path,
     ) -> Iterator[WalkedEntry]:
         """Yield a :class:`WalkedEntry` for the root and every entry below it the plan keeps.
 
@@ -255,10 +265,12 @@ def make_walker(*, device_of: DeviceOf | None = None, list_directory: ListDirect
             root: The root to walk.
             plan: Excludes, keys to skip and whether to stay on the root's filesystem.
             on_boundary: Called with the path of each directory recorded but not descended
-                into because it lies on another filesystem than the root.
+                into because it lies on another filesystem than the root; by default nothing
+                is reported.
             on_self_path: Called with a skip path and the path this walk spells it as, once for
                 every listing of the directory that holds it (by identity), before that
-                directory's entries; the file itself need not exist yet.
+                directory's entries; the file itself need not exist yet. By default nothing is
+                reported.
 
         Returns:
             A generator of entries: the real path as the operating system spells it, the record
@@ -580,7 +592,7 @@ def _group_name(gid: int) -> str | None:
 
 
 #: The walker every production caller uses: devices come from ``st_dev``.
-walk_files: WalkFiles = make_walker()
+walk_files: ReportingWalkFiles = make_walker()
 
 
 __all__ = [

@@ -12,7 +12,7 @@ System Role:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Final, Protocol
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -84,23 +84,39 @@ class DescribeRoot(Protocol):
     ) -> RootInfo: ...
 
 
+#: The optional keywords a :class:`WalkFiles` walker may declare to report what it left out.
+WALK_REPORT_KEYWORDS: Final = ("on_boundary", "on_self_path")
+
+
 class WalkFiles(Protocol):
     """Yield a :class:`WalkedEntry` for the root and every entry below it the plan keeps.
 
-    ``on_boundary`` is called with the path of each directory the walk records but does not
-    descend into because ``plan.one_file_system`` is set and it lies on another filesystem.
-    ``on_self_path`` is called with a path of ``plan.skip_paths`` and the path the walk spells
-    it as, each time the walk lists the directory that holds it (matched by identity, so a skip
-    path given through a symbolic link is reported with the root's spelling).
+    A walker may also declare two optional keywords; ``take_snapshot`` passes each one only to
+    a walker whose signature names it (see :data:`WALK_REPORT_KEYWORDS`), so a walker written to
+    this signature alone reports nothing and works all the same:
+
+    - ``on_boundary(path)``: called with the path of each directory the walk records but does
+      not descend into because ``plan.one_file_system`` is set and it lies on another
+      filesystem.
+    - ``on_self_path(skip_path, spelled)``: called with a path of ``plan.skip_paths`` and the
+      path the walk spells it as, each time the walk lists the directory that holds it (matched
+      by identity, so a skip path given through a symbolic link is reported with the root's
+      spelling).
     """
+
+    def __call__(self, root: RootInfo, *, plan: WalkPlan) -> Iterator[WalkedEntry]: ...
+
+
+class ReportingWalkFiles(Protocol):
+    """A :class:`WalkFiles` walker that declares both optional report keywords, each a no-op by default."""
 
     def __call__(
         self,
         root: RootInfo,
         *,
         plan: WalkPlan,
-        on_boundary: Callable[[str], None],
-        on_self_path: Callable[[str, str], None],
+        on_boundary: Callable[[str], None] = ...,
+        on_self_path: Callable[[str, str], None] = ...,
     ) -> Iterator[WalkedEntry]: ...
 
 
@@ -249,6 +265,7 @@ class CheckLoggingConfig(Protocol):
 
 
 __all__ = [
+    "WALK_REPORT_KEYWORDS",
     "CheckLoggingConfig",
     "CreateSnapshot",
     "DeployConfiguration",
@@ -264,6 +281,7 @@ __all__ = [
     "MakeReadContent",
     "OpenStore",
     "ReadContent",
+    "ReportingWalkFiles",
     "SnapshotSink",
     "StoreView",
     "TakeSnapshot",

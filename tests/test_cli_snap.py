@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from cli_text import flat
-from fs_walk_helpers import set_far_future_times
+from fs_walk_helpers import ignore_boundary, ignore_self_path, set_far_future_times
 from lib_layered_config import Config, ConfigError
 
 from sysdelta.adapters import cli as cli_mod
@@ -779,8 +779,8 @@ def _walker_acting_after(rel_path: str, action: Callable[[], None]) -> WalkFiles
         root: RootInfo,
         *,
         plan: WalkPlan,
-        on_boundary: Callable[[str], None],
-        on_self_path: Callable[[str, str], None],
+        on_boundary: Callable[[str], None] = ignore_boundary,
+        on_self_path: Callable[[str, str], None] = ignore_self_path,
     ) -> Iterator[WalkedEntry]:
         for item in inner(root, plan=plan, on_boundary=on_boundary, on_self_path=on_self_path):
             if item.record.rel_path == rel_path:
@@ -878,8 +878,8 @@ def _walker_moving_to_another_device(rel_path: str) -> WalkFiles:
         root: RootInfo,
         *,
         plan: WalkPlan,
-        on_boundary: Callable[[str], None],
-        on_self_path: Callable[[str, str], None],
+        on_boundary: Callable[[str], None] = ignore_boundary,
+        on_self_path: Callable[[str, str], None] = ignore_self_path,
     ) -> Iterator[WalkedEntry]:
         for item in inner(root, plan=plan, on_boundary=on_boundary, on_self_path=on_self_path):
             if item.record.rel_path == rel_path and item.device is not None:

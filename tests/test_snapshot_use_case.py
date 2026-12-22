@@ -9,6 +9,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, cast
 
 import pytest
+from fs_walk_helpers import ignore_boundary, ignore_self_path
 
 from sysdelta.application.models import (
     KEEP_TEXT_MAX_BYTES,
@@ -122,8 +123,8 @@ class Harness:
         root: RootInfo,
         *,
         plan: WalkPlan,
-        on_boundary: Callable[[str], None],
-        on_self_path: Callable[[str, str], None],
+        on_boundary: Callable[[str], None] = ignore_boundary,
+        on_self_path: Callable[[str, str], None] = ignore_self_path,
     ) -> Iterator[WalkedEntry]:
         self.walked.append(plan)
         for boundary in self.boundaries:
@@ -265,8 +266,8 @@ def test_an_interrupt_gives_up_a_read_in_flight_instead_of_waiting_for_its_end()
         root: RootInfo,
         *,
         plan: WalkPlan,
-        on_boundary: Callable[[str], None],
-        on_self_path: Callable[[str, str], None],
+        on_boundary: Callable[[str], None] = ignore_boundary,
+        on_self_path: Callable[[str, str], None] = ignore_self_path,
     ) -> Iterator[WalkedEntry]:
         del plan, on_boundary, on_self_path
         record = FileRecord(rel_path="large.bin", kind=EntryKind.FILE, size=1)
@@ -670,3 +671,37 @@ def test_an_empty_read_window_takes_an_entry_larger_than_its_budget() -> None:
 @pytest.mark.os_agnostic
 def test_the_in_flight_text_budget_is_64_mib() -> None:
     assert IN_FLIGHT_TEXT_MAX_BYTES == 64 * 1024 * 1024
+
+
+@pytest.mark.os_agnostic
+def test_a_walker_written_to_the_pinned_signature_is_called_without_the_report_keywords() -> None:
+    # The port's pinned signature is (root, *, plan); the report keywords are optional, so a
+    # walker that declares neither must be called without them and still be walked in full.
+    harness = Harness()
+
+    def walk(root: RootInfo, *, plan: WalkPlan) -> Iterator[WalkedEntry]:
+        del plan
+        record = FileRecord(rel_path="only.txt", kind=EntryKind.FILE, size=1)
+        yield WalkedEntry(os_path=f"{root.os_path}/only.txt", record=record, device=None)
+
+    result = take_snapshot(_request(), ports=replace(harness.ports(), walk_files=walk))
+
+    assert [record.rel_path for record in _sink(harness).records] == ["only.txt"]
+    assert result.notices == ()
+
+
+@pytest.mark.os_agnostic
+def test_a_walker_declaring_only_on_boundary_gets_only_that_keyword() -> None:
+    harness = Harness()
+    seen: list[str] = []
+
+    def walk(root: RootInfo, *, plan: WalkPlan, on_boundary: Callable[[str], None]) -> Iterator[WalkedEntry]:
+        del plan
+        seen.append("called")
+        on_boundary(f"{root.os_path}/mnt")
+        return iter(())
+
+    result = take_snapshot(_request(), ports=replace(harness.ports(), walk_files=walk))
+
+    assert seen == ["called"]
+    assert [notice.code for notice in result.notices] == [NoticeCode.MOUNTS_SKIPPED]

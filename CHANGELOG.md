@@ -168,6 +168,10 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   Windows) ignores case by default on those systems, and before that wcmatch did on Windows, so
   a root taken as case-sensitive matched its excludes without regard to case while the snapshot
   recorded it as case-sensitive. The root's case rule now decides on every OS.
+- A walker written to the pinned `WalkFiles(root, *, plan)` signature works with `snap` again:
+  the `on_boundary` and `on_self_path` report keywords are optional, and `snap` passes each only
+  to a walker that declares it. The built-in walker declares both, with a no-op default, so its
+  `mounts_skipped` warning and its extra `self_paths` spellings are unchanged.
 
 ### Changed
 

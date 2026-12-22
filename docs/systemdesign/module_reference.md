@@ -713,16 +713,16 @@ exists, or that the test replacing it is named below.
 - **`snap` also records its output under the path a walk spells it as.** Plan lines
   1340-1342 (Task 7) and Decision 15 pin `self_paths` at two entries, the output and the partial
   file name; Decision 45 makes every path absolute without resolving a symbolic link, and `diff`
-  rule 8 recognises the tool's own files by `absolute_key` text. `WalkFiles` takes a further
-  required keyword, `on_self_path(skip_path, spelled)`: when the walk lists the directory that
+  rule 8 recognises the tool's own files by `absolute_key` text. A walker may take the optional
+  keyword `on_self_path(skip_path, spelled)` ("A walker may declare two optional report
+  keywords", below): when the walk lists the directory that
   holds a skip path (matched by device and inode), it reports the root's spelling of that path,
   and `snap` appends each spelling of the output that differs from the output's own text to
   `self_paths` (owner decision, 2026-12-22, Q5: record the root spelling). Why: an output given
   through a symbolic link into a root, `-o /opt/link/before.sdsnap` with `/opt/link` pointing at
   the root, was left out by `snap` (identity) but reported as `added` by a later `diff` (text),
   and resolving links in `diff` would break Decision 45. Seen: such a file is `self` in the
-  diff; its snapshot's `self_paths` holds a third entry; `WalkFiles` implementations and fakes
-  take the new keyword. The partial file needs no entry of its own: `diff` matches it by its name
+  diff; its snapshot's `self_paths` holds a third entry. The partial file needs no entry of its own: `diff` matches it by its name
   pattern against each spelling of the output.
 - **The tool's own output and partial files are recognised in Unicode composed form.**
   Decision 38: names are compared as the operating system returns them, with no Unicode
@@ -736,12 +736,20 @@ exists, or that the test replacing it is named below.
   leftover, and `diff` report its own output as `added`. Seen: those files are left out and
   `self`; a user's file whose name differs from the output's only in Unicode form, beside the
   output, is left out the same way. ASCII names skip the normalisation.
-- **`WalkFiles` takes a required `on_boundary` keyword, and `snap` has a `mounts_skipped`
-  notice.** Plan line 953 pins `WalkFiles(root, *, plan)` and line 171 three snap notices.
-  The walker reports each directory it does not descend into because it is another
-  filesystem, and `snap` warns once (between `signatures_unavailable` and `entry_errors`).
-  Why: a `--system` snapshot otherwise leaves out separate mounts without a word. Seen: one more
-  warning code; `test_pending_work_does_not_grow_with_the_file_count` passes the new keyword.
+- **`snap` has a `mounts_skipped` notice.** Plan line 171 pins three snap notices. The walker
+  reports each directory it does not descend into because it is another filesystem, and `snap`
+  warns once (between `signatures_unavailable` and `entry_errors`). Why: a `--system` snapshot
+  otherwise leaves out separate mounts without a word. Seen: one more warning code.
+- **A walker may declare two optional report keywords.** Plan lines 952-953 pin
+  `WalkFiles(root, *, plan)`. The port keeps that signature; a walker may also declare
+  `on_boundary(path)` and `on_self_path(skip_path, spelled)` (`ReportingWalkFiles`, the type
+  `make_walker` returns, declares both with a no-op default), and `take_snapshot` passes each
+  callback only to a walker whose signature names it (or takes `**kwargs`), read with
+  `inspect.signature` (owner decision, 2026-12-22, Q8: an optional keyword with a no-op default).
+  Why: the two were required keywords, so a walker written to the pinned signature failed with
+  `TypeError` when `snap` called it. Seen: such a walker snapshots its root, and `snap` then has
+  no `mounts_skipped` warning and no extra `self_paths` entry from it; the real walker reports as
+  before, and called with `(root, plan=...)` alone it reports nothing.
 - **File times outside a signed 64-bit integer keep their exact value beside the column.**
   Plan line 808 (`mtime_ns INTEGER` holding `st_mtime_ns`) and plan line 197 (file times are
   integer nanoseconds). The column holds the nearest bound of the 64-bit range and the new
@@ -902,7 +910,6 @@ owner decides; the code does what the plan says unless a departure above says ot
   interrupt mapping; the exit path is shared with the CLI template.
 - A root given through a symbolic link reports the type of the filesystem that holds the
   link, not of its target.
-- `WalkFiles` keeps the required `on_boundary` and `on_self_path` keywords described above.
 - A pseudo filesystem mounted below a root other than `/` is descended, and temp areas below
   such a root (and the macOS temp spellings) are not flagged volatile.
 - One directory snapped once with and once without `--ignore-case` under default labels is

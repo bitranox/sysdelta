@@ -16,11 +16,11 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from sysdelta.application.models import WalkedEntry
-    from sysdelta.application.ports import WalkFiles
+    from sysdelta.application.ports import ReportingWalkFiles
     from sysdelta.domain.records import FileRecord, RootInfo
 
 
-def _ignore(_path: str) -> None:
+def ignore_boundary(_path: str) -> None:
     """Drop a reported filesystem boundary; the tests that count them pass their own callback."""
 
 
@@ -37,7 +37,7 @@ def walk_items(
     path: Path,
     *,
     plan: WalkPlan | None = None,
-    walker: WalkFiles = walk_files,
+    walker: ReportingWalkFiles = walk_files,
     ignore_case: bool | None = None,
 ) -> list[WalkedEntry]:
     """Walk *path* and return every entry in order."""
@@ -45,7 +45,7 @@ def walk_items(
         walker(
             root_of(path, ignore_case=ignore_case),
             plan=plan or WalkPlan(),
-            on_boundary=_ignore,
+            on_boundary=ignore_boundary,
             on_self_path=ignore_self_path,
         )
     )
@@ -55,7 +55,7 @@ def walk_records(
     path: Path,
     *,
     plan: WalkPlan | None = None,
-    walker: WalkFiles = walk_files,
+    walker: ReportingWalkFiles = walk_files,
     ignore_case: bool | None = None,
 ) -> dict[str, FileRecord]:
     """Walk *path* and return the records keyed by ``rel_path``."""
@@ -124,6 +124,7 @@ __all__ = [
     "YEAR_2300_SECONDS",
     "YEAR_2400_NS",
     "decomposed_names_survive",
+    "ignore_boundary",
     "ignore_self_path",
     "make_files",
     "root_of",

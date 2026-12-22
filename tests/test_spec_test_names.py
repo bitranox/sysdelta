@@ -293,7 +293,6 @@ REWRITTEN: Final = (
     "test_nothing_but_the_partial_file_exists_before_finish",
     "test_meta_carries_the_options_and_self_paths",
     "test_an_output_inside_the_root_warns_and_is_not_recorded",
-    "test_pending_work_does_not_grow_with_the_file_count",
 )
 
 

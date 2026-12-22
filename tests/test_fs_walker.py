@@ -468,9 +468,7 @@ def test_the_walk_keeps_the_given_case_of_a_skip_path_on_a_case_insensitive_root
 @pytest.mark.os_agnostic
 def test_pending_work_does_not_grow_with_the_file_count(tmp_path: Path) -> None:
     make_files(tmp_path / "warm", "a.txt", "s/b.txt")
-    for _ in walk_files(
-        root_of(tmp_path / "warm"), plan=WalkPlan(), on_boundary=lambda _path: None, on_self_path=ignore_self_path
-    ):
+    for _ in walk_files(root_of(tmp_path / "warm"), plan=WalkPlan()):
         pass
     big = tmp_path / "big"
     big.mkdir()
@@ -481,7 +479,7 @@ def test_pending_work_does_not_grow_with_the_file_count(tmp_path: Path) -> None:
     tracemalloc.start()
     try:
         count = 0
-        for _ in walk_files(root, plan=WalkPlan(), on_boundary=lambda _path: None, on_self_path=ignore_self_path):
+        for _ in walk_files(root, plan=WalkPlan()):
             count += 1
         _, peak = tracemalloc.get_traced_memory()
     finally:
@@ -536,3 +534,19 @@ def test_an_error_while_listing_a_directory_marks_its_row_and_the_walk_goes_on(t
     assert {"good/a.txt", "good/b.txt", "top.txt"} <= set(records)
     assert records["."].error is None
     assert records["good"].error is None
+
+
+@pytest.mark.os_agnostic
+def test_the_walker_reports_nothing_when_called_with_the_pinned_signature(tmp_path: Path) -> None:
+    # on_boundary and on_self_path are optional keywords with a no-op default.
+    (tmp_path / "mnt").mkdir()
+    (tmp_path / "mnt" / "hidden.txt").write_text("x", encoding="utf-8")
+    foreign = str(tmp_path / "mnt")
+
+    def device_of(path: str, result: os.stat_result) -> int:
+        return result.st_dev + 1 if path == foreign else result.st_dev
+
+    walker = make_walker(device_of=device_of)
+    items = list(walker(root_of(tmp_path), plan=WalkPlan(one_file_system=True, skip_paths=(str(tmp_path / "x"),))))
+
+    assert sorted(item.record.rel_path for item in items) == [".", "mnt"]

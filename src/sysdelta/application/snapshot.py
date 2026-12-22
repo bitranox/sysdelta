@@ -29,6 +29,7 @@ Example:
 
 from __future__ import annotations
 
+import inspect
 import threading
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
@@ -41,6 +42,7 @@ from ..domain.errors import DuplicateRootLabelError
 from ..domain.paths import safe_text
 from ..domain.records import SnapshotMeta, SnapshotOptions
 from .models import ContentPlan, Notice, RootSummary, SnapshotResult, WalkPlan
+from .ports import WALK_REPORT_KEYWORDS
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -427,9 +429,10 @@ class _RootWalker:
         root_id = self._sink.add_root(info)
         writer = _BatchWriter(self._sink, root_id=root_id, max_rows=self._request.batch_rows)
         pending: ReadWindow[Future[FileRecord]] = ReadWindow(max_entries=self._window)
-        walked = self._ports.walk_files(
-            info, plan=self._walk_plan(), on_boundary=self.boundaries.add, on_self_path=self.output_spellings.add
+        reports = _declared_reports(
+            self._ports.walk_files, on_boundary=self.boundaries.add, on_self_path=self.output_spellings.add
         )
+        walked = self._ports.walk_files(info, plan=self._walk_plan(), **reports)
         for entry in walked:
             text_bytes = self._keepable_text(entry.record)
             while pending.needs_room(text_bytes=text_bytes):
@@ -439,6 +442,30 @@ class _RootWalker:
             writer.add(_collect(pending))
         writer.flush()
         return RootSummary(info=info, entries=writer.entries, errors=writer.errors)
+
+
+def _declared_reports(
+    walk: WalkFiles, *, on_boundary: Callable[[str], None], on_self_path: Callable[[str, str], None]
+) -> dict[str, Callable[[str], None] | Callable[[str, str], None]]:
+    """The report callbacks *walk* declares, keyed by keyword, to pass on to it.
+
+    The port pins ``(root, *, plan)``; ``on_boundary`` and ``on_self_path`` are optional, so a
+    walker written to the pinned signature is called without them instead of failing with a
+    ``TypeError``. A walker taking ``**kwargs`` gets both; one whose signature cannot be read
+    (a builtin) gets neither, which is the pinned call.
+    """
+    offered: dict[str, Callable[[str], None] | Callable[[str, str], None]] = dict(
+        zip(WALK_REPORT_KEYWORDS, (on_boundary, on_self_path), strict=True)
+    )
+    try:
+        parameters = inspect.signature(walk).parameters.values()
+    except (TypeError, ValueError):
+        return {}
+    if any(parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters):
+        return offered
+    keyword_kinds = {inspect.Parameter.KEYWORD_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD}
+    declared = {parameter.name for parameter in parameters if parameter.kind in keyword_kinds}
+    return {name: callback for name, callback in offered.items() if name in declared}
 
 
 def _collect(window: ReadWindow[Future[FileRecord]]) -> FileRecord:
