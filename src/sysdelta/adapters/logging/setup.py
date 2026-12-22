@@ -325,10 +325,12 @@ def log_variables_hidden() -> Generator[None]:
 
 
 def _start_default_logging() -> None:
-    """Start lib_log_rich with the package defaults; without the ``LOG_*`` variables only if needed.
+    """Start lib_log_rich with its own defaults; without the ``LOG_*`` variables only if needed.
 
-    lib_log_rich reads the ``LOG_*`` variables from the environment on every init. When the
-    refused setting came from the ``[lib_log_rich]`` section, the defaults start with them and
+    Its own defaults, not the bundled ``90-logging.toml``: no configuration is read here, so the
+    console level is lib_log_rich's INFO rather than the bundled WARNING. lib_log_rich reads the
+    ``LOG_*`` variables from the environment on every init. When the refused setting came from
+    the ``[lib_log_rich]`` section, the defaults start with them and
     a valid ``LOG_CONSOLE_LEVEL`` still applies. When one of them is the refused setting, that
     start is refused again, and only then do the defaults start with every ``LOG_*`` hidden.
     """
@@ -359,10 +361,10 @@ def init_logging(config: Config, *, dotenv_path: str | None = None) -> None:
 
     Raises:
         InvalidLoggingConfigError: The ``[lib_log_rich]`` section or a ``LOG_*`` variable holds
-            a value lib_log_rich refuses. Logging is started anyway, with the package defaults
-            and the ``LOG_*`` variables (every one of them ignored if the defaults are refused
-            with them too), so the caller can record the failure and run the commands that do
-            not read the configuration. Only the first call can raise: logging is running after
+            a value lib_log_rich refuses. Logging is started anyway, with lib_log_rich's own
+            defaults (console level INFO) and the ``LOG_*`` variables (every one of them ignored
+            if the defaults are refused with them too), so the caller can record the failure and
+            run the commands that do not read the configuration. Only the first call can raise: logging is running after
             it, so a later call returns at once, also with the same refused configuration.
 
     Side Effects:

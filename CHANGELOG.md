@@ -198,3 +198,11 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 - `get_config.cache_clear()` is a method of the loader object rather than an attribute attached
   to a function, and the command tree, the commands and the in-memory adapters are imported at
   module top: no inline type or lint suppression is needed for them.
+- The bundled console log level (`lib_log_rich.console_level` in `90-logging.toml`) is
+  `WARNING`: without `--json`, `snap`, `diff`, `show` and `export` write only their `Warning:`
+  and `Error:` lines on stderr. They also wrote INFO log lines there (`Taking snapshot`,
+  `Comparing snapshots`, `Showing a store`, `Exporting a store`), and after a failure a WARN
+  line (`Snapshot failed`) beside the `Error:` line; that record is now INFO. `info`, `hello`,
+  `config-deploy` and `config-generate-examples` no longer print their INFO lines by default
+  either. `LOG_CONSOLE_LEVEL=INFO` or `--set lib_log_rich.console_level=INFO` brings them all
+  back.

@@ -462,6 +462,14 @@ LOG_CONSOLE_LEVEL=DEBUG sysdelta hello
 LOG_ENABLE_GRAYLOG=true LOG_GRAYLOG_ENDPOINT="logs.example.com:12201" sysdelta hello
 ```
 
+The bundled console level (`lib_log_rich.console_level` in `90-logging.toml`) is `WARNING`, so
+`snap`, `diff`, `show` and `export` write only their `Warning:` and `Error:` lines on stderr, and
+`info`, `hello`, `config-deploy` and `config-generate-examples` write none of their INFO log
+lines. `LOG_CONSOLE_LEVEL=INFO` (or
+`--set lib_log_rich.console_level=INFO`) shows each command's progress lines, such as
+`Taking snapshot`, and after a failure one INFO line such as `Snapshot failed`. When the
+`[lib_log_rich]` section is refused, logging starts with lib_log_rich's own default level, INFO.
+
 ### Method 2: Application-Prefixed Variables
 
 For any configuration section, use the format: `<PREFIX>___<SECTION>__<KEY>=value`

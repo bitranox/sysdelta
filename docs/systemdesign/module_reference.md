@@ -44,7 +44,7 @@ moves or removes a module, a CLI option or a public name.
   - `diff.py`  -  `diff_snapshots`: pairs two snapshots by root label and `match_key` and writes the `.sddiff` store
   - `view.py`  -  `open_store`: rows of a snapshot or a diff as mappings of the pinned columns, filtered by a `RowQuery`
   - `export.py`  -  `export_store`: every row of a store to CSV or JSON Lines
-- `src/sysdelta/adapters/logging/setup.py`  -  lib_log_rich initialization; takes only the `LOG_*` lines of a `.env`, and raises `InvalidLoggingConfigError` for a refused `[lib_log_rich]` value or `LOG_*` variable, after starting logging with its defaults (and without the `LOG_*` variables only when one of them is refused); `check_logging_config` refuses another configuration's logging settings through lib_log_rich's `validate_config`, without touching the running runtime; `run_logdemo` runs lib_log_rich's demo and raises `InvalidLoggingConfigError` for a `LOG_*` variable the demo refuses
+- `src/sysdelta/adapters/logging/setup.py`  -  lib_log_rich initialization; takes only the `LOG_*` lines of a `.env`, and raises `InvalidLoggingConfigError` for a refused `[lib_log_rich]` value or `LOG_*` variable, after starting logging with lib_log_rich's own defaults (console level INFO; and without the `LOG_*` variables only when one of them is refused); `check_logging_config` refuses another configuration's logging settings through lib_log_rich's `validate_config`, without touching the running runtime; `run_logdemo` runs lib_log_rich's demo and raises `InvalidLoggingConfigError` for a `LOG_*` variable the demo refuses
 - `src/sysdelta/adapters/cli/`  -  CLI adapter package:
   - `__init__.py`  -  Public facade
   - `constants.py`  -  Shared constants
@@ -82,12 +82,13 @@ moves or removes a module, a CLI option or a public name.
 - `src/sysdelta/adapters/config/defaultconfig.toml`  -  Base defaults
 - `src/sysdelta/adapters/config/defaultconfig.d/40-layered-config.toml`  -  lib_layered_config integration docs
 - `src/sysdelta/adapters/config/defaultconfig.d/50-snapshot.toml`  -  `[snapshot]` and `[diff]` engine defaults (see CONFIG.md)
-- `src/sysdelta/adapters/config/defaultconfig.d/90-logging.toml`  -  Logging defaults
+- `src/sysdelta/adapters/config/defaultconfig.d/90-logging.toml`  -  Logging defaults (console level WARNING)
 
 ### Tests
 - `conftest.py` (repository root)  -  The two configuration-layer redirects; at the root so they also reach the doctests `--doctest-modules` collects from `src/`
 - `tests/conftest.py`  -  Shared fixtures (see Test Fixtures below)
 - `tests/layer_roots.py`  -  The environment variables that place each configuration layer, shared by both conftests and the subprocess tests
+- `tests/isolated_cli.py`  -  Runs the real CLI in a subprocess without the developer's configuration or `LOG_*` variables
 - `tests/fs_walk_helpers.py`  -  Helpers of the walker tests: describe a `tmp_path` root and walk it
 - `tests/snapshot_factory.py`  -  Builds `.sdsnap` files with exactly the records a test states, through the production writer
 - `tests/rss_probe.py`  -  Measures the peak resident memory of one command in a child process
@@ -97,6 +98,7 @@ moves or removes a module, a CLI option or a public name.
 - `tests/test_cache_effectiveness.py`  -  Configuration loading returns consistent (cached) results
 - `tests/test_cli_config.py`  -  `config`, `config-deploy`, `config-generate-examples` commands
 - `tests/test_cli_config_errors.py`  -  A configuration that cannot be loaded: who reports it, and who still runs
+- `tests/test_cli_console_level.py`  -  At the bundled console level `snap`, `diff`, `show` and `export` write only `Warning:` and `Error:` lines on stderr; INFO brings their log lines back
 - `tests/test_cli_core.py`  -  Traceback, main entry, help, hello, fail, info, unknown command
 - `tests/test_cli_diff.py`  -  `diff` through the real CLI on snapshots the real `snap` took
 - `tests/test_cli_docstring_examples.py`  -  Runs the doctest in every command callback's docstring
@@ -238,7 +240,8 @@ entry set and differs between the snapshots, `one_file_system` before `excludes`
 root label present in one snapshot only, in ascending label order, then one `entry_errors` per snapshot that
 recorded entries it could not read, the old one before the new one). Without
 `--json`, each warning is one `Warning: <message>` line on stderr and a failure is one
-`Error: <message>` line on stderr. A usage error (exit 2) and a configuration error (exit 78)
+`Error: <message>` line on stderr; at the bundled console log level (WARNING) nothing else
+reaches stderr. A usage error (exit 2) and a configuration error (exit 78)
 are plain text on stderr with an empty stdout, with or without `--json`. `show --json` streams
 its rows into the document; if reading fails part-way, stdout holds an unfinished document, the
 error goes to stderr and the exit code is 1.
@@ -926,6 +929,18 @@ exists, or that the test replacing it is named below.
 - **A reader that goes away ends a command with 141.** Plan lines 200-206 list 0, 1, 2 and 78
   and the interrupt mapping of `lib_cli_exit_tools`, and say nothing of a closed stdout. The
   code uses `lib_cli_exit_tools`' broken-pipe code, 141, with nothing on stderr.
+- **The bundled console log level is WARNING (owner's decision Q17).** Plan lines 214-215
+  allow only `Warning:` and `Error:` lines on stderr without `--json`; the CLI template's bundled
+  `90-logging.toml` set `console_level = "INFO"`, so `snap`, `diff`, `show` and `export` also
+  wrote their INFO log lines (`Taking snapshot`) there. The bundled level is now `WARNING`, and
+  the four commands log their `... failed` record at INFO, so a failure is one `Error:` line and
+  not also a WARN line. The level is a setting for every command: `info`, `hello`,
+  `config-deploy` and `config-generate-examples` (kept from the template) no longer print their
+  INFO lines by default either; `logdemo` builds its own runtime and is unchanged.
+  `LOG_CONSOLE_LEVEL=INFO` or `--set lib_log_rich.console_level=INFO` brings every INFO line
+  back, the `... failed` records included. A refused `[lib_log_rich]` section or `LOG_*`
+  variable starts logging with lib_log_rich's own defaults (INFO), as before; the four commands
+  read the configuration and stop with exit 78 then.
 
 ### Lint
 
@@ -955,7 +970,6 @@ owner decides; the code does what the plan says unless a departure above says ot
   `OUT.sdsnap.<16 hex>.partial`, left by a run to `-o OUT.sdsnap`, is left out of a later snap of
   `-o out.sdsnap` on such a root and is `self` in `diff`, but no warning names it. The output's
   directory has no case rule of its own: it need not lie in any root.
-- `snap` writes INFO log lines on stderr beside its `Warning:` and `Error:` lines.
 - A directory that cannot be listed still turns its children into `deleted` (or `added`) rows
   in a later diff; `diff` warns with `entry_errors` (above), but the rows keep that category.
 - These have no notice of their own: an owner name that cannot be resolved (`metadata` rows),

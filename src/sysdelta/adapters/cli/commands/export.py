@@ -57,7 +57,8 @@ def _run(
     try:
         result = services.export_store(source, output, fmt=fmt, force=force)
     except (SysdeltaError, OSError) as exc:
-        logger.warning("Export failed", extra={"error_type": type(exc).__name__})
+        # INFO: the Error: line reports the failure; a WARN record would repeat it at the default level.
+        logger.info("Export failed", extra={"error_type": type(exc).__name__})
         emit_failure(_COMMAND, exc, (), as_json=as_json)
         ctx.exit(ExitCode.GENERAL_ERROR)
     if not as_json:

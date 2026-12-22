@@ -130,7 +130,8 @@ def _run(
     try:
         result = services.diff_snapshots(request)
     except (SysdeltaError, OSError) as exc:
-        logger.warning("Diff failed", extra={"error_type": type(exc).__name__})
+        # INFO: the Error: line reports the failure; a WARN record would repeat it at the default level.
+        logger.info("Diff failed", extra={"error_type": type(exc).__name__})
         emit_failure(_COMMAND, exc, (), as_json=as_json)
         ctx.exit(ExitCode.GENERAL_ERROR)
     if not as_json:

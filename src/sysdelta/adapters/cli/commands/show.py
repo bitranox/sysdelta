@@ -89,7 +89,8 @@ def _echo_human(kind: StoreKind, rows: Iterator[Mapping[str, object]], *, shown:
 
 def _fail(ctx: click.Context, error: Exception, *, as_json: bool) -> NoReturn:
     """Report *error* and exit 1; *as_json* False once the JSON document has begun."""
-    logger.warning("Show failed", extra={"error_type": type(error).__name__})
+    # INFO: the Error: line reports the failure; a WARN record would repeat it at the default level.
+    logger.info("Show failed", extra={"error_type": type(error).__name__})
     emit_failure(_COMMAND, error, (), as_json=as_json)
     ctx.exit(ExitCode.GENERAL_ERROR)
 

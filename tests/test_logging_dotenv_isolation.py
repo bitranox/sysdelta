@@ -448,7 +448,8 @@ def test_a_valid_log_variable_is_still_honoured_when_the_logging_section_is_refu
     shown = _run(tmp_path, *_REFUSED_SECTION, "info")
     quieted = _run(tmp_path, *_REFUSED_SECTION, "info", env={"LOG_CONSOLE_LEVEL": "error"})
 
-    # Premise: at the default console level the fallback shows info's INFO line.
+    # Premise: the fallback starts at lib_log_rich's own default level (INFO, not the bundled
+    # WARNING: it reads no configuration), so it shows info's INFO line.
     assert shown.returncode == 0, shown.stderr
     assert _INFO_LINE in shown.stderr, shown.stderr
     assert quieted.returncode == 0, quieted.stderr
@@ -470,6 +471,10 @@ def test_a_refused_log_variable_is_hidden_and_the_fallback_still_logs(tmp_path: 
 _LINUX_ONLY = pytest.mark.skipif(
     not sys.platform.startswith("linux"), reason="XDG_CONFIG_HOME locates the user .env on Linux"
 )
+#: The bundled console level is WARNING, which hides info's INFO line whether or not a ``.env``
+#: is read; the tests ask for INFO below the ``.env``'s ``LOG_CONSOLE_LEVEL`` (a ``LOG_*``
+#: variable beats ``--set``), so only a read ``.env`` hides the line.
+_AT_INFO = ("--set", "lib_log_rich.console_level=INFO")
 
 
 @pytest.mark.os_agnostic
@@ -481,12 +486,12 @@ def test_logging_reads_the_dotenv_above_a_nested_project_root(tmp_path: Path) ->
     nested = tmp_path / "nested"
     nested.mkdir()
     (nested / "pyproject.toml").write_text("", encoding="utf-8")
-    shown = _run(nested, "info")
+    shown = _run(nested, *_AT_INFO, "info")
     (tmp_path / ".env").write_text("LOG_CONSOLE_LEVEL=error\n", encoding="utf-8")
 
-    quieted = _run(nested, "info")
+    quieted = _run(nested, *_AT_INFO, "info")
 
-    # Premise: without the .env, info's INFO line shows at the default console level.
+    # Premise: without the .env, info's INFO line shows at the level asked for.
     assert shown.returncode == 0, shown.stderr
     assert _INFO_LINE in shown.stderr, shown.stderr
     assert quieted.returncode == 0, quieted.stderr
@@ -503,7 +508,7 @@ def test_logging_reads_the_user_dotenv_the_configuration_read(tmp_path: Path) ->
     work = tmp_path / "work"
     work.mkdir()
 
-    result = _run(work, "info", env={"XDG_CONFIG_HOME": str(tmp_path)})
+    result = _run(work, *_AT_INFO, "info", env={"XDG_CONFIG_HOME": str(tmp_path)})
 
     assert result.returncode == 0, result.stderr
     assert _INFO_LINE not in result.stderr, result.stderr

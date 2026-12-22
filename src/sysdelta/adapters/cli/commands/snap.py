@@ -181,7 +181,8 @@ def _run(ctx: click.Context, request: SnapshotRequest, *, services: AppServices,
     except DuplicateRootLabelError as exc:
         raise click.UsageError(printable(str(exc))) from None
     except (SysdeltaError, OSError) as exc:
-        logger.warning("Snapshot failed", extra={"error_type": type(exc).__name__})
+        # INFO: the Error: line reports the failure; a WARN record would repeat it at the default level.
+        logger.info("Snapshot failed", extra={"error_type": type(exc).__name__})
         emit_failure(_COMMAND, exc, (), as_json=as_json)
         ctx.exit(ExitCode.GENERAL_ERROR)
     if not as_json:
