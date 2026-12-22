@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from cli_text import flat
-from fs_walk_helpers import ignore_boundary, ignore_self_path, set_far_future_times
+from fs_walk_helpers import ignore_boundary, ignore_self_path, make_junction, set_far_future_times
 from lib_layered_config import Config, ConfigError
 
 from sysdelta.adapters import cli as cli_mod
@@ -941,3 +941,24 @@ def test_a_parent_swapped_for_a_symlink_before_the_read_does_not_hash_the_file_b
     assert record.content_hash != hashlib.sha256(secret).hexdigest()
     assert (record.hash_state, record.error, record.content_hash) == (HashState.ERROR, "FileReplacedError", None)
     assert _stored_texts(output)["sub/f.txt"] is None
+
+
+@pytest.mark.os_windows
+def test_a_junction_below_the_root_is_named_in_mounts_skipped(
+    cli_runner: CliRunner, tmp_path: Path, tree: Path, output: Path
+) -> None:
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "elsewhere" / "inside.txt").write_bytes(b"x\n")
+    joined = tree / "joined"
+    make_junction(joined, tmp_path / "elsewhere")
+
+    result = _snap(cli_runner, "-o", str(output), "--path", str(tree), "--json")
+
+    assert result.exit_code == 0, result.output
+    assert _codes(result) == ["mounts_skipped"]
+    message = _envelope(result)["warnings"][0]["message"]
+    assert message == (
+        f"1 directory lies on another filesystem or is a Windows reparse point (a mounted volume, a "
+        f"junction) and was not descended into: {joined}; give each as its own --path root to include it"
+    )
+    assert "joined/inside.txt" not in _records(output)

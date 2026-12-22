@@ -214,12 +214,15 @@ class _Walk:
     def descends_into(self, os_path: str, result: os.stat_result) -> bool:
         """Whether the walk enters the directory at *os_path*; a filesystem boundary is reported.
 
-        A directory on a pseudo filesystem other than the root's own (``PSEUDO_FS_TYPES``,
-        known from the mount table) is never entered and not reported: it holds no stored
-        data, so there is nothing to include by giving it as its own root. With
-        ``one_file_system`` any other directory on another device is reported and not entered.
+        A Windows reparse-point directory (a volume mounted into a folder, a junction) is
+        never entered and is reported. A directory on a pseudo filesystem other than the root's
+        own (``PSEUDO_FS_TYPES``, known from the mount table) is never entered and not reported:
+        it holds no stored data, so there is nothing to include by giving it as its own root.
+        With ``one_file_system`` any other directory on another device is reported and not
+        entered.
         """
         if _is_reparse_point(result):
+            self.on_boundary(os_path)
             return False
         if not self.pseudo_devices and not self.plan.one_file_system:
             return True
@@ -299,8 +302,8 @@ def make_walker(
             root: The root to walk.
             plan: Excludes, keys to skip and whether to stay on the root's filesystem.
             on_boundary: Called with the path of each directory recorded but not descended
-                into because it lies on another filesystem than the root; by default nothing
-                is reported.
+                into because it lies on another filesystem than the root or is a Windows
+                reparse point; by default nothing is reported.
             on_self_path: Called with a skip path and the path this walk spells it as, once for
                 every listing of the directory that holds it (by identity), before that
                 directory's entries; the file itself need not exist yet. By default nothing is

@@ -290,7 +290,8 @@ class NoticeCode(StrEnum):
         SIGNATURES_UNAVAILABLE: Signatures were requested but cannot be read here.
         UNPAIRED_ROOT: A root label exists in only one of the two snapshots.
         ENTRY_ERRORS: Some entries could not be read.
-        MOUNTS_SKIPPED: Directories on another filesystem were recorded but not descended into.
+        MOUNTS_SKIPPED: Directories on another filesystem, or Windows reparse points, were recorded
+            but not descended into.
         OPTIONS_DIFFER: The two snapshots of a diff differ in an option that changes which entries
             a walk records (an :class:`EntrySetOption`).
         LEFTOVER_PARTIALS: Partial files of the output from other runs lie beside it (a run that

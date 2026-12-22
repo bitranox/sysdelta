@@ -19,6 +19,7 @@ from fs_walk_helpers import (
     decomposed_names_survive,
     ignore_self_path,
     make_files,
+    make_junction,
     root_of,
     set_far_future_times,
     walk_items,
@@ -641,3 +642,33 @@ def test_the_kernel_cgroup_mount_below_a_sys_root_is_recorded_but_not_descended(
 
     assert "cgroup" in records
     assert [name for name in records if name.startswith("cgroup/")] == []
+
+
+@pytest.mark.os_windows
+def test_a_junction_below_the_root_is_recorded_not_descended_and_reported(tmp_path: Path) -> None:
+    make_files(tmp_path, "elsewhere/inside.txt", "tree/kept.txt")
+    tree = tmp_path / "tree"
+    make_junction(tree / "joined", tmp_path / "elsewhere")
+    reported: list[str] = []
+
+    items = list(walk_files(root_of(tree), plan=WalkPlan(), on_boundary=reported.append))
+
+    records = {item.record.rel_path: item.record for item in items}
+    assert records["joined"].kind is EntryKind.DIR
+    assert "joined/inside.txt" not in records
+    assert reported == [str(tree / "joined")]
+
+
+@pytest.mark.os_windows
+def test_a_directory_symlink_below_the_root_is_a_symlink_row_and_not_reported(tmp_path: Path) -> None:
+    make_files(tmp_path, "elsewhere/inside.txt", "tree/kept.txt")
+    tree = tmp_path / "tree"
+    (tree / "linked").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    reported: list[str] = []
+
+    items = list(walk_files(root_of(tree), plan=WalkPlan(), on_boundary=reported.append))
+
+    records = {item.record.rel_path: item.record for item in items}
+    assert records["linked"].kind is EntryKind.SYMLINK
+    assert "linked/inside.txt" not in records
+    assert reported == []

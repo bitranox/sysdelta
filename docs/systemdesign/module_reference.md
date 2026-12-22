@@ -433,8 +433,10 @@ real location of a scanned root, so writing it changes what is examined), `lefto
 written by a run still in progress; the warning names the first three and sysdelta never deletes
 them; or the output's directory could not be searched for them, with the error's type),
 `signatures_unavailable`, `mounts_skipped` (with `--one-file-system`, or `--system`
-on POSIX: N directories lie on another filesystem; each is recorded as a row but nothing below
-it is, and the warning names the first three), `entry_errors` (N entries could not be read).
+on POSIX: N directories lie on another filesystem; on Windows also, with or without those
+options, N directories are reparse points such as a mounted volume or a junction; each is
+recorded as a row but nothing below it is, and the warning names the first three),
+`entry_errors` (N entries could not be read).
 
 Human output, for example:
 
@@ -741,6 +743,19 @@ exists, or that the test replacing it is named below.
   reports each directory it does not descend into because it is another filesystem, and `snap`
   warns once (between `signatures_unavailable` and `entry_errors`). Why: a `--system` snapshot
   otherwise leaves out separate mounts without a word. Seen: one more warning code.
+- **`mounts_skipped` also names Windows reparse-point directories.** Plan Task 5 rule 2 (plan
+  lines 995-998) keeps the walker out of a junction and of every other reparse point below a root,
+  and says nothing of telling the user. The walker reports such a directory (a volume mounted
+  into a folder, a junction, any directory carrying `FILE_ATTRIBUTE_REPARSE_POINT`) through
+  `on_boundary`, with or without `--one-file-system`, and on a run with a Windows root the
+  warning reads "... lie on another filesystem or are Windows reparse points (a mounted volume,
+  a junction) and were not descended into: ...; give each as its own --path root to include
+  it" (owner decision, 2026-12-22, Q13b: use the existing warning). A directory symbolic link
+  is a `SYMLINK` row, not a reparse boundary, and is not named. Why: such a folder was one row
+  with no contents and no word. Seen: on Windows the warning comes on most runs over a user
+  profile, whose root alone holds ten such compatibility junctions on a German Windows test
+  machine (`Anwendungsdaten`, `Cookies`, `Recent`, ...); it counts them and names the first
+  three. Elsewhere the warning text is unchanged.
 - **A pseudo filesystem is recorded but not descended below any root.** Plan lines 1025-1026 and
   Decision 9 apply the pseudo-filesystem rule only to a root that is `/`, by the paths
   `/proc`, `/sys`, `/dev`, `/run`. On Linux the walker also reads the mount table and never
@@ -943,9 +958,8 @@ owner decides; the code does what the plan says unless a departure above says ot
 - `snap` writes INFO log lines on stderr beside its `Warning:` and `Error:` lines.
 - A directory that cannot be listed still turns its children into `deleted` (or `added`) rows
   in a later diff; `diff` warns with `entry_errors` (above), but the rows keep that category.
-- These have no notice of their own: an owner name that cannot be resolved (`metadata` rows), a
-  Windows reparse directory left out of the walk, and FAT or exFAT mtimes that shift across a
-  daylight saving change.
+- These have no notice of their own: an owner name that cannot be resolved (`metadata` rows),
+  and FAT or exFAT mtimes that shift across a daylight saving change.
 - The snapshot readers return records without kept text (described above).
 
 ---

@@ -27,7 +27,7 @@ from sysdelta.application.snapshot import (
     SnapshotPorts,
     take_snapshot,
 )
-from sysdelta.domain.enums import EntryKind, HashAlgorithm, NoticeCode, SourceKind
+from sysdelta.domain.enums import Capability, EntryKind, HashAlgorithm, NoticeCode, SourceKind
 from sysdelta.domain.errors import DuplicateRootLabelError, OutputExistsError
 from sysdelta.domain.records import FileRecord, RootInfo, SnapshotMeta
 
@@ -90,6 +90,8 @@ class Harness:
     errors_every: int = 0
     size: int | None = 1
     boundaries: tuple[str, ...] = ()
+    #: Describe every root with the Windows capability, as ``describe_root`` does on Windows.
+    windows_roots: bool = False
     inside_roots: tuple[str, ...] | None = None
     inside_asked: list[tuple[str, str]] = field(default_factory=list[tuple[str, str]])
     produced: list[int] = field(default_factory=lambda: [0])
@@ -115,7 +117,7 @@ class Harness:
             os_path=path,
             fs_type="fakefs",
             case_insensitive=bool(ignore_case),
-            capabilities=frozenset(),
+            capabilities=frozenset({Capability.WIN_ATTRIBUTES}) if self.windows_roots else frozenset(),
         )
 
     def walk_files(
@@ -705,3 +707,17 @@ def test_a_walker_declaring_only_on_boundary_gets_only_that_keyword() -> None:
 
     assert seen == ["called"]
     assert [notice.code for notice in result.notices] == [NoticeCode.MOUNTS_SKIPPED]
+
+
+@pytest.mark.os_agnostic
+def test_on_a_windows_root_mounts_skipped_also_names_reparse_points() -> None:
+    harness = Harness(boundaries=("vol", "junction"), windows_roots=True)
+
+    result = take_snapshot(_request(), ports=harness.ports())
+
+    assert [notice.code for notice in result.notices] == [NoticeCode.MOUNTS_SKIPPED]
+    assert result.notices[0].message == (
+        "2 directories lie on another filesystem or are Windows reparse points (a mounted volume, a "
+        "junction) and were not descended into: /opt/tree/vol, /opt/tree/junction; give each as its own "
+        "--path root to include it"
+    )

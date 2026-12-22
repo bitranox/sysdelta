@@ -180,6 +180,12 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 - On Linux the `fs_type` of a root given through a symbolic link is the type of the filesystem
   of its target, which is the one walked; it was the type of the filesystem holding the link.
   The stored root path stays as given.
+- On Windows `snap` names the reparse-point directories it does not walk into (a volume
+  mounted into a folder, a junction) in the `mounts_skipped` warning, with or without
+  `--one-file-system`; such a folder was one row with no contents and no word. On a run with a
+  Windows root the warning reads "... lie on another filesystem or are Windows reparse points (a
+  mounted volume, a junction) ...". A directory symbolic link stays a symlink row and is not
+  named.
 
 ### Changed
 

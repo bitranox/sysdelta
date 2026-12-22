@@ -97,7 +97,7 @@ class WalkFiles(Protocol):
 
     - ``on_boundary(path)``: called with the path of each directory the walk records but does
       not descend into because ``plan.one_file_system`` is set and it lies on another
-      filesystem.
+      filesystem, or because it is a Windows reparse point (a mounted volume, a junction).
     - ``on_self_path(skip_path, spelled)``: called with a path of ``plan.skip_paths`` and the
       path the walk spells it as, each time the walk lists the directory that holds it (matched
       by identity, so a skip path given through a symbolic link is reported with the root's

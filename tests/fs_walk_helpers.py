@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from typing import TYPE_CHECKING, Final
 
 import pytest
@@ -103,6 +104,16 @@ def make_files(base: Path, *rel_paths: str) -> None:
         target.write_text("x", encoding="utf-8")
 
 
+def make_junction(link: Path, target: Path) -> None:
+    """Create a Windows directory junction (what ``mklink /J`` makes) at *link* pointing at *target*."""
+    if sys.platform != "win32":
+        pytest.fail("a junction exists on Windows only")
+    # Imported here: _winapi exists on Windows only.
+    import _winapi
+
+    _winapi.CreateJunction(str(target), str(link))
+
+
 def decomposed_names_survive(directory: Path) -> bool:
     """Whether *directory* lists a decomposed (NFD) file name as it was created.
 
@@ -127,6 +138,7 @@ __all__ = [
     "ignore_boundary",
     "ignore_self_path",
     "make_files",
+    "make_junction",
     "root_of",
     "set_far_future_mtime_ns",
     "set_far_future_times",

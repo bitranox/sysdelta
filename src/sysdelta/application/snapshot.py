@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final, Generic, TypeVar
 
-from ..domain.enums import NoticeCode
+from ..domain.enums import Capability, NoticeCode
 from ..domain.errors import DuplicateRootLabelError
 from ..domain.paths import safe_text
 from ..domain.records import SnapshotMeta, SnapshotOptions
@@ -257,19 +257,31 @@ class PathTally:
             self._examples.append(safe_text(path))
 
 
-def _boundary_notice(tally: PathTally) -> Notice:
-    """The ``MOUNTS_SKIPPED`` notice: how many directories, the first few of them."""
-    subject = "1 directory lies" if tally.count == 1 else f"{tally.count} directories lie"
+def _boundary_notice(tally: PathTally, *, windows: bool) -> Notice:
+    """The ``MOUNTS_SKIPPED`` notice: how many directories, the first few of them.
+
+    On a run with a Windows root (*windows*) the walker also reports the reparse-point
+    directories it does not enter (a volume mounted into a folder, a junction), so the reason
+    names both.
+    """
+    one = tally.count == 1
+    subject = "1 directory lies" if one else f"{tally.count} directories lie"
     named = ", ".join(tally.examples)
     rest = tally.count - len(tally.examples)
     more = f" and {rest} more" if rest else ""
-    return Notice(
-        code=NoticeCode.MOUNTS_SKIPPED,
-        message=(
+    if not windows:
+        message = (
             f"{subject} on another filesystem and were not descended into: {named}{more}; "
             "give each filesystem as its own --path root to include it"
-        ),
-    )
+        )
+    else:
+        reparse = "is a Windows reparse point" if one else "are Windows reparse points"
+        verb = "was" if one else "were"
+        message = (
+            f"{subject} on another filesystem or {reparse} (a mounted volume, a junction) and {verb} "
+            f"not descended into: {named}{more}; give each as its own --path root to include it"
+        )
+    return Notice(code=NoticeCode.MOUNTS_SKIPPED, message=message)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -523,7 +535,8 @@ def _notices(
     if request.signatures:
         notices.append(Notice(code=NoticeCode.SIGNATURES_UNAVAILABLE, message=_SIGNATURES_MESSAGE))
     if boundaries.count:
-        notices.append(_boundary_notice(boundaries))
+        windows = any(Capability.WIN_ATTRIBUTES in summary.info.capabilities for summary in summaries)
+        notices.append(_boundary_notice(boundaries, windows=windows))
     errors = sum(summary.errors for summary in summaries)
     if errors:
         notices.append(
