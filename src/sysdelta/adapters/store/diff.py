@@ -25,10 +25,10 @@ from typing import TYPE_CHECKING, Final
 
 from ...application.models import DiffResult, DiffRootSummary, Notice
 from ...domain.classify import classify_pair, explains_as_self
-from ...domain.enums import DiffCategory, EntryKind, HashAlgorithm, NoticeCode
+from ...domain.enums import DiffCategory, EntryKind, EntrySetOption, HashAlgorithm, NoticeCode
 from ...domain.errors import RootMismatchError
 from ...domain.paths import absolute_key, display_path, is_filesystem_root, safe_text
-from ...domain.records import differing_options
+from ...domain.records import differing_entry_set_options
 from ...domain.volatile import is_volatile
 from .connection import bindable, create_store, prepare_output, refuse_output_among, store_error, write_via_partial
 from .snapshot import open_snapshot
@@ -40,7 +40,7 @@ if TYPE_CHECKING:
     from ...application.models import DiffRequest, StoredRoot
     from ...domain.classify import Classification
     from ...domain.enums import Capability
-    from ...domain.records import FileRecord, RootInfo, SnapshotMeta
+    from ...domain.records import FileRecord, RootInfo, SnapshotMeta, SnapshotOptions
     from .snapshot import SnapshotReader
 
 #: ``PRAGMA application_id`` of a diff store: ASCII ``SDD1``.
@@ -225,16 +225,30 @@ def _unpaired_notice(pair: _RootPair) -> Notice:
     return Notice(code=NoticeCode.UNPAIRED_ROOT, message=message)
 
 
-def _options_notices(old: SnapshotMeta, new: SnapshotMeta) -> tuple[Notice, ...]:
-    """One ``OPTIONS_DIFFER`` notice naming the options the two snapshots disagree on, or none."""
-    names = differing_options(old, new)
-    if not names:
-        return ()
-    message = (
-        f"the snapshots were taken with different options ({', '.join(names)}); an entry one of them "
-        "left out and the other recorded is reported as added or deleted"
+def _option_message(option: EntrySetOption, old: SnapshotOptions) -> str:
+    """What a difference in *option* does to the diff, in words."""
+    match option:
+        case EntrySetOption.ONE_FILE_SYSTEM:
+            # The side that stayed on its filesystem lacks the entries below each mount point.
+            stayed, descended = ("old", "new") if old.one_file_system else ("new", "old")
+            category = DiffCategory.ADDED if old.one_file_system else DiffCategory.DELETED
+            return (
+                f"the {stayed} snapshot did not descend into directories on another filesystem and the "
+                f"{descended} one did; the entries below such a directory are reported as {category.value}"
+            )
+        case EntrySetOption.EXCLUDES:
+            return (
+                "the snapshots were taken with different exclude rules; an entry one rule set leaves out and "
+                "the other records is reported as added or deleted"
+            )
+
+
+def _options_notices(old: SnapshotOptions, new: SnapshotOptions) -> tuple[Notice, ...]:
+    """One ``OPTIONS_DIFFER`` notice per option that changes the entry set, in ``EntrySetOption`` order."""
+    return tuple(
+        Notice(code=NoticeCode.OPTIONS_DIFFER, message=_option_message(option, old))
+        for option in differing_entry_set_options(old, new)
     )
-    return (Notice(code=NoticeCode.OPTIONS_DIFFER, message=message),)
 
 
 def _root_values(pair: _RootPair) -> tuple[object, ...]:
@@ -426,9 +440,10 @@ def diff_snapshots(request: DiffRequest) -> DiffResult:
     Returns:
         The output path, the row count, the tally per ``(category, noise, volatile)``, one
         summary per root label in ascending order, and the notices: first one ``OPTIONS_DIFFER``
-        notice when the snapshots were taken with different options (see
-        :func:`~sysdelta.domain.records.differing_options`), then one ``UNPAIRED_ROOT`` notice per
-        label present in one snapshot only, in ascending label order.
+        notice per option that changes the entry set and differs between the snapshots, in
+        :class:`~sysdelta.domain.enums.EntrySetOption` order (see
+        :func:`~sysdelta.domain.records.differing_entry_set_options`), then one ``UNPAIRED_ROOT``
+        notice per label present in one snapshot only, in ascending label order.
 
     Raises:
         StoreFormatError: An input is not a snapshot store (a diff file included) or holds an
@@ -447,7 +462,7 @@ def diff_snapshots(request: DiffRequest) -> DiffResult:
         pairs = _pair_roots(old, new, self_paths=self_paths, hashes_comparable=hashes_comparable)
         refuse_output_among(request.output, (request.old, request.new), message="the output path is one of the inputs")
         tally = _write_output(request, _Inputs(old=old, new=new, pairs=pairs, self_paths=self_paths))
-        options_notices = _options_notices(old.meta, new.meta)
+        options_notices = _options_notices(old.meta.options, new.meta.options)
     return DiffResult(
         output=request.output,
         changes=sum(tally.values()),

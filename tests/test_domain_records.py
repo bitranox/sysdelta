@@ -12,6 +12,7 @@ from sysdelta.domain.enums import (
     Capability,
     DiffCategory,
     EntryKind,
+    EntrySetOption,
     ExeType,
     ExportFormat,
     HashAlgorithm,
@@ -37,7 +38,7 @@ from sysdelta.domain.records import (
     RootInfo,
     SnapshotMeta,
     SnapshotOptions,
-    differing_options,
+    differing_entry_set_options,
     stored_time_ns,
 )
 
@@ -235,19 +236,16 @@ def test_a_time_is_kept_only_when_it_fits_64_bits(value: int, expected: int | No
     assert stored_time_ns(value) == expected
 
 
-def _meta_with(options: SnapshotOptions, *, hash_algorithm: HashAlgorithm = HashAlgorithm.SHA256) -> SnapshotMeta:
-    return SnapshotMeta(
-        tool_version="1",
-        host="h",
-        os="linux",
-        os_release="r",
-        started_utc="s",
-        finished_utc="f",
-        hash_algorithm=hash_algorithm,
-        options=options,
-        self_paths=(),
-        atime_policy="not_guaranteed",
-    )
+#: The options that change only what is recorded about an entry, or which roots a run has.
+NOT_ENTRY_SET_OPTIONS: frozenset[str] = frozenset({"max_hash_size", "keep_text_under", "signatures", "system"})
+
+
+@pytest.mark.os_agnostic
+def test_every_snapshot_option_is_classified_as_entry_set_or_not() -> None:
+    names = {field.name for field in dataclasses.fields(SnapshotOptions)}
+
+    assert {option.value for option in EntrySetOption} | NOT_ENTRY_SET_OPTIONS == names
+    assert not {option.value for option in EntrySetOption} & NOT_ENTRY_SET_OPTIONS
 
 
 @pytest.mark.os_agnostic
@@ -255,32 +253,27 @@ def _meta_with(options: SnapshotOptions, *, hash_algorithm: HashAlgorithm = Hash
     ("new", "expected"),
     [
         (SnapshotOptions(), ()),
-        (SnapshotOptions(max_hash_size=1), ("max_hash_size",)),
-        (SnapshotOptions(keep_text_under=1), ("keep_text_under",)),
-        (SnapshotOptions(one_file_system=True), ("one_file_system",)),
-        (SnapshotOptions(signatures=True), ("signatures",)),
-        (SnapshotOptions(excludes=("*.log",)), ("excludes",)),
-        (SnapshotOptions(system=True), ("system",)),
-        (SnapshotOptions(system=True, max_hash_size=1), ("max_hash_size", "system")),
+        (SnapshotOptions(max_hash_size=1), ()),
+        (SnapshotOptions(keep_text_under=1), ()),
+        (SnapshotOptions(signatures=True), ()),
+        (SnapshotOptions(system=True), ()),
+        (SnapshotOptions(one_file_system=True), (EntrySetOption.ONE_FILE_SYSTEM,)),
+        (SnapshotOptions(excludes=("*.log",)), (EntrySetOption.EXCLUDES,)),
+        (
+            SnapshotOptions(excludes=("*.log",), one_file_system=True, keep_text_under=1),
+            (EntrySetOption.ONE_FILE_SYSTEM, EntrySetOption.EXCLUDES),
+        ),
     ],
 )
-def test_differing_options_names_each_option_that_differs_in_declaration_order(
-    new: SnapshotOptions, expected: tuple[str, ...]
+def test_differing_entry_set_options_names_only_options_that_change_the_entry_set(
+    new: SnapshotOptions, expected: tuple[EntrySetOption, ...]
 ) -> None:
-    assert differing_options(_meta_with(SnapshotOptions()), _meta_with(new)) == expected
+    assert differing_entry_set_options(SnapshotOptions(), new) == expected
 
 
 @pytest.mark.os_agnostic
-def test_differing_options_names_the_hash_algorithm_first() -> None:
-    old = _meta_with(SnapshotOptions(), hash_algorithm=HashAlgorithm.SHA256)
-    new = _meta_with(SnapshotOptions(excludes=("a",)), hash_algorithm=HashAlgorithm.NONE)
+def test_differing_entry_set_options_compares_excludes_in_order() -> None:
+    old = SnapshotOptions(excludes=("*.log", "!keep.log"))
+    new = SnapshotOptions(excludes=("!keep.log", "*.log"))
 
-    assert differing_options(old, new) == ("hash_algorithm", "excludes")
-
-
-@pytest.mark.os_agnostic
-def test_differing_options_compares_excludes_in_order() -> None:
-    old = _meta_with(SnapshotOptions(excludes=("*.log", "!keep.log")))
-    new = _meta_with(SnapshotOptions(excludes=("!keep.log", "*.log")))
-
-    assert differing_options(old, new) == ("excludes",)
+    assert differing_entry_set_options(old, new) == (EntrySetOption.EXCLUDES,)

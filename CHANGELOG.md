@@ -100,10 +100,15 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   different string than the stored one.
 - On Linux a root's `fs_type` is the filesystem mounted last when several are stacked on the
   same mount point (the one a path there reaches); it was the first, hidden one.
-- `diff` warns with `options_differ` when the two snapshots were taken with different options
-  (hash algorithm, `--exclude`, `--one-file-system`, ...), naming them, before any
-  `unpaired_root` warning: an entry one snapshot left out and the other recorded then shows as
-  added or deleted.
+- `diff` warns with `options_differ` when the two snapshots were taken with a different
+  `--one-file-system` or different `--exclude` rules, the only options that change which entries
+  a walk records: one warning per such option, in that order, before any `unpaired_root`
+  warning, each saying what the difference does (the entries below a directory on another
+  filesystem are reported as added, or as deleted, naming the side that did not descend; an
+  entry one rule set leaves out and the other records is reported as added or deleted). A
+  different hash algorithm, `--max-hash-size`, `--keep-text-under`, `--signatures` or
+  `--system` gives no warning: they change what is recorded about an entry, not which entries
+  are recorded.
 - `show` and `export` refuse a `.sddiff` whose change rows name a root that has no row in its
   `roots` table (`StoreFormatError`, "invalid change row: root ... has no roots row", exit 1):
   such rows were left out of the listing, its total and the export without a word.

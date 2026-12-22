@@ -655,7 +655,9 @@ def test_a_missing_input_is_an_access_error(tmp_path: Path) -> None:
 
 
 @pytest.mark.os_agnostic
-def test_snapshots_taken_with_different_options_warn_before_unpaired_roots(tmp_path: Path) -> None:
+def test_snapshots_taken_with_different_entry_set_options_warn_per_option_before_unpaired_roots(
+    tmp_path: Path,
+) -> None:
     records = [_file("a"), _file("b.log")]
     roots_old = {root_info("data", ROOT): records, root_info("gone", "/opt/gone"): [_file("g")]}
     roots_new = {root_info("data", ROOT): [_file("a")]}
@@ -670,15 +672,56 @@ def test_snapshots_taken_with_different_options_warn_before_unpaired_roots(tmp_p
 
     result = _diff(old, new, output)
 
-    assert [notice.code for notice in result.notices] == [NoticeCode.OPTIONS_DIFFER, NoticeCode.UNPAIRED_ROOT]
-    assert result.notices[0].message == (
-        "the snapshots were taken with different options (hash_algorithm, one_file_system, excludes); "
-        "an entry one of them left out and the other recorded is reported as added or deleted"
-    )
+    assert [notice.code for notice in result.notices] == [
+        NoticeCode.OPTIONS_DIFFER,
+        NoticeCode.OPTIONS_DIFFER,
+        NoticeCode.UNPAIRED_ROOT,
+    ]
+    assert [notice.message for notice in result.notices[:2]] == [
+        "the new snapshot did not descend into directories on another filesystem and the old one did; "
+        "the entries below such a directory are reported as deleted",
+        "the snapshots were taken with different exclude rules; an entry one rule set leaves out and the "
+        "other records is reported as added or deleted",
+    ]
     assert [(row["root"], row["rel_path"], row["category"]) for row in _rows(output)] == [
         ("data", "b.log", "deleted"),
         ("gone", "g", "deleted"),
     ]
+
+
+@pytest.mark.os_agnostic
+def test_a_snapshot_that_descended_where_the_old_one_did_not_warns_of_added_entries(tmp_path: Path) -> None:
+    old = _one_root(tmp_path / "old.sdsnap", [_file("a")], options=SnapshotOptions(one_file_system=True))
+    new = _one_root(tmp_path / "new.sdsnap", [_file("a")])
+
+    result = _diff(old, new, tmp_path / "out.sddiff")
+
+    assert [notice.message for notice in result.notices] == [
+        "the old snapshot did not descend into directories on another filesystem and the new one did; "
+        "the entries below such a directory are reported as added"
+    ]
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("new_options", "hash_algorithm"),
+    [
+        (SnapshotOptions(keep_text_under=1024), HashAlgorithm.SHA256),
+        (SnapshotOptions(max_hash_size=10), HashAlgorithm.SHA256),
+        (SnapshotOptions(signatures=True), HashAlgorithm.SHA256),
+        (SnapshotOptions(system=True), HashAlgorithm.SHA256),
+        (SnapshotOptions(), HashAlgorithm.XXH3),
+    ],
+)
+def test_options_that_leave_the_entry_set_alone_do_not_warn(
+    tmp_path: Path, new_options: SnapshotOptions, hash_algorithm: HashAlgorithm
+) -> None:
+    old = _one_root(tmp_path / "old.sdsnap", [_file("a")])
+    new = _one_root(tmp_path / "new.sdsnap", [_file("a")], options=new_options, hash_algorithm=hash_algorithm)
+
+    result = _diff(old, new, tmp_path / "out.sddiff")
+
+    assert result.notices == ()
 
 
 @pytest.mark.os_agnostic

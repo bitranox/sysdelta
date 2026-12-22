@@ -230,6 +230,26 @@ class IncludeGroup(StrEnum):
     SELF = "self"
 
 
+class EntrySetOption(StrEnum):
+    """A snapshot option that decides which entries a walk records, in ``SnapshotOptions`` order.
+
+    Each value is the name of its ``SnapshotOptions`` field. The other options (``max_hash_size``,
+    ``keep_text_under``, ``signatures``, ``system``) change only what is recorded about an entry,
+    or which roots a run has, which the root labels already show.
+
+    Attributes:
+        ONE_FILE_SYSTEM: Directories on another filesystem than the root's are not descended into.
+        EXCLUDES: The user's exclude rules.
+
+    Example:
+        >>> [option.value for option in EntrySetOption]
+        ['one_file_system', 'excludes']
+    """
+
+    ONE_FILE_SYSTEM = "one_file_system"
+    EXCLUDES = "excludes"
+
+
 class ExportFormat(StrEnum):
     """File format of an export.
 
@@ -271,7 +291,8 @@ class NoticeCode(StrEnum):
         UNPAIRED_ROOT: A root label exists in only one of the two snapshots.
         ENTRY_ERRORS: Some entries could not be read.
         MOUNTS_SKIPPED: Directories on another filesystem were recorded but not descended into.
-        OPTIONS_DIFFER: The two snapshots of a diff were taken with different options.
+        OPTIONS_DIFFER: The two snapshots of a diff differ in an option that changes which entries
+            a walk records (an :class:`EntrySetOption`).
 
     Example:
         >>> NoticeCode.ENTRY_ERRORS.value
@@ -291,6 +312,7 @@ __all__ = [
     "DeployTarget",
     "DiffCategory",
     "EntryKind",
+    "EntrySetOption",
     "ExeType",
     "ExportFormat",
     "HashAlgorithm",

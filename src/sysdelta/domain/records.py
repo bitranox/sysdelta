@@ -22,10 +22,10 @@ Field rules every producer follows:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 from typing import Final
 
-from .enums import Capability, EntryKind, ExeType, HashAlgorithm, HashState, SourceKind
+from .enums import Capability, EntryKind, EntrySetOption, ExeType, HashAlgorithm, HashState, SourceKind
 
 #: The smallest time, in nanoseconds since the epoch, a record keeps (signed 64-bit minimum).
 TIME_NS_MIN: Final = -(2**63)
@@ -150,35 +150,35 @@ class SnapshotMeta:
     atime_policy: str
 
 
-def differing_options(old: SnapshotMeta, new: SnapshotMeta) -> tuple[str, ...]:
-    """Name the recorded options two snapshots were taken with differently.
+def _entry_set_value(options: SnapshotOptions, option: EntrySetOption) -> object:
+    """The value of *option* in *options*."""
+    # No wildcard case: pyright strict (reportMatchNotExhaustive) refuses a member left without one.
+    match option:
+        case EntrySetOption.ONE_FILE_SYSTEM:
+            return options.one_file_system
+        case EntrySetOption.EXCLUDES:
+            return options.excludes
 
-    ``hash_algorithm`` comes first, then every :class:`SnapshotOptions` field in declaration
-    order, so a field added to the options is compared without a change here. ``excludes`` is
-    compared in order: a later ``!`` rule overrides an earlier one.
+
+def differing_entry_set_options(old: SnapshotOptions, new: SnapshotOptions) -> tuple[EntrySetOption, ...]:
+    """Name the options two snapshots were taken with differently that change which entries are walked.
+
+    Only these can make an entry one snapshot recorded missing from the other, so that a diff
+    reports it as added or deleted. ``excludes`` is compared in order: a later ``!`` rule overrides
+    an earlier one.
 
     Args:
-        old: The metadata of the earlier snapshot.
-        new: The metadata of the later snapshot.
+        old: The options of the earlier snapshot.
+        new: The options of the later snapshot.
 
     Returns:
-        The names of the options whose values differ; empty when all agree.
+        The differing options in :class:`EntrySetOption` order; empty when all agree.
 
     Example:
-        >>> from dataclasses import replace
-        >>> base = SnapshotMeta(tool_version="1", host="h", os="linux", os_release="r",
-        ...                     started_utc="s", finished_utc="f", hash_algorithm=HashAlgorithm.SHA256,
-        ...                     options=SnapshotOptions(), self_paths=(), atime_policy="not_guaranteed")
-        >>> differing_options(base, replace(base, options=SnapshotOptions(excludes=("*.log",))))
-        ('excludes',)
+        >>> differing_entry_set_options(SnapshotOptions(), SnapshotOptions(keep_text_under=1, excludes=("*.log",)))
+        (<EntrySetOption.EXCLUDES: 'excludes'>,)
     """
-    names = ["hash_algorithm"] if old.hash_algorithm is not new.hash_algorithm else []
-    names.extend(
-        field.name
-        for field in fields(SnapshotOptions)
-        if getattr(old.options, field.name) != getattr(new.options, field.name)
-    )
-    return tuple(names)
+    return tuple(option for option in EntrySetOption if _entry_set_value(old, option) != _entry_set_value(new, option))
 
 
 __all__ = [
@@ -188,6 +188,6 @@ __all__ = [
     "RootInfo",
     "SnapshotMeta",
     "SnapshotOptions",
-    "differing_options",
+    "differing_entry_set_options",
     "stored_time_ns",
 ]

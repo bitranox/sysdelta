@@ -500,6 +500,25 @@ def test_snapshots_with_different_excludes_warn(cli_runner: CliRunner, tree: Pat
     result = _diff(cli_runner, str(old), str(new), "-o", str(tmp_path / "out.sddiff"), "--json")
 
     assert result.exit_code == 0, result.output
-    warnings = _envelope(result)["warnings"]
-    assert [warning["code"] for warning in warnings] == ["options_differ"]
-    assert "(excludes)" in warnings[0]["message"]
+    assert _envelope(result)["warnings"] == [
+        {
+            "code": "options_differ",
+            "message": "the snapshots were taken with different exclude rules; an entry one rule set leaves "
+            "out and the other records is reported as added or deleted",
+        }
+    ]
+    assert _by_rel_path(tmp_path / "out.sddiff")["app.log"]["category"] == "deleted"
+
+
+@pytest.mark.os_agnostic
+def test_snapshots_differing_only_in_keep_text_under_do_not_warn(
+    cli_runner: CliRunner, tree: Path, tmp_path: Path
+) -> None:
+    old, new = tmp_path / "old.sdsnap", tmp_path / "new.sdsnap"
+    _snap(cli_runner, old, "--path", str(tree))
+    _snap(cli_runner, new, "--path", str(tree), "--keep-text-under", "1K")
+
+    result = _diff(cli_runner, str(old), str(new), "-o", str(tmp_path / "out.sddiff"), "--json")
+
+    assert result.exit_code == 0, result.output
+    assert _envelope(result)["warnings"] == []

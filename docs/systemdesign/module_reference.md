@@ -232,8 +232,9 @@ to stdout, and nothing else:
 
 `error.type` is the exception's class name. Warning codes are `output_inside_root`,
 `signatures_unavailable`, `mounts_skipped`, `entry_errors` (from `snap`, in that order) and `options_differ`,
-`unpaired_root` (from `diff`, in that order: one `options_differ` when the snapshots were taken with different
-options, then one `unpaired_root` per root label present in one snapshot only, in ascending label order). Without
+`unpaired_root` (from `diff`, in that order: one `options_differ` per option that changes the entry set and
+differs between the snapshots, `one_file_system` before `excludes`, then one `unpaired_root` per root label
+present in one snapshot only, in ascending label order). Without
 `--json`, each warning is one `Warning: <message>` line on stderr and a failure is one
 `Error: <message>` line on stderr. A usage error (exit 2) and a configuration error (exit 78)
 are plain text on stderr with an empty stdout, with or without `--json`. `show --json` streams
@@ -448,11 +449,17 @@ alone), `volatile` (cache and temp areas, such as `/tmp/` or `/var/cache/` below
 root, or a `.cache` directory anywhere) and `self`. The diff file holds every row whatever
 `--include` says.
 
-Two snapshots taken with different options give one `options_differ` warning naming them:
-`hash_algorithm`, then every recorded snapshot option in declaration order (`excludes` compared in
-order), as `domain.records.differing_options` lists them. The diff itself is unchanged; the warning
-says that an entry one snapshot left out and the other recorded is reported as `added` or
-`deleted`.
+Two snapshots taken with a different `one_file_system` or different `excludes` (compared in
+order) give one `options_differ` warning per such option, in that order, as
+`domain.records.differing_entry_set_options` lists them (`domain.enums.EntrySetOption`). These
+are the only options that change which entries a walk records. The `one_file_system` warning
+names the side that did not descend into directories on another filesystem and says the entries
+below such a directory are reported as `added` (the old side stayed) or `deleted` (the new side
+stayed); the `excludes` warning says an entry one rule set leaves out and the other records is
+reported as `added` or `deleted`. A different `hash_algorithm`, `max_hash_size`,
+`keep_text_under`, `signatures` or `system` gives no warning: the first four change what is
+recorded about an entry, and `system` changes which roots a run has, which the root labels show
+(`unpaired_root`). The diff itself is unchanged by any warning.
 
 Roots are paired by label. A label present in one snapshot only gives an `unpaired_root`
 warning and all its entries as `added` or `deleted`. A label captured case-insensitive in one
@@ -706,9 +713,16 @@ exists, or that the test replacing it is named below.
   and `diff` and `export` refuse an output that is one of their inputs, checked before the
   existing-file check (so `-o <input>` without `--force` reports `StoreAccessError`, not
   `OutputExistsError`). Store files are created with mode 0600 on POSIX.
-- **`options_differ` comes before `unpaired_root`.** Plan line 172 and Task 8 rule 6 name
-  `unpaired_root` as the only `diff` notice. `diff` warns when the two snapshots were taken with
-  different options (open question below).
+- **`diff` warns with `options_differ` for options that change the entry set, before
+  `unpaired_root`.** Plan lines 171-172 and Task 8 rule 6 name `unpaired_root` as the only `diff`
+  notice, and plan lines 285-287 pin four `NoticeCode` values; the code has `options_differ` as
+  a further one (owner decision, 2026-12-22: keep it, for entry-set options only, worded per
+  option). `diff` gives one `options_differ` per differing `one_file_system` or `excludes`, in
+  that order, then the `unpaired_root` notices in ascending label order. Why: a snapshot pair
+  taken with different exclude rules, or one staying on its filesystem where the other did not,
+  reports entries as `added` or `deleted` that did not change on disk, and nothing else in the
+  output says so. Seen: an extra warning naming the option and the category it produces; no
+  warning for the options that change only what is recorded about an entry.
 
 ### Conditions the plan does not carry
 
@@ -775,8 +789,6 @@ owner decides; the code does what the plan says unless a departure above says ot
   Windows reparse directory left out of the walk, and FAT or exFAT mtimes that shift across a
   daylight saving change.
 - The snapshot readers return records without kept text (described above).
-- `options_differ` names options that leave no entry out (`keep_text_under`, `signatures`,
-  `hash_algorithm`, `max_hash_size`) as if they could make an entry look added or deleted.
 
 ---
 
