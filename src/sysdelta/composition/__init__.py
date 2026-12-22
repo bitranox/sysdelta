@@ -19,6 +19,17 @@ from ..adapters.fs.walker import walk_files
 
 # Logging services
 from ..adapters.logging.setup import check_logging_config, init_logging
+
+# In-memory adapters for build_testing; they import only libraries production already loads
+# (docs/adr/0001-memory-adapters-in-src.md).
+from ..adapters.memory import (
+    check_logging_config_in_memory,
+    deploy_configuration_in_memory,
+    display_config_in_memory,
+    get_config_in_memory,
+    get_default_config_path_in_memory,
+    init_logging_in_memory,
+)
 from ..adapters.store.diff import diff_snapshots
 from ..adapters.store.export import export_store
 from ..adapters.store.snapshot import create_snapshot
@@ -113,15 +124,6 @@ def build_testing() -> AppServices:
     Returns:
         AppServices container with in-memory adapters.
     """
-    from ..adapters.memory import (  # noqa: PLC0415 - deferred: keeps in-memory test doubles out of the production import path
-        check_logging_config_in_memory,
-        deploy_configuration_in_memory,
-        display_config_in_memory,
-        get_config_in_memory,
-        get_default_config_path_in_memory,
-        init_logging_in_memory,
-    )
-
     return AppServices(
         get_config=get_config_in_memory,
         get_default_config_path=get_default_config_path_in_memory,

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
-from typing import Final, Protocol, cast
+from typing import Final, Protocol
 
 from lib_layered_config import (
     DEFAULT_MAX_PROFILE_LENGTH,
@@ -181,25 +181,32 @@ def _get_config(*, profile: str | None = None, start_dir: str | None = None, dot
     return _get_config_impl(profile=profile, start_dir=start_dir, dotenv_path=dotenv_path)
 
 
-def _cache_clear() -> None:
-    """Clear the internal configuration cache.
+class _ConfigLoader:
+    """``get_config`` with a ``cache_clear`` that empties the configuration cache.
 
-    Call this function to invalidate cached configuration and force a fresh
-    read from disk on the next ``get_config()`` call. Useful in tests or when
-    configuration files have been modified during runtime.
-
-    Example:
-        >>> get_config.cache_clear()  # Force re-read on next call
+    A class rather than an attribute set on the function: pyright sees both members, so the
+    object satisfies ``ConfigLoaderProtocol`` without a cast.
     """
-    _get_config_impl.cache_clear()
+
+    def __call__(
+        self, *, profile: str | None = None, start_dir: str | None = None, dotenv_path: str | None = None
+    ) -> Config:
+        """Load the layered configuration (see ``_get_config``)."""
+        return _get_config(profile=profile, start_dir=start_dir, dotenv_path=dotenv_path)
+
+    def cache_clear(self) -> None:
+        """Clear the internal configuration cache.
+
+        The next ``get_config()`` call then reads every configuration file again, which tests
+        and a process whose configuration files changed need.
+
+        Example:
+            >>> get_config.cache_clear()  # Force re-read on next call
+        """
+        _get_config_impl.cache_clear()
 
 
-# Attach cache_clear method to satisfy ConfigLoaderProtocol.
-# Required because lru_cache's cache_clear isn't visible to static type checkers
-# when the decorated function is later cast to a Protocol type. The type: ignore
-# is necessary since we're dynamically adding an attribute to a function object.
-_get_config.cache_clear = _cache_clear  # type: ignore[attr-defined]
-get_config: ConfigLoaderProtocol = cast("ConfigLoaderProtocol", _get_config)
+get_config: ConfigLoaderProtocol = _ConfigLoader()
 
 
 __all__ = [

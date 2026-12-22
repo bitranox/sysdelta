@@ -28,6 +28,7 @@ from .context import (
     restore_traceback_state,
     snapshot_traceback_state,
 )
+from .root import cli
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -46,8 +47,6 @@ def _run_cli(argv: Sequence[str] | None, *, services_factory: Callable[[], AppSe
     Returns:
         Exit code produced by the command.
     """
-    from .root import cli  # noqa: PLC0415 - deferred: lazy-loads the command tree so importing main stays cheap
-
     # Use Click's native invocation with obj parameter since lib_cli_exit_tools.run_cli
     # doesn't support passing obj. We replicate its behavior while adding obj support.
     args = list(argv) if argv is not None else sys.argv[1:]

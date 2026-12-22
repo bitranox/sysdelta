@@ -16,6 +16,19 @@ import rich_click as click
 from sysdelta import __init__conf__
 
 from . import safe_console
+from .commands import (
+    cli_config,
+    cli_config_deploy,
+    cli_config_generate_examples,
+    cli_diff,
+    cli_export,
+    cli_fail,
+    cli_hello,
+    cli_info,
+    cli_logdemo,
+    cli_show,
+    cli_snap,
+)
 from .config_load import load_config, start_logging
 from .constants import CLICK_CONTEXT_SETTINGS
 from .context import apply_traceback_preferences, store_cli_context
@@ -117,24 +130,7 @@ def cli(
         safe_console.echo(ctx.get_help())
 
 
-# Deferred import required to break a circular dependency: this module defines
-# the ``cli`` group, commands register themselves onto it, and those command
-# modules import from package ancestors. This is the standard Click pattern.
 def _register_commands() -> None:
-    from .commands import (  # noqa: PLC0415 - deferred: breaks the root<->commands circular import (see above)
-        cli_config,
-        cli_config_deploy,
-        cli_config_generate_examples,
-        cli_diff,
-        cli_export,
-        cli_fail,
-        cli_hello,
-        cli_info,
-        cli_logdemo,
-        cli_show,
-        cli_snap,
-    )
-
     for cmd in (
         cli_info,
         cli_hello,
