@@ -26,19 +26,19 @@ as :class:`NotRegularFileError` before a single byte is read.
 The content is stored only for the entry the walker described. The file is opened by path after
 the walk, so the path may by then name another file (a parent directory swapped for a symlink,
 another file moved onto the name), or the file may have been written since. The open
-descriptor's ``fstat`` is therefore compared with the walker's record before the read: another
-inode is :class:`FileReplacedError`, another size or modification time
+descriptor's ``fstat`` is therefore compared with what the walker read before the read: another
+``(st_dev, st_ino)`` is :class:`FileReplacedError`, another size or modification time
 :class:`FileChangedError`. After the read the size and modification time are compared with
 those before it, so a write during the read is :class:`FileChangedError` too. Either way the row
 becomes an error row: its hash would otherwise sit beside the walk's old size and time, and the
 next diff would call the file "silent" (content changed, modification time kept).
 
 Example:
-    >>> from sysdelta.application.models import ContentPlan
+    >>> from sysdelta.application.models import ContentPlan, WalkedEntry
     >>> from sysdelta.domain.enums import EntryKind
     >>> from sysdelta.domain.records import FileRecord
     >>> record = FileRecord(rel_path=".", kind=EntryKind.DIR)
-    >>> read_content(".", record, plan=ContentPlan()) is record
+    >>> read_content(WalkedEntry(os_path=".", record=record, device=None), plan=ContentPlan()) is record
     True
 """
 
@@ -63,7 +63,7 @@ from ...domain.records import stored_time_ns
 if TYPE_CHECKING:
     from collections.abc import Buffer, Callable
 
-    from ...application.models import ContentPlan
+    from ...application.models import ContentPlan, WalkedEntry
     from ...application.ports import MakeReadContent, ReadContent
     from ...domain.records import FileRecord
 
@@ -73,7 +73,7 @@ class NotRegularFileError(OSError):
 
 
 class FileReplacedError(OSError):
-    """The path names another file (another inode) than the entry the walker described.
+    """The path names another file (another device or inode) than the entry the walker described.
 
     Its content is not the entry's: a parent directory swapped for a symlink would otherwise
     have a file outside the root hashed, and kept as text, under the inside row.
@@ -181,20 +181,24 @@ def _open_regular(path: str) -> tuple[int, os.stat_result]:
     return fd, result
 
 
-def _require_walked(path: str, result: os.stat_result, record: FileRecord) -> None:
+def _require_walked(entry: WalkedEntry, result: os.stat_result) -> None:
     """Refuse a descriptor that is not the walked entry, or whose size or mtime moved since the walk.
 
-    A field the record does not carry (None) is not compared: a record without ``file_id`` makes
-    no claim about identity, and an mtime outside 64 bits was recorded as None. The walker sets
-    all three for every regular file. The device is not compared: the record holds only the
-    inode, so an inode of the same number on another filesystem, with the walked size and
-    mtime, is not told apart.
+    The identity is the pair the walk read, ``(st_dev, st_ino)``: inode numbers are unique per
+    device only, so a file on another filesystem can carry the walked inode, size and mtime. A
+    value the walk did not record (None) is not compared: an entry without a device or a record
+    without ``file_id`` makes no claim about that half of the identity, and an mtime outside 64
+    bits was recorded as None. The walker sets all four for every regular file.
 
     Raises:
-        FileReplacedError: The inode is not the record's ``file_id``.
+        FileReplacedError: The device is not the walked one, or the inode is not the record's
+            ``file_id``.
         FileChangedError: The size or the modification time is not the record's.
     """
-    if record.file_id is not None and str(result.st_ino) != record.file_id:
+    path, record = entry.os_path, entry.record
+    other_device = entry.device is not None and result.st_dev != entry.device
+    other_inode = record.file_id is not None and str(result.st_ino) != record.file_id
+    if other_device or other_inode:
         raise FileReplacedError(errno.ESTALE, "another file than the walked one is at the path", path)
     size_moved = record.size is not None and result.st_size != record.size
     mtime_moved = record.mtime_ns is not None and stored_time_ns(result.st_mtime_ns) != record.mtime_ns
@@ -283,7 +287,7 @@ def _read_all(
 
 
 def _read_file(
-    path: str, record: FileRecord, *, plan: ContentPlan, hash_state: HashState, should_stop: Callable[[], bool]
+    entry: WalkedEntry, *, plan: ContentPlan, hash_state: HashState, should_stop: Callable[[], bool]
 ) -> _Content:
     """Open and read the walked file as far as ``hash_state`` and the text option need it.
 
@@ -293,16 +297,17 @@ def _read_file(
     only as far as its executable-type head.
 
     Raises:
-        FileReplacedError: The path names another file than ``record``.
+        FileReplacedError: The path names another file than the entry's record.
         FileChangedError: The file was written after the walk or during the read.
         ReadStoppedError: ``should_stop`` answered True during the read.
         OSError: The file cannot be opened or read.
     """
+    path = entry.os_path
     hasher = _new_hasher(plan.algorithm) if hash_state is HashState.HASHED else None
-    keep_limit = plan.kept_text_limit(record.size)
+    keep_limit = plan.kept_text_limit(entry.record.size)
     fd, before = _open_regular(path)
     try:
-        _require_walked(path, before, record)
+        _require_walked(entry, before)
         if hasher is None and keep_limit is None:
             content = _Content(head=_read_head(fd), content_hash=None, text=None)
         else:
@@ -324,43 +329,44 @@ def _planned_state(size: int, plan: ContentPlan) -> HashState:
     return HashState.HASHED
 
 
-def read_content(path: str, record: FileRecord, *, plan: ContentPlan) -> FileRecord:
-    """Return a copy of ``record`` with the content fields of the regular file at ``path``.
+def read_content(entry: WalkedEntry, *, plan: ContentPlan) -> FileRecord:
+    """Return a copy of ``entry.record`` with the content fields of the regular file at ``entry.os_path``.
 
     Args:
-        path: The OS path of the entry, as the walker yields it.
-        record: The entry's record from the walker.
+        entry: The entry as the walker yields it: its OS path, its record and its device.
         plan: The hash algorithm, size limits and chunk size.
 
     Returns:
-        ``record`` itself when it is not a regular file or already carries an error. Otherwise
+        The record itself when it is not a regular file or already carries an error. Otherwise
         a copy with ``exe_type``, ``hash_state``, ``content_hash`` and ``text_content`` set;
         when the file cannot be opened or read, ``hash_state`` is ``ERROR``, ``error`` names
         the exception class and no hash or text is set. It never raises ``OSError``. A path
-        that names another inode than ``record.file_id`` gives the error
-        ``FileReplacedError``; a size or modification time other than the record's, at the
-        open or after the read, gives ``FileChangedError``.
+        that names another device than ``entry.device`` or another inode than
+        ``record.file_id`` gives the error ``FileReplacedError``; a size or modification time
+        other than the record's, at the open or after the read, gives ``FileChangedError``.
 
     Example:
-        >>> from sysdelta.application.models import ContentPlan
+        >>> from sysdelta.application.models import ContentPlan, WalkedEntry
         >>> from sysdelta.domain.enums import EntryKind
         >>> from sysdelta.domain.records import FileRecord
         >>> gone = FileRecord(rel_path="gone", kind=EntryKind.FILE, size=1)
-        >>> result = read_content("no-such-file-for-the-doctest", gone, plan=ContentPlan())
+        >>> entry = WalkedEntry(os_path="no-such-file-for-the-doctest", record=gone, device=None)
+        >>> result = read_content(entry, plan=ContentPlan())
         >>> result.hash_state.value, result.error
         ('error', 'FileNotFoundError')
     """
-    return _read_record(path, record, plan=plan, should_stop=_never_stop)
+    return _read_record(entry, plan=plan, should_stop=_never_stop)
 
 
-def _read_record(path: str, record: FileRecord, *, plan: ContentPlan, should_stop: Callable[[], bool]) -> FileRecord:
+def _read_record(entry: WalkedEntry, *, plan: ContentPlan, should_stop: Callable[[], bool]) -> FileRecord:
     """:func:`read_content`, asking ``should_stop`` after every chunk it reads."""
+    record = entry.record
     if record.kind is not EntryKind.FILE or record.error is not None:
         return record
     size = record.size if record.size is not None else 0
     hash_state = _planned_state(size, plan)
     try:
-        content = _read_file(path, record, plan=plan, hash_state=hash_state, should_stop=should_stop)
+        content = _read_file(entry, plan=plan, hash_state=hash_state, should_stop=should_stop)
     except OSError as exc:
         return replace(
             record, hash_state=HashState.ERROR, error=type(exc).__name__, content_hash=None, text_content=None
@@ -383,12 +389,12 @@ class ContentReader:
     its end.
 
     Example:
-        >>> from sysdelta.application.models import ContentPlan
+        >>> from sysdelta.application.models import ContentPlan, WalkedEntry
         >>> from sysdelta.domain.enums import EntryKind
         >>> from sysdelta.domain.records import FileRecord
         >>> reader = ContentReader(should_stop=lambda: True)
         >>> record = FileRecord(rel_path=".", kind=EntryKind.DIR)
-        >>> reader(".", record, plan=ContentPlan()) is record
+        >>> reader(WalkedEntry(os_path=".", record=record, device=None), plan=ContentPlan()) is record
         True
     """
 
@@ -402,19 +408,18 @@ class ContentReader:
         """
         self._should_stop = should_stop
 
-    def __call__(self, path: str, record: FileRecord, *, plan: ContentPlan) -> FileRecord:
-        """Return ``record`` with its content fields set, as :func:`read_content` does.
+    def __call__(self, entry: WalkedEntry, *, plan: ContentPlan) -> FileRecord:
+        """Return the entry's record with its content fields set, as :func:`read_content` does.
 
         Args:
-            path: The OS path of the entry, as the walker yields it.
-            record: The entry's record from the walker.
+            entry: The entry as the walker yields it: its OS path, its record and its device.
             plan: The hash algorithm, size limits and chunk size.
 
         Returns:
             What :func:`read_content` returns; a read given up because ``should_stop`` answered
             True is an error row with the error ``ReadStoppedError``.
         """
-        return _read_record(path, record, plan=plan, should_stop=self._should_stop)
+        return _read_record(entry, plan=plan, should_stop=self._should_stop)
 
 
 if TYPE_CHECKING:

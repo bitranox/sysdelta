@@ -39,12 +39,13 @@ def test_a_directory_row_follows_its_own_entries_and_precedes_its_subdirectories
     # The row waits for the end of its listing, so an error part-way can still be set on it.
     make_files(tmp_path, "a.txt", "sub/b.txt")
     items = walk_items(tmp_path)
-    order = [record.rel_path for _, record in items]
+    order = [item.record.rel_path for item in items]
     assert order.index("a.txt") < order.index(".") < order.index("sub/b.txt")
-    os_path, record = items[order.index(".")]
+    root_item = items[order.index(".")]
+    record = root_item.record
     assert record.rel_path == "."
     assert record.kind is EntryKind.DIR
-    assert os_path == root_of(tmp_path).os_path
+    assert root_item.os_path == root_of(tmp_path).os_path
     assert record.error is None
 
 
@@ -86,10 +87,23 @@ def test_the_walker_sets_no_content_fields(tmp_path: Path) -> None:
 def test_each_item_carries_the_path_to_open(tmp_path: Path) -> None:
     make_files(tmp_path, "a.txt", "sub/b.txt", "sub/deep/c.txt")
     (tmp_path / "sub" / "b.txt").write_text("longer", encoding="utf-8")
-    files = [(os_path, record) for os_path, record in walk_items(tmp_path) if record.kind is EntryKind.FILE]
+    files = [item for item in walk_items(tmp_path) if item.record.kind is EntryKind.FILE]
     assert len(files) == 3
-    for os_path, record in files:
-        assert os.lstat(os_path).st_size == record.size
+    for item in files:
+        assert os.lstat(item.os_path).st_size == item.record.size
+
+
+@pytest.mark.os_agnostic
+def test_each_item_carries_the_device_the_content_read_compares(tmp_path: Path) -> None:
+    # The content read refuses a descriptor whose (st_dev, st_ino) is not the walked one, so the
+    # device must be the one the same stat call as the inode reported, on Windows too.
+    make_files(tmp_path, "a.txt", "sub/b.txt")
+    items = {item.record.rel_path: item for item in walk_items(tmp_path)}
+    assert items["."].device == tmp_path.stat().st_dev
+    for rel_path in ("a.txt", "sub", "sub/b.txt"):
+        item = items[rel_path]
+        info = os.lstat(item.os_path)
+        assert (item.device, item.record.file_id) == (info.st_dev, str(info.st_ino)), rel_path
 
 
 @pytest.mark.os_agnostic
@@ -115,7 +129,8 @@ def test_a_directory_swapped_for_a_symlink_after_it_was_listed_is_not_followed(t
     make_files(outside, "secret.txt")
     walker = make_walker()
     rows: dict[str, str | None] = {}
-    for _os_path, record in walker(root_of(tree), plan=WalkPlan(), on_boundary=lambda _path: None):
+    for item in walker(root_of(tree), plan=WalkPlan(), on_boundary=lambda _path: None):
+        record = item.record
         rows[record.rel_path] = record.error
         if record.rel_path == ".":
             (tree / "sub").rename(tmp_path / "moved-away")
@@ -134,7 +149,8 @@ def test_a_directory_replaced_by_another_after_it_was_listed_is_not_listed(tmp_p
     make_files(tmp_path, "other/elsewhere.txt")
     walker = make_walker()
     rows: dict[str, str | None] = {}
-    for _os_path, record in walker(root_of(tree), plan=WalkPlan(), on_boundary=lambda _path: None):
+    for item in walker(root_of(tree), plan=WalkPlan(), on_boundary=lambda _path: None):
+        record = item.record
         rows[record.rel_path] = record.error
         if record.rel_path == ".":
             (tree / "sub").rename(tmp_path / "moved-away")
@@ -222,11 +238,11 @@ def test_an_undecodable_file_name_is_recorded_escaped(tmp_path: Path) -> None:
     fd = os.open(os.fsencode(tmp_path) + b"/bad\xff", os.O_CREAT | os.O_WRONLY, 0o600)
     os.close(fd)
     make_files(tmp_path, "good.txt")
-    items = {record.rel_path: (os_path, record) for os_path, record in walk_items(tmp_path)}
-    os_path, record = items["bad\\udcff"]
-    assert os.lstat(os_path).st_size == 0
-    assert record.name_key == "626164ff"
-    assert items["good.txt"][1].name_key is None
+    items = {item.record.rel_path: item for item in walk_items(tmp_path)}
+    bad = items["bad\\udcff"]
+    assert os.lstat(bad.os_path).st_size == 0
+    assert bad.record.name_key == "626164ff"
+    assert items["good.txt"].record.name_key is None
 
 
 @pytest.mark.os_linux

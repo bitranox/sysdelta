@@ -58,8 +58,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 - `snap` stores a file's hash and kept text only when the file it read is the entry the walk
   recorded. A file written after the walk described it, or while it was read (another size or
   modification time), gets the error `FileChangedError`; a path that names another file by then
-  (another inode, as when a parent directory was swapped for a symlink to somewhere else) gets
-  `FileReplacedError`. Such a row holds no hash and no text, so a file written during the
+  (another device or inode, as when a parent directory was swapped for a symlink to somewhere
+  else or another filesystem was mounted over it) gets `FileReplacedError`. Such a row holds no hash and no text, so a file written during the
   snapshot is no longer reported `silent` by the next diff, and a file outside the root is no
   longer hashed under an inside row.
 - Without `--force`, `snap`, `diff` and `export` no longer replace an output file that appeared

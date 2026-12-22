@@ -10,7 +10,14 @@ from typing import TYPE_CHECKING, cast
 
 import pytest
 
-from sysdelta.application.models import KEEP_TEXT_MAX_BYTES, ContentPlan, RootRequest, SnapshotRequest, WalkPlan
+from sysdelta.application.models import (
+    KEEP_TEXT_MAX_BYTES,
+    ContentPlan,
+    RootRequest,
+    SnapshotRequest,
+    WalkedEntry,
+    WalkPlan,
+)
 from sysdelta.application.snapshot import (
     BATCH_TEXT_MAX_BYTES,
     IN_FLIGHT_TEXT_MAX_BYTES,
@@ -102,7 +109,7 @@ class Harness:
 
     def walk_files(
         self, root: RootInfo, *, plan: WalkPlan, on_boundary: Callable[[str], None]
-    ) -> Iterator[tuple[str, FileRecord]]:
+    ) -> Iterator[WalkedEntry]:
         self.walked.append(plan)
         for boundary in self.boundaries:
             on_boundary(f"{root.os_path}/{boundary}")
@@ -112,7 +119,7 @@ class Harness:
             self.produced[0] += 1
             error = "PermissionError" if self.errors_every and index % self.errors_every == 0 else None
             record = FileRecord(rel_path=f"f{index}", kind=EntryKind.FILE, size=self.size, error=error)
-            yield f"{root.os_path}/f{index}", record
+            yield WalkedEntry(os_path=f"{root.os_path}/f{index}", record=record, device=None)
 
     def content_reader(self, *, should_stop: Callable[[], bool]) -> Callable[..., FileRecord]:
         """The reader factory: keeps the run's stop check for :meth:`read_content`."""
@@ -129,8 +136,8 @@ class Harness:
                 return
             time.sleep(0.01)
 
-    def read_content(self, path: str, record: FileRecord, *, plan: ContentPlan) -> FileRecord:
-        del path
+    def read_content(self, entry: WalkedEntry, *, plan: ContentPlan) -> FileRecord:
+        record = entry.record
         with self.lock:
             self.content_plans.append(plan)
         if self.slow_read_seconds:
@@ -232,9 +239,10 @@ def test_an_interrupt_gives_up_a_read_in_flight_instead_of_waiting_for_its_end()
     # The read stands for a file that takes 20 s to read; the interrupt comes once it started.
     harness = Harness(slow_read_seconds=20.0)
 
-    def walk(root: RootInfo, *, plan: WalkPlan, on_boundary: Callable[[str], None]) -> Iterator[tuple[str, FileRecord]]:
+    def walk(root: RootInfo, *, plan: WalkPlan, on_boundary: Callable[[str], None]) -> Iterator[WalkedEntry]:
         del plan, on_boundary
-        yield f"{root.os_path}/large.bin", FileRecord(rel_path="large.bin", kind=EntryKind.FILE, size=1)
+        record = FileRecord(rel_path="large.bin", kind=EntryKind.FILE, size=1)
+        yield WalkedEntry(os_path=f"{root.os_path}/large.bin", record=record, device=None)
         assert harness.read_started.wait(10)
         raise KeyboardInterrupt
 

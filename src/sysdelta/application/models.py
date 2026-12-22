@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from ..domain.enums import DiffCategory, ExportFormat, IncludeGroup, NoticeCode, StoreKind
-    from ..domain.records import RootInfo
+    from ..domain.records import FileRecord, RootInfo
 
 #: The columns of a snapshot row as ``show`` and ``export`` stream them, in this order.
 SNAPSHOT_COLUMNS: Final = (
@@ -87,6 +87,32 @@ class WalkPlan:
     excludes: tuple[str, ...] = ()
     skip_paths: tuple[str, ...] = ()
     one_file_system: bool = False
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WalkedEntry:
+    """One entry a walk yields: where the OS finds it, its record and the device it lies on.
+
+    The device travels beside the record rather than in it: a snapshot does not store it, it
+    only lets the content read check that the file it opens is the one the walk described.
+
+    Attributes:
+        os_path: The entry's real path as the operating system spells it.
+        record: The entry's record.
+        device: The ``st_dev`` the walk read for the entry, None where it read none (an entry
+            whose ``lstat`` failed).
+
+    Example:
+        >>> from sysdelta.domain.enums import EntryKind
+        >>> from sysdelta.domain.records import FileRecord
+        >>> entry = WalkedEntry(os_path="/tmp/a", record=FileRecord(rel_path="a", kind=EntryKind.FILE), device=None)
+        >>> entry.record.rel_path, entry.device
+        ('a', None)
+    """
+
+    os_path: str
+    record: FileRecord
+    device: int | None
 
 
 #: The largest ``keep_text_under`` a snapshot accepts: it bounds what one entry holds in memory.
@@ -398,4 +424,5 @@ __all__ = [
     "SnapshotResult",
     "StoredRoot",
     "WalkPlan",
+    "WalkedEntry",
 ]

@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, Final
 
 from igittigitt import IgnoreParser
 
+from ...application.models import WalkedEntry
 from ...domain.acl import format_posix_acl
 from ...domain.enums import Capability, EntryKind
 from ...domain.paths import safe_text
@@ -211,8 +212,8 @@ def make_walker(*, device_of: DeviceOf | None = None, list_directory: ListDirect
     chosen: DeviceOf = device_of if device_of is not None else _st_dev
     lister: ListDirectory = list_directory if list_directory is not None else _scandir
 
-    def walk(root: RootInfo, *, plan: WalkPlan, on_boundary: Callable[[str], None]) -> Iterator[tuple[str, FileRecord]]:
-        """Yield ``(os_path, record)`` for the root and every entry below it the plan keeps.
+    def walk(root: RootInfo, *, plan: WalkPlan, on_boundary: Callable[[str], None]) -> Iterator[WalkedEntry]:
+        """Yield a :class:`WalkedEntry` for the root and every entry below it the plan keeps.
 
         A directory's row comes after the rows of its own entries, except the subdirectories
         it descends into: those are listed later the same way, so their rows and everything
@@ -230,7 +231,8 @@ def make_walker(*, device_of: DeviceOf | None = None, list_directory: ListDirect
                 into because it lies on another filesystem than the root.
 
         Returns:
-            A generator of the entry's real path as the operating system spells it and its record;
+            A generator of entries: the real path as the operating system spells it, the record
+            and the ``st_dev`` the walk read for it (None for an entry whose stat failed);
             nothing is read before the first item is requested.
         """
         return _walk_root(root, plan=plan, device_of=chosen, list_directory=lister, on_boundary=on_boundary)
@@ -245,11 +247,11 @@ def _walk_root(
     device_of: DeviceOf,
     list_directory: ListDirectory,
     on_boundary: Callable[[str], None],
-) -> Iterator[tuple[str, FileRecord]]:
+) -> Iterator[WalkedEntry]:
     try:
         result = os.stat(root.os_path)
     except OSError as exc:
-        yield root.os_path, _error_record(_ROOT_REL_PATH, "", exc)
+        yield WalkedEntry(os_path=root.os_path, record=_error_record(_ROOT_REL_PATH, "", exc), device=None)
         return
     walk = _Walk(
         root=root,
@@ -264,14 +266,14 @@ def _walk_root(
     )
     record = _describe(walk, root.os_path, "", result)
     if record.kind is not EntryKind.DIR:
-        yield root.os_path, record
+        yield WalkedEntry(os_path=root.os_path, record=record, device=result.st_dev)
         return
     stack = [_Pending(root.os_path, "", record, _identity(result))]
     while stack:
         yield from _list_directory(walk, stack.pop(), stack)
 
 
-def _list_directory(walk: _Walk, pending: _Pending, stack: list[_Pending]) -> Iterator[tuple[str, FileRecord]]:
+def _list_directory(walk: _Walk, pending: _Pending, stack: list[_Pending]) -> Iterator[WalkedEntry]:
     """Yield *pending*'s entries, then its row; push its subdirectories onto *stack*.
 
     The row comes last because a generator cannot change a row it has already yielded, and an
@@ -291,7 +293,8 @@ def _list_directory(walk: _Walk, pending: _Pending, stack: list[_Pending]) -> It
             item = _visit(walk, entry, pending, stack)
             if item is not None:
                 yield item
-    yield pending.os_path, pending.record if error is None else replace(pending.record, error=error)
+    record = pending.record if error is None else replace(pending.record, error=error)
+    yield WalkedEntry(os_path=pending.os_path, record=record, device=pending.identity[0])
 
 
 def _scandir(path: str, identity: tuple[int, int]) -> Generator[os.DirEntry[str]]:
@@ -328,9 +331,7 @@ def _identity(result: os.stat_result) -> tuple[int, int]:
     return (result.st_dev, result.st_ino)
 
 
-def _visit(
-    walk: _Walk, entry: os.DirEntry[str], parent: _Pending, stack: list[_Pending]
-) -> tuple[str, FileRecord] | None:
+def _visit(walk: _Walk, entry: os.DirEntry[str], parent: _Pending, stack: list[_Pending]) -> WalkedEntry | None:
     """The item of one entry, or None when it is excluded or waits on *stack* as a directory.
 
     The entry's path is built from its parent's, because a listing through a descriptor
@@ -343,12 +344,12 @@ def _visit(
     try:
         result = _lstat(entry, os_path)
     except OSError as exc:
-        return os_path, _error_record(safe_text(raw_rel), raw_rel, exc)
+        return WalkedEntry(os_path=os_path, record=_error_record(safe_text(raw_rel), raw_rel, exc), device=None)
     record = _describe(walk, os_path, raw_rel, result)
     if record.kind is EntryKind.DIR and walk.descends_into(os_path, result):
         stack.append(_Pending(os_path, raw_rel, record, _identity(result)))
         return None
-    return os_path, record
+    return WalkedEntry(os_path=os_path, record=record, device=result.st_dev)
 
 
 def _directory_identity(path: str) -> tuple[int, int] | None:

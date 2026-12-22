@@ -30,6 +30,7 @@ if TYPE_CHECKING:
         RowQuery,
         SnapshotRequest,
         SnapshotResult,
+        WalkedEntry,
         WalkPlan,
     )
 
@@ -78,7 +79,7 @@ class DescribeRoot(Protocol):
 
 
 class WalkFiles(Protocol):
-    """Yield ``(os_path, record)`` for the root and every entry below it the plan keeps.
+    """Yield a :class:`WalkedEntry` for the root and every entry below it the plan keeps.
 
     ``on_boundary`` is called with the path of each directory the walk records but does not
     descend into because ``plan.one_file_system`` is set and it lies on another filesystem.
@@ -86,7 +87,7 @@ class WalkFiles(Protocol):
 
     def __call__(
         self, root: RootInfo, *, plan: WalkPlan, on_boundary: Callable[[str], None]
-    ) -> Iterator[tuple[str, FileRecord]]: ...
+    ) -> Iterator[WalkedEntry]: ...
 
 
 class IsInsideRoot(Protocol):
@@ -100,14 +101,14 @@ class IsInsideRoot(Protocol):
 
 
 class ReadContent(Protocol):
-    """Return ``record`` with its content fields set from the regular file at ``path``.
+    """Return ``entry.record`` with its content fields set from the regular file at ``entry.os_path``.
 
     Sets ``exe_type``, ``hash_state``, ``content_hash`` and ``text_content`` as ``plan`` says;
     an entry that is not a regular file or already carries an error comes back unchanged, and a
     failed open or read comes back as an error entry instead of raising.
     """
 
-    def __call__(self, path: str, record: FileRecord, *, plan: ContentPlan) -> FileRecord: ...
+    def __call__(self, entry: WalkedEntry, *, plan: ContentPlan) -> FileRecord: ...
 
 
 class MakeReadContent(Protocol):

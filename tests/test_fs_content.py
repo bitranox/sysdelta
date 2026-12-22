@@ -17,7 +17,7 @@ import pytest
 import xxhash
 
 from sysdelta.adapters.fs.content import ContentReader, read_content
-from sysdelta.application.models import ContentPlan
+from sysdelta.application.models import ContentPlan, WalkedEntry
 from sysdelta.domain.enums import EntryKind, ExeType, HashAlgorithm, HashState
 from sysdelta.domain.records import FileRecord, stored_time_ns
 
@@ -28,12 +28,11 @@ if TYPE_CHECKING:
 _ONE_DAY_NS = 24 * 60 * 60 * 1_000_000_000
 
 
-def _record_for(path: Path) -> FileRecord:
-    """A FILE record for *path* as the walker would build it from ``os.lstat``."""
-    info = os.lstat(path)
+def _record_from(name: str, info: os.stat_result) -> FileRecord:
+    """A record named *name* as the walker builds it from the ``os.lstat`` result *info*."""
     kind = EntryKind.FILE if stat.S_ISREG(info.st_mode) else EntryKind.OTHER
     return FileRecord(
-        rel_path=path.name,
+        rel_path=name,
         kind=kind,
         size=info.st_size,
         mode=info.st_mode,
@@ -42,13 +41,20 @@ def _record_for(path: Path) -> FileRecord:
     )
 
 
+def _walked(path: Path, *, record: FileRecord | None = None) -> WalkedEntry:
+    """*path* as the walker yields it now: its record (or *record*) and the device ``os.lstat`` reports."""
+    info = os.lstat(path)
+    walked = record if record is not None else _record_from(path.name, info)
+    return WalkedEntry(os_path=str(path), record=walked, device=info.st_dev)
+
+
 def _write(path: Path, data: bytes) -> Path:
     path.write_bytes(data)
     return path
 
 
 def _read(path: Path, plan: ContentPlan | None = None) -> FileRecord:
-    return read_content(str(path), _record_for(path), plan=plan or ContentPlan())
+    return read_content(_walked(path), plan=plan or ContentPlan())
 
 
 def _varied_bytes(count: int) -> bytes:
@@ -144,7 +150,8 @@ def test_a_file_too_large_to_hash_and_not_under_the_text_limit_keeps_no_text(tmp
 def test_a_directory_record_is_returned_unchanged(tmp_path: Path) -> None:
     record = FileRecord(rel_path="sub", kind=EntryKind.DIR)
     (tmp_path / "sub").mkdir()
-    assert read_content(str(tmp_path / "sub"), record, plan=ContentPlan()) is record
+    entry = WalkedEntry(os_path=str(tmp_path / "sub"), record=record, device=None)
+    assert read_content(entry, plan=ContentPlan()) is record
 
 
 @pytest.mark.os_agnostic
@@ -168,7 +175,7 @@ def test_a_file_that_grew_to_the_limit_since_the_walk_is_not_kept(tmp_path: Path
     data = b"0123456789"
     path = _write(tmp_path / "grew.txt", data)
     walked = FileRecord(rel_path="grew.txt", kind=EntryKind.FILE, size=3)
-    record = read_content(str(path), walked, plan=ContentPlan(keep_text_under=len(data)))
+    record = read_content(_walked(path, record=walked), plan=ContentPlan(keep_text_under=len(data)))
     assert record.text_content is None
     # Its size is no longer the walked one, so no hash is stored beside the walk's size either.
     assert (record.hash_state, record.error, record.content_hash) == (HashState.ERROR, "FileChangedError", None)
@@ -209,9 +216,9 @@ def test_an_unreadable_file_becomes_an_error_row(tmp_path: Path) -> None:
 @pytest.mark.os_agnostic
 def test_a_vanished_file_becomes_an_error_row(tmp_path: Path) -> None:
     path = _write(tmp_path / "gone", b"data")
-    record = _record_for(path)
+    entry = _walked(path)
     path.unlink()
-    result = read_content(str(path), record, plan=ContentPlan(keep_text_under=1024))
+    result = read_content(entry, plan=ContentPlan(keep_text_under=1024))
     assert result.hash_state is HashState.ERROR
     assert result.error == "FileNotFoundError"
     assert (result.content_hash, result.text_content) == (None, None)
@@ -222,11 +229,11 @@ def test_a_fifo_swapped_in_after_the_walk_returns_promptly_as_an_error(tmp_path:
     if sys.platform == "win32":  # narrows os.mkfifo for the type checker; the marker skips it there
         pytest.skip("Windows has no os.mkfifo")
     path = _write(tmp_path / "swapped", b"data")
-    record = _record_for(path)
+    entry = _walked(path)
     path.unlink()
     os.mkfifo(path)
     started = time.monotonic()
-    result = read_content(str(path), record, plan=ContentPlan())
+    result = read_content(entry, plan=ContentPlan())
     assert time.monotonic() - started < 5
     assert result.hash_state is HashState.ERROR
     assert result.error == "NotRegularFileError"
@@ -238,23 +245,23 @@ def test_a_file_appended_to_since_the_walk_becomes_an_error_row(tmp_path: Path) 
     # Stored as HASHED, the new hash would sit beside the walk's old size and mtime, and the
     # next diff would call the file "silent": content changed, mtime kept.
     path = _write(tmp_path / "app.log", b"first line\n")
-    record = _record_for(path)
+    entry = _walked(path)
     with path.open("ab") as log:
         log.write(b"second line\n")
-    result = read_content(str(path), record, plan=ContentPlan(keep_text_under=1024))
+    result = read_content(entry, plan=ContentPlan(keep_text_under=1024))
     assert result.hash_state is HashState.ERROR
     assert result.error == "FileChangedError"
-    assert (result.content_hash, result.text_content, result.size) == (None, None, record.size)
+    assert (result.content_hash, result.text_content, result.size) == (None, None, entry.record.size)
 
 
 @pytest.mark.os_agnostic
 def test_a_file_rewritten_with_the_same_size_since_the_walk_becomes_an_error_row(tmp_path: Path) -> None:
     path = _write(tmp_path / "conf.ini", b"mode=old\n")
     os.utime(path, ns=(_ONE_DAY_NS, _ONE_DAY_NS))
-    record = _record_for(path)
+    entry = _walked(path)
     path.write_bytes(b"mode=new\n")
     os.utime(path, ns=(2 * _ONE_DAY_NS, 2 * _ONE_DAY_NS))
-    result = read_content(str(path), record, plan=ContentPlan())
+    result = read_content(entry, plan=ContentPlan())
     assert result.hash_state is HashState.ERROR
     assert result.error == "FileChangedError"
     assert result.content_hash is None
@@ -266,15 +273,37 @@ def test_another_file_moved_onto_the_path_becomes_an_error_row(tmp_path: Path) -
     # kept under another name, so the new one cannot reuse its inode.
     path = _write(tmp_path / "f.txt", b"inside\n")
     os.utime(path, ns=(_ONE_DAY_NS, _ONE_DAY_NS))
-    record = _record_for(path)
+    entry = _walked(path)
     path.rename(tmp_path / "kept-aside.txt")
     other = _write(tmp_path / "other.txt", b"outside")
     os.utime(other, ns=(_ONE_DAY_NS, _ONE_DAY_NS))
     other.rename(path)
-    result = read_content(str(path), record, plan=ContentPlan(keep_text_under=1024))
+    result = read_content(entry, plan=ContentPlan(keep_text_under=1024))
     assert result.hash_state is HashState.ERROR
     assert result.error == "FileReplacedError"
     assert (result.content_hash, result.text_content) == (None, None)
+
+
+@pytest.mark.os_agnostic
+def test_a_file_with_the_walked_inode_on_another_device_becomes_an_error_row(tmp_path: Path) -> None:
+    # Inode numbers are unique per device only: a file on another filesystem with the walked
+    # inode, size and mtime differs from the walked one in its device alone.
+    path = _write(tmp_path / "f.txt", b"inside\n")
+    walked = _walked(path)
+    assert walked.device is not None
+    entry = replace(walked, device=walked.device + 1)
+    result = read_content(entry, plan=ContentPlan(keep_text_under=1024))
+    assert (result.hash_state, result.error) == (HashState.ERROR, "FileReplacedError")
+    assert (result.content_hash, result.text_content) == (None, None)
+
+
+@pytest.mark.os_agnostic
+def test_a_walked_entry_without_a_device_is_read_on_its_inode_alone(tmp_path: Path) -> None:
+    data = b"inside\n"
+    path = _write(tmp_path / "f.txt", data)
+    entry = replace(_walked(path), device=None)
+    result = read_content(entry, plan=ContentPlan())
+    assert (result.hash_state, result.content_hash) == (HashState.HASHED, hashlib.sha256(data).hexdigest())
 
 
 @pytest.mark.os_agnostic
@@ -290,7 +319,7 @@ def test_a_file_written_while_it_is_read_becomes_an_error_row(
     # so the write is made there, once, after the first piece came back.
     path = _write(tmp_path / "db.bin", _varied_bytes(10_000))
     os.utime(path, ns=(_ONE_DAY_NS, _ONE_DAY_NS))
-    record = _record_for(path)
+    entry = _walked(path)
     original = getattr(os, reader)
     written: list[bool] = []
 
@@ -303,7 +332,7 @@ def test_a_file_written_while_it_is_read_becomes_an_error_row(
         return piece
 
     monkeypatch.setattr(os, reader, read_then_write)
-    result = read_content(str(path), record, plan=plan)
+    result = read_content(entry, plan=plan)
     assert written == [True]
     assert result.hash_state is HashState.ERROR
     assert result.error == "FileChangedError"
@@ -408,9 +437,9 @@ def test_an_unhashed_file_growing_past_its_text_while_read_is_not_read_to_its_en
 ) -> None:
     # Neither a hash nor the text needs the bytes past the walked size: the read stops there.
     path = _write(tmp_path / "grows.log", b"0123456789")
-    record = _record_for(path)
+    entry = _walked(path)
     reads = _CountedReads(monkeypatch, before_first=_append(path, b"x" * (4 * 1024 * 1024)))
-    result = read_content(str(path), record, plan=plan)
+    result = read_content(entry, plan=plan)
     assert reads.bytes <= plan.chunk_bytes, reads.bytes
     assert (result.hash_state, result.error, result.text_content) == (HashState.ERROR, "FileChangedError", None)
 
@@ -421,10 +450,11 @@ def test_an_unhashed_file_longer_than_the_text_limit_stops_once_its_text_is_drop
 ) -> None:
     # A record without a size keeps text up to the limit; past it nothing needs another byte.
     path = _write(tmp_path / "MZbig.bin", b"MZ" + b"t" * (64 * 1024 - 2))
-    record = replace(_record_for(path), size=None)
+    sized = _walked(path)
+    entry = replace(sized, record=replace(sized.record, size=None))
     reads = _CountedReads(monkeypatch)
     plan = ContentPlan(algorithm=HashAlgorithm.NONE, keep_text_under=1024, chunk_bytes=4096)
-    result = read_content(str(path), record, plan=plan)
+    result = read_content(entry, plan=plan)
     assert reads.bytes <= plan.chunk_bytes, reads.bytes
     assert (result.hash_state, result.text_content, result.exe_type) == (HashState.DISABLED, None, ExeType.PE)
 
@@ -438,7 +468,7 @@ def test_text_read_past_the_walked_size_is_dropped_not_kept_or_cut(
     # but the bytes read are more than the reservation.
     path = _write(tmp_path / "notes.txt", b"0123456789")
     os.utime(path, ns=(_ONE_DAY_NS, _ONE_DAY_NS))
-    record = _record_for(path)
+    entry = _walked(path)
     reads = _CountedReads(monkeypatch, before_first=_append(path, b"y" * 500))
     plan = ContentPlan(algorithm=HashAlgorithm.NONE, keep_text_under=1024, chunk_bytes=4096)
 
@@ -451,7 +481,7 @@ def test_text_read_past_the_walked_size_is_dropped_not_kept_or_cut(
         return count
 
     monkeypatch.setattr(os, "readinto", read_then_restore)
-    result = read_content(str(path), record, plan=plan)
+    result = read_content(entry, plan=plan)
     assert reads.bytes == 510
     assert result.error is None
     assert result.text_content is None
@@ -462,16 +492,10 @@ def test_a_proc_file_reporting_size_zero_keeps_no_text() -> None:
     # procfs reports st_size 0 and serves more bytes: the walked size reserved no text for it.
     path = "/proc/self/status"
     info = os.lstat(path)
-    record = FileRecord(
-        rel_path="status",
-        kind=EntryKind.FILE,
-        size=info.st_size,
-        mode=info.st_mode,
-        file_id=str(info.st_ino),
-        mtime_ns=stored_time_ns(info.st_mtime_ns),
-    )
+    record = _record_from("status", info)
     assert record.size == 0
-    result = read_content(path, record, plan=ContentPlan(keep_text_under=1024 * 1024))
+    entry = WalkedEntry(os_path=path, record=record, device=info.st_dev)
+    result = read_content(entry, plan=ContentPlan(keep_text_under=1024 * 1024))
     assert result.error is None
     assert result.text_content is None
 
@@ -481,7 +505,7 @@ def test_a_stop_set_while_a_file_is_read_ends_the_read_after_that_chunk(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     path = _write(tmp_path / "large.bin", _varied_bytes(1024 * 1024))
-    record = _record_for(path)
+    entry = _walked(path)
     stop = threading.Event()
     reads = _CountedReads(monkeypatch)
     original = os.readinto
@@ -494,7 +518,7 @@ def test_a_stop_set_while_a_file_is_read_ends_the_read_after_that_chunk(
     monkeypatch.setattr(os, "readinto", read_then_stop)
     plan = ContentPlan(chunk_bytes=4096)
     started = time.monotonic()
-    result = ContentReader(should_stop=stop.is_set)(str(path), record, plan=plan)
+    result = ContentReader(should_stop=stop.is_set)(entry, plan=plan)
     assert time.monotonic() - started < 5
     assert reads.bytes <= 2 * plan.chunk_bytes, reads.bytes
     assert (result.hash_state, result.error, result.content_hash) == (HashState.ERROR, "ReadStoppedError", None)
@@ -505,5 +529,5 @@ def test_a_reader_never_asked_to_stop_reads_the_whole_file(tmp_path: Path) -> No
     data = _varied_bytes(10_000)
     path = _write(tmp_path / "whole.bin", data)
     reader = ContentReader(should_stop=lambda: False)
-    result = reader(str(path), _record_for(path), plan=ContentPlan(chunk_bytes=4096))
+    result = reader(_walked(path), plan=ContentPlan(chunk_bytes=4096))
     assert (result.hash_state, result.content_hash) == (HashState.HASHED, hashlib.sha256(data).hexdigest())

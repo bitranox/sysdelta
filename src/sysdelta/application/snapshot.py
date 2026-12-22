@@ -47,7 +47,7 @@ if TYPE_CHECKING:
     from concurrent.futures import Future
 
     from ..domain.records import FileRecord, RootInfo
-    from .models import SnapshotRequest
+    from .models import SnapshotRequest, WalkedEntry
     from .ports import CreateSnapshot, DescribeRoot, IsInsideRoot, MakeReadContent, SnapshotSink, WalkFiles
 
 #: A batch is written once its kept text reaches this many UTF-8 bytes, so it holds less than
@@ -316,10 +316,10 @@ class _RootWalker:
         """Make every worker skip the files it has not started yet and give up the one it reads."""
         self._stop.set()
 
-    def _read(self, os_path: str, record: FileRecord) -> FileRecord:
+    def _read(self, entry: WalkedEntry) -> FileRecord:
         if self._stop.is_set():
-            return record
-        return self._read_content(os_path, record, plan=self._content_plan)
+            return entry.record
+        return self._read_content(entry, plan=self._content_plan)
 
     def _keepable_text(self, record: FileRecord) -> int:
         """The text ``record`` may keep once read: :meth:`ContentPlan.kept_text_limit`, else 0.
@@ -345,11 +345,11 @@ class _RootWalker:
         root_id = self._sink.add_root(info)
         writer = _BatchWriter(self._sink, root_id=root_id, max_rows=self._request.batch_rows)
         pending: ReadWindow[Future[FileRecord]] = ReadWindow(max_entries=self._window)
-        for os_path, record in self._ports.walk_files(info, plan=self._walk_plan(), on_boundary=self.boundaries.add):
-            text_bytes = self._keepable_text(record)
+        for entry in self._ports.walk_files(info, plan=self._walk_plan(), on_boundary=self.boundaries.add):
+            text_bytes = self._keepable_text(entry.record)
             while pending.needs_room(text_bytes=text_bytes):
                 writer.add(_collect(pending))
-            pending.add(executor.submit(self._read, os_path, record), text_bytes=text_bytes)
+            pending.add(executor.submit(self._read, entry), text_bytes=text_bytes)
         while len(pending):
             writer.add(_collect(pending))
         writer.flush()

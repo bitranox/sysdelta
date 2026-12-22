@@ -35,7 +35,7 @@ if TYPE_CHECKING:
 
     from click.testing import CliRunner, Result
 
-    from sysdelta.application.models import WalkPlan
+    from sysdelta.application.models import WalkedEntry, WalkPlan
     from sysdelta.application.ports import WalkFiles
     from sysdelta.domain.records import FileRecord, RootInfo, SnapshotMeta
 
@@ -739,11 +739,11 @@ def _walker_acting_after(rel_path: str, action: Callable[[], None]) -> WalkFiles
     """
     inner = make_walker()
 
-    def walk(root: RootInfo, *, plan: WalkPlan, on_boundary: Callable[[str], None]) -> Iterator[tuple[str, FileRecord]]:
-        for os_path, record in inner(root, plan=plan, on_boundary=on_boundary):
-            if record.rel_path == rel_path:
+    def walk(root: RootInfo, *, plan: WalkPlan, on_boundary: Callable[[str], None]) -> Iterator[WalkedEntry]:
+        for item in inner(root, plan=plan, on_boundary=on_boundary):
+            if item.record.rel_path == rel_path:
                 action()
-            yield os_path, record
+            yield item
 
     return walk
 
@@ -794,6 +794,45 @@ def test_a_file_appended_to_between_the_walk_and_the_read_is_not_reported_silent
     assert categories.get("app.log") != "silent", categories
     record = _records(second)["app.log"]
     assert (record.hash_state, record.error, record.content_hash) == (HashState.ERROR, "FileChangedError", None)
+
+
+def _walker_moving_to_another_device(rel_path: str) -> WalkFiles:
+    """The real walker, handing *rel_path* over with a device one above the one it read.
+
+    That is the walk of a file whose inode number turns up again on another filesystem by the
+    time it is read, as after a mount over its directory: inode, size and mtime all match.
+    """
+    inner = make_walker()
+
+    def walk(root: RootInfo, *, plan: WalkPlan, on_boundary: Callable[[str], None]) -> Iterator[WalkedEntry]:
+        for item in inner(root, plan=plan, on_boundary=on_boundary):
+            if item.record.rel_path == rel_path and item.device is not None:
+                yield dataclasses.replace(item, device=item.device + 1)
+            else:
+                yield item
+
+    return walk
+
+
+@pytest.mark.os_agnostic
+def test_a_file_whose_device_differs_from_the_walked_one_is_stored_as_replaced(
+    cli_runner: CliRunner, tmp_path: Path
+) -> None:
+    root = tmp_path / "t"
+    root.mkdir()
+    (root / "moved.txt").write_bytes(b"moved\n")
+    (root / "kept.txt").write_bytes(b"kept\n")
+    output = tmp_path / "out.sdsnap"
+    services = _services_walking_with(_walker_moving_to_another_device("moved.txt"))
+
+    result = _snap(cli_runner, "-o", str(output), "--path", str(root), obj=lambda: services)
+
+    assert result.exit_code == 0, result.output
+    records = _records(output)
+    moved = records["moved.txt"]
+    assert (moved.hash_state, moved.error, moved.content_hash) == (HashState.ERROR, "FileReplacedError", None)
+    kept = records["kept.txt"]
+    assert (kept.hash_state, kept.content_hash) == (HashState.HASHED, hashlib.sha256(b"kept\n").hexdigest())
 
 
 @pytest.mark.os_posix

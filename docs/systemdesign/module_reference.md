@@ -22,7 +22,7 @@ moves or removes a module, a CLI option or a public name.
 
 ### Application Layer
 - `src/sysdelta/application/ports.py`  -  Callable Protocol definitions for adapter functions
-- `src/sysdelta/application/models.py`  -  Requests, results, plans and the pinned column lists (`SNAPSHOT_COLUMNS`, `DIFF_COLUMNS`) of the stores
+- `src/sysdelta/application/models.py`  -  Requests, results, plans, the walked entry (`WalkedEntry`: path, record and device) and the pinned column lists (`SNAPSHOT_COLUMNS`, `DIFF_COLUMNS`) of the stores
 - `src/sysdelta/application/snapshot.py`  -  The `take_snapshot` use case: describe the roots, walk them, read content on a thread pool, write in bounded batches
 
 ### Adapters Layer
@@ -34,8 +34,8 @@ moves or removes a module, a CLI option or a public name.
 - `src/sysdelta/adapters/fs/`  -  Filesystem adapters:
   - `__init__.py`  -  Package marker
   - `roots.py`  -  `absolute_path`, root description (case sensitivity, filesystem type, capabilities), the system roots and the host facts
-  - `walker.py`  -  The scandir walker: one `FileRecord` per entry, `.gitignore`-style excludes through igittigitt, never following a symlink or junction below a root, and listing a directory only while its path still names the directory it recorded (`DirectoryChangedError` otherwise)
-  - `content.py`  -  The content reader: hash, executable type and kept text of one regular file, read once in chunks, stored only when the open file is the walked entry (same inode, `FileReplacedError` otherwise) and its size and mtime match the walk before and after the read (`FileChangedError` otherwise); its text holds at most the walked size, and `ContentReader` gives a read up after the chunk in progress once the run stops (`ReadStoppedError`)
+  - `walker.py`  -  The scandir walker: one `WalkedEntry` (its `FileRecord` and device) per entry, `.gitignore`-style excludes through igittigitt, never following a symlink or junction below a root, and listing a directory only while its path still names the directory it recorded (`DirectoryChangedError` otherwise)
+  - `content.py`  -  The content reader: hash, executable type and kept text of one regular file, read once in chunks, stored only when the open file is the walked entry (same device and inode, `FileReplacedError` otherwise) and its size and mtime match the walk before and after the read (`FileChangedError` otherwise); its text holds at most the walked size, and `ContentReader` gives a read up after the chunk in progress once the run stops (`ReadStoppedError`)
 - `src/sysdelta/adapters/store/`  -  SQLite stores:
   - `__init__.py`  -  Package marker
   - `connection.py`  -  The only place that opens SQLite: connection helpers, the URI a store is opened through (`sqlite_file_uri`: a UNC path gets an empty authority), error mapping (`store_error`), output preparation (`prepare_output`, returning the checked `PreparedOutput` the placement takes), the 0600 file mode, the partial-file lifecycle every writer shares (`write_via_partial`, `create_store`, `put_in_place` with its no-replace placement without `--force`, `discard_partial`) and the output-is-an-input refusal (`refuse_output_among`)
@@ -402,7 +402,7 @@ ahead, and fewer when the files read ahead could keep more than 64 MiB of text t
 Linux a file is opened with
 `O_NOATIME` where the kernel allows it, so reading it does not change its access time. A file
 is hashed only while it is the entry the walk recorded: the open file must have the recorded
-inode (else the error `FileReplacedError`) and the recorded size and mtime, at the open and
+device and inode (else the error `FileReplacedError`) and the recorded size and mtime, at the open and
 after the read (else `FileChangedError`); such a row holds no hash and no text. Entries
 are written in batches of `[snapshot] batch_rows`, and a batch is also written once its kept
 text reaches 64 MiB, whichever comes first.
@@ -665,8 +665,8 @@ exists, or that the test replacing it is named below.
   diff of a large store several times slower. `test_records_round_trip_through_the_reader`
   asserts every field except the text and reads the text from the table.
 - **`SnapshotPorts.content_reader` replaces `read_content`.** Plan line 1323. The field is a
-  factory that takes the run's stop check and returns the `ReadContent` reader; the
-  `ReadContent` port itself is unchanged. Why: a read must end when Ctrl+C arrives, and the
+  factory that takes the run's stop check and returns the `ReadContent` reader; the stop check
+  is no parameter of `ReadContent` (whose argument changed for the device, below). Why: a read must end when Ctrl+C arrives, and the
   pinned `ReadContent` signature has no room for the stop check, so it is bound when the reader
   is made, once per run. Callers: the composition root and the tests; no published API builds
   `SnapshotPorts`.
@@ -675,6 +675,16 @@ exists, or that the test replacing it is named below.
   default on macOS and Windows, so the walker builds its parser with `fold_case=False` and does
   the folding itself on a case-insensitive root. Seen: `--exclude "*.TMP"` on a root taken as
   case-sensitive no longer removes `a.tmp` on macOS and Windows.
+- **A walk yields a `WalkedEntry`, and `ReadContent` takes it.** Plan line 953 pins
+  `WalkFiles` as yielding `tuple[str, FileRecord]` and line 1169 pins
+  `ReadContent(path, record, *, plan)`. The walker yields `WalkedEntry(os_path, record,
+  device)`, the device being the `st_dev` of the same stat call that gave `file_id`, and the
+  reader takes that entry and refuses a file whose `(st_dev, st_ino)` is not the walked pair
+  (`FileReplacedError`). Why: inode numbers are unique per device only, so a file on another
+  filesystem (one mounted over a directory between the walk and the read) could carry the
+  walked inode, size and mtime and be hashed under the walked row. The device is not stored:
+  `FileRecord` and the snapshot format are unchanged. Seen: such a file is an error row; callers
+  of the two ports and the test fakes pass the entry.
 
 ### Output files and stores
 
@@ -702,8 +712,8 @@ exists, or that the test replacing it is named below.
 
 ### Conditions the plan does not carry
 
-- A file whose identity, size or mtime at the content read differ from what the walk recorded
-  is stored as an error row (`FileReplacedError`, `FileChangedError`) without hash and text,
+- A file whose identity (device and inode), size or mtime at the content read differ from what
+  the walk recorded is stored as an error row (`FileReplacedError`, `FileChangedError`) without hash and text,
   instead of hashing other bytes than the row describes. A path that is no longer a regular
   file when the read opens it (a FIFO swapped in) is an error row (`NotRegularFileError`).
 - A directory replaced between its parent's listing and its own is not listed: its row carries
@@ -767,7 +777,6 @@ owner decides; the code does what the plan says unless a departure above says ot
 - The snapshot readers return records without kept text (described above).
 - `options_differ` names options that leave no entry out (`keep_text_under`, `signatures`,
   `hash_algorithm`, `max_hash_size`) as if they could make an entry look added or deleted.
-- The content read compares the inode with the walked `file_id` but not the device.
 
 ---
 
