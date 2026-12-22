@@ -152,6 +152,37 @@ def test_snap_json_reports_roots_and_totals(cli_runner: CliRunner, tree: Path, o
     assert (root["entries"], root["errors"]) == (4, 0)
 
 
+def _undecodable_root(tmp_path: Path) -> Path:
+    """A root directory whose name holds the byte 0xFF, or a skip where the filesystem refuses it."""
+    # fsdecode keeps the undecodable byte as a surrogate, which mkdir encodes back to b"\xff".
+    root = Path(os.fsdecode(os.fsencode(tmp_path) + b"/u\xffd"))
+    try:
+        root.mkdir()
+    except OSError as exc:
+        # APFS and other UTF-8-only filesystems refuse a name that is not valid UTF-8 (EILSEQ).
+        pytest.skip(f"this filesystem refuses a name that is not valid UTF-8: {exc}")
+    (root / "a.txt").write_bytes(b"alpha\n")
+    return root
+
+
+@pytest.mark.os_posix
+def test_snap_json_reports_label_and_os_path_in_the_form_show_reports_them(
+    cli_runner: CliRunner, tmp_path: Path, output: Path
+) -> None:
+    root = _undecodable_root(tmp_path)
+
+    snapped = _snap(cli_runner, "-o", str(output), "--path", str(root), "--json")
+    shown = cli_runner.invoke(cli_mod.cli, ["show", str(output), "--json"], obj=build_testing)
+
+    assert snapped.exit_code == 0, snapped.output
+    assert shown.exit_code == 0, shown.output
+    (reported,) = _envelope(snapped)["data"]["roots"]
+    (root_row,) = [row for row in _envelope(shown)["data"]["rows"] if row["rel_path"] == "."]
+    assert reported["label"] == root_row["root"]
+    assert reported["os_path"] == root_row["path"]
+    assert reported["label"].endswith("u\\udcffd")
+
+
 @pytest.mark.os_agnostic
 def test_snap_without_a_root_or_system_is_a_usage_error(cli_runner: CliRunner, output: Path) -> None:
     result = _snap(cli_runner, "-o", str(output))

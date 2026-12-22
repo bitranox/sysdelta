@@ -414,6 +414,8 @@ Snapshot written: /tmp/demo/before.sdsnap
 `--json` data: `output`, `hash`, `started_utc`, `finished_utc`, `entries`, `errors`, and `roots`
 (each with `label`, `os_path`, `source_kind`, `fs_type`, `case_insensitive`, `capabilities`,
 `entries`, `errors`).
+`label` and `os_path` are in the stored (`safe_text`) form, the same text `show --json` gives for
+that root.
 
 **Exit codes:** 0, 1, 2, 78
 

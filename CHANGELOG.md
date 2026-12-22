@@ -94,6 +94,10 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   such as a `/proc` file with size 0, which kept up to `--keep-text-under` bytes of text before.
 - `snap --path ""` (an empty value, as from an unset shell variable) is a usage error (exit 2,
   "the path is empty") and writes no output; it snapshotted the current directory before.
+- `snap --json` reports each root's `label` and `os_path` in the form the snapshot stores them,
+  the form `show --json` reports them in: an undecodable byte of a POSIX name is written as its
+  escape (`u\\udcffd`). It was a JSON lone-surrogate escape (`u\udcffd`) that reads back as a
+  different string than the stored one.
 - `diff` warns with `options_differ` when the two snapshots were taken with different options
   (hash algorithm, `--exclude`, `--one-file-system`, ...), naming them, before any
   `unpaired_root` warning: an entry one snapshot left out and the other recorded then shows as

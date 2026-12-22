@@ -21,7 +21,7 @@ from sysdelta.adapters.fs.roots import absolute_path
 from sysdelta.application.models import KEEP_TEXT_MAX_BYTES, RootRequest, SnapshotRequest
 from sysdelta.domain.enums import HashAlgorithm, SourceKind
 from sysdelta.domain.errors import ConfigurationError, DuplicateRootLabelError, SysdeltaError
-from sysdelta.domain.paths import parse_root_argument, parse_size, printable
+from sysdelta.domain.paths import parse_root_argument, parse_size, printable, safe_text
 
 from .. import safe_console
 from ..config_load import require_config
@@ -136,11 +136,17 @@ def _build_request(arguments: _SnapArguments, settings: SnapshotSettings, servic
 
 
 def _data(result: SnapshotResult) -> dict[str, object]:
-    """The ``data`` member of the ``--json`` envelope."""
+    """The ``data`` member of the ``--json`` envelope.
+
+    ``label`` and ``os_path`` are reported in the form the store holds them (``safe_text``), the
+    form ``show`` reports them in: ``RootInfo`` keeps the real path for the walk, and
+    JSON writes a lone surrogate as an escape that reads back as the raw surrogate, which would
+    never equal the stored text.
+    """
     roots = [
         {
-            "label": summary.info.label,
-            "os_path": summary.info.os_path,
+            "label": safe_text(summary.info.label),
+            "os_path": safe_text(summary.info.os_path),
             "source_kind": summary.info.source_kind.value,
             "fs_type": summary.info.fs_type,
             "case_insensitive": summary.info.case_insensitive,
