@@ -20,7 +20,7 @@ from lib_layered_config import Config, ConfigError
 
 from sysdelta.adapters import cli as cli_mod
 from sysdelta.adapters.cli.main import main
-from sysdelta.adapters.fs.content import read_content
+from sysdelta.adapters.fs.content import ContentReader
 from sysdelta.adapters.fs.roots import absolute_path, describe_root, host_facts, is_inside_root
 from sysdelta.adapters.fs.walker import make_walker
 from sysdelta.adapters.store.diff import diff_snapshots
@@ -619,7 +619,7 @@ def test_an_error_while_listing_a_directory_is_counted_and_the_run_succeeds(
     ports = SnapshotPorts(
         describe_root=describe_root,
         walk_files=make_walker(list_directory=_failing_listing(tree / "sub")),
-        read_content=read_content,
+        content_reader=ContentReader,
         create_snapshot=create_snapshot,
         host_facts=host_facts,
         is_inside_root=is_inside_root,
@@ -650,7 +650,7 @@ def test_a_directory_on_another_filesystem_is_kept_as_a_row_and_warned(
     ports = SnapshotPorts(
         describe_root=describe_root,
         walk_files=make_walker(device_of=device_of),
-        read_content=read_content,
+        content_reader=ContentReader,
         create_snapshot=create_snapshot,
         host_facts=host_facts,
         is_inside_root=is_inside_root,
@@ -707,7 +707,7 @@ def _services_walking_with(walker: WalkFiles) -> AppServices:
     ports = SnapshotPorts(
         describe_root=describe_root,
         walk_files=walker,
-        read_content=read_content,
+        content_reader=ContentReader,
         create_snapshot=create_snapshot,
         host_facts=host_facts,
         is_inside_root=is_inside_root,

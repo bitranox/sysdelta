@@ -5,8 +5,17 @@ buffer each thread allocates once and reuses for every file it reads. Its first
 :data:`~sysdelta.domain.exetype.EXE_HEAD_BYTES` bytes give the executable type, the chunks feed
 the hash, and a file under ``keep_text_under`` is collected so it can be kept as text, whether
 or not it is hashed. A file that is neither hashed nor under that limit is read only as far as
-its head. Memory is one chunk per reading thread plus, for a file under the limit, at most
-``keep_text_under`` bytes; nothing else grows with the file size.
+its head. The text holds at most the walked size (:meth:`ContentPlan.kept_text_limit`), which is
+what the snapshot reserves for it: a read returning more drops the text, it is never cut. Once
+the text is dropped and no hash is computed, the read stops, so a file that grows while it is
+read is not read to its end for nothing. Memory is one chunk per reading thread plus, for a file
+under the limit, at most its walked size (``keep_text_under - 1`` bytes for a record without a
+size); nothing else grows with the file size.
+
+A reader made by :class:`ContentReader` asks its ``should_stop`` after every chunk and gives the
+read up once it answers True, as :class:`ReadStoppedError`: an interrupted snapshot then waits
+for at most one more chunk per worker instead of for every file in flight to be read to its end.
+:func:`read_content` never stops.
 
 The file's times are never written: on Linux the open asks for ``O_NOATIME`` and falls back to a
 plain open only when the kernel refuses it (the caller does not own the file). The open never
@@ -52,10 +61,10 @@ from ...domain.exetype import EXE_HEAD_BYTES, detect_exe_type
 from ...domain.records import stored_time_ns
 
 if TYPE_CHECKING:
-    from collections.abc import Buffer
+    from collections.abc import Buffer, Callable
 
     from ...application.models import ContentPlan
-    from ...application.ports import ReadContent
+    from ...application.ports import MakeReadContent, ReadContent
     from ...domain.records import FileRecord
 
 
@@ -76,6 +85,13 @@ class FileChangedError(OSError):
 
     It was written after the walker's ``lstat`` or while it was read, so the bytes read do not
     belong to the size and time the row holds.
+    """
+
+
+class ReadStoppedError(OSError):
+    """The read was given up because the reader's ``should_stop`` answered True.
+
+    The row carries no hash and no text: the bytes read so far are not the file's content.
     """
 
 
@@ -219,57 +235,80 @@ def _decode_kept(data: bytearray | None) -> str | None:
     return None if "\0" in text else text
 
 
-def _keep(kept: bytearray | None, data: memoryview, *, keep_under: int | None) -> bytearray | None:
-    """Append ``data`` to ``kept`` in place while the total stays below ``keep_under`` bytes.
+def _keep(kept: bytearray | None, data: memoryview, *, limit: int | None) -> bytearray | None:
+    """Append ``data`` to ``kept`` in place while the total stays at most ``limit`` bytes.
 
-    The file may grow while it is read: once the total reaches the limit the collected bytes
-    are dropped, so memory stays bounded until the check after the read refuses the row.
+    Past the limit the collected bytes are dropped, never cut: a cut text would read as the
+    file's content.
     """
-    if kept is None or keep_under is None or len(kept) + len(data) >= keep_under:
+    if kept is None or limit is None or len(kept) + len(data) > limit:
         return None
     kept += data
     return kept
 
 
-def _read_all(fd: int, *, hasher: _Hasher | None, keep_under: int | None, chunk_bytes: int) -> _Content:
-    """Read ``fd`` to its end once, feeding the hash and collecting text below ``keep_under`` bytes."""
+def _never_stop() -> bool:
+    """The stop check of :func:`read_content`: it reads every file it opens to the end it needs."""
+    return False
+
+
+def _read_all(
+    fd: int, *, hasher: _Hasher | None, keep_limit: int | None, chunk_bytes: int, should_stop: Callable[[], bool]
+) -> _Content:
+    """Read ``fd`` once, feeding the hash and collecting up to ``keep_limit`` bytes of text.
+
+    The read ends at the end of the file, or as soon as the head is complete and neither the
+    hash nor the text needs another byte (the text was dropped and nothing is hashed).
+
+    Raises:
+        ReadStoppedError: ``should_stop`` answered True after a chunk.
+        OSError: The file cannot be read.
+    """
     head = bytearray()
-    kept = bytearray() if keep_under is not None else None
+    kept = bytearray() if keep_limit is not None else None
     with memoryview(_read_buffer(max(chunk_bytes, EXE_HEAD_BYTES))) as view:
         while count := os.readinto(fd, view):
+            if should_stop():
+                raise ReadStoppedError(errno.EINTR, "the read was stopped")
             data = view[:count]
             if len(head) < EXE_HEAD_BYTES:
                 head += data[: EXE_HEAD_BYTES - len(head)]
             if hasher is not None:
                 hasher.update(data)
-            kept = _keep(kept, data, keep_under=keep_under)
+            kept = _keep(kept, data, limit=keep_limit)
+            if hasher is None and kept is None and len(head) >= EXE_HEAD_BYTES:
+                break
     content_hash = hasher.hexdigest() if hasher is not None else None
     return _Content(head=bytes(head), content_hash=content_hash, text=_decode_kept(kept))
 
 
-def _read_file(path: str, record: FileRecord, *, size: int, plan: ContentPlan, hash_state: HashState) -> _Content:
+def _read_file(
+    path: str, record: FileRecord, *, plan: ContentPlan, hash_state: HashState, should_stop: Callable[[], bool]
+) -> _Content:
     """Open and read the walked file as far as ``hash_state`` and the text option need it.
 
     A file under ``keep_text_under`` is read to its end even when it is not hashed (over
     ``max_hash_size``, or the algorithm is ``none``): its text is kept whatever the hash
-    setting, and the text limit already bounds what that read holds. Any other unhashed file
-    is read only as far as its executable-type head.
+    setting, and the walked size bounds what that read holds. Any other unhashed file is read
+    only as far as its executable-type head.
 
     Raises:
         FileReplacedError: The path names another file than ``record``.
         FileChangedError: The file was written after the walk or during the read.
+        ReadStoppedError: ``should_stop`` answered True during the read.
         OSError: The file cannot be opened or read.
     """
     hasher = _new_hasher(plan.algorithm) if hash_state is HashState.HASHED else None
-    keep_text = plan.keep_text_under is not None and size < plan.keep_text_under
-    keep_under = plan.keep_text_under if keep_text else None
+    keep_limit = plan.kept_text_limit(record.size)
     fd, before = _open_regular(path)
     try:
         _require_walked(path, before, record)
-        if hasher is None and keep_under is None:
+        if hasher is None and keep_limit is None:
             content = _Content(head=_read_head(fd), content_hash=None, text=None)
         else:
-            content = _read_all(fd, hasher=hasher, keep_under=keep_under, chunk_bytes=plan.chunk_bytes)
+            content = _read_all(
+                fd, hasher=hasher, keep_limit=keep_limit, chunk_bytes=plan.chunk_bytes, should_stop=should_stop
+            )
         _require_unchanged_by_read(path, fd, before)
         return content
     finally:
@@ -311,12 +350,17 @@ def read_content(path: str, record: FileRecord, *, plan: ContentPlan) -> FileRec
         >>> result.hash_state.value, result.error
         ('error', 'FileNotFoundError')
     """
+    return _read_record(path, record, plan=plan, should_stop=_never_stop)
+
+
+def _read_record(path: str, record: FileRecord, *, plan: ContentPlan, should_stop: Callable[[], bool]) -> FileRecord:
+    """:func:`read_content`, asking ``should_stop`` after every chunk it reads."""
     if record.kind is not EntryKind.FILE or record.error is not None:
         return record
     size = record.size if record.size is not None else 0
     hash_state = _planned_state(size, plan)
     try:
-        content = _read_file(path, record, size=size, plan=plan, hash_state=hash_state)
+        content = _read_file(path, record, plan=plan, hash_state=hash_state, should_stop=should_stop)
     except OSError as exc:
         return replace(
             record, hash_state=HashState.ERROR, error=type(exc).__name__, content_hash=None, text_content=None
@@ -330,8 +374,59 @@ def read_content(path: str, record: FileRecord, *, plan: ContentPlan) -> FileRec
     )
 
 
+class ContentReader:
+    """A :class:`~sysdelta.application.ports.ReadContent` that gives up a read once told to stop.
+
+    It reads like :func:`read_content` and asks ``should_stop`` after every chunk. Once that
+    answers True the read in progress ends as an error row (:class:`ReadStoppedError`), so a
+    stopping run waits for one more chunk per worker, not for every file in flight to be read to
+    its end.
+
+    Example:
+        >>> from sysdelta.application.models import ContentPlan
+        >>> from sysdelta.domain.enums import EntryKind
+        >>> from sysdelta.domain.records import FileRecord
+        >>> reader = ContentReader(should_stop=lambda: True)
+        >>> record = FileRecord(rel_path=".", kind=EntryKind.DIR)
+        >>> reader(".", record, plan=ContentPlan()) is record
+        True
+    """
+
+    __slots__ = ("_should_stop",)
+
+    def __init__(self, *, should_stop: Callable[[], bool]) -> None:
+        """Make a reader that asks ``should_stop`` after every chunk it reads.
+
+        Args:
+            should_stop: Answers True once reads in progress should be given up.
+        """
+        self._should_stop = should_stop
+
+    def __call__(self, path: str, record: FileRecord, *, plan: ContentPlan) -> FileRecord:
+        """Return ``record`` with its content fields set, as :func:`read_content` does.
+
+        Args:
+            path: The OS path of the entry, as the walker yields it.
+            record: The entry's record from the walker.
+            plan: The hash algorithm, size limits and chunk size.
+
+        Returns:
+            What :func:`read_content` returns; a read given up because ``should_stop`` answered
+            True is an error row with the error ``ReadStoppedError``.
+        """
+        return _read_record(path, record, plan=plan, should_stop=self._should_stop)
+
+
 if TYPE_CHECKING:
     _assert_read_content: ReadContent = read_content
+    _assert_reader: MakeReadContent = ContentReader
 
 
-__all__ = ["FileChangedError", "FileReplacedError", "NotRegularFileError", "read_content"]
+__all__ = [
+    "ContentReader",
+    "FileChangedError",
+    "FileReplacedError",
+    "NotRegularFileError",
+    "ReadStoppedError",
+    "read_content",
+]

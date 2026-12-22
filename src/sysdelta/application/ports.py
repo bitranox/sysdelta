@@ -110,6 +110,16 @@ class ReadContent(Protocol):
     def __call__(self, path: str, record: FileRecord, *, plan: ContentPlan) -> FileRecord: ...
 
 
+class MakeReadContent(Protocol):
+    """Return a :class:`ReadContent` that gives up a read in progress once ``should_stop`` answers True.
+
+    The reader asks ``should_stop`` while it reads, so a stopping run does not wait for every
+    file in flight to be read to its end. A read given up that way comes back as an error entry.
+    """
+
+    def __call__(self, *, should_stop: Callable[[], bool]) -> ReadContent: ...
+
+
 class ListSystemRoots(Protocol):
     """Return the paths a whole-system snapshot covers."""
 
@@ -236,6 +246,7 @@ __all__ = [
     "InitLogging",
     "IsInsideRoot",
     "ListSystemRoots",
+    "MakeReadContent",
     "OpenStore",
     "ReadContent",
     "SnapshotSink",

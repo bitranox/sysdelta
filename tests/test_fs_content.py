@@ -6,20 +6,23 @@ import hashlib
 import os
 import stat
 import sys
+import threading
 import time
 import tracemalloc
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import blake3
 import pytest
 import xxhash
 
-from sysdelta.adapters.fs.content import read_content
+from sysdelta.adapters.fs.content import ContentReader, read_content
 from sysdelta.application.models import ContentPlan
 from sysdelta.domain.enums import EntryKind, ExeType, HashAlgorithm, HashState
 from sysdelta.domain.records import FileRecord, stored_time_ns
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
 _ONE_DAY_NS = 24 * 60 * 60 * 1_000_000_000
@@ -358,3 +361,149 @@ def test_reading_many_small_files_reuses_one_read_buffer_per_thread(tmp_path: Pa
         tracemalloc.stop()
     assert all(record.hash_state is HashState.HASHED for record in records)
     assert peak - baseline < chunk // 4, (peak, baseline)
+
+
+class _CountedReads:
+    """Counts the bytes ``os.readinto`` hands the reader; *before_first* runs once, before the first read.
+
+    The OS read is the one external edge between the open and the end of a read, so a write made
+    there is the race of a live filesystem, made exact.
+    """
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, before_first: Callable[[], None] | None = None) -> None:
+        self.bytes = 0
+        self.calls = 0
+        self._original = os.readinto
+        self._before_first = before_first
+        monkeypatch.setattr(os, "readinto", self._readinto)
+
+    def _readinto(self, fd: int, buffer: memoryview) -> int:
+        if self.calls == 0 and self._before_first is not None:
+            self._before_first()
+        self.calls += 1
+        count = self._original(fd, buffer)
+        self.bytes += count
+        return count
+
+
+def _append(path: Path, data: bytes) -> Callable[[], None]:
+    def append() -> None:
+        with path.open("ab") as out:
+            out.write(data)
+
+    return append
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    "plan",
+    [
+        ContentPlan(max_hash_size=1, keep_text_under=1024, chunk_bytes=4096),
+        ContentPlan(algorithm=HashAlgorithm.NONE, keep_text_under=1024, chunk_bytes=4096),
+    ],
+    ids=["too-large-to-hash", "hash-none"],
+)
+def test_an_unhashed_file_growing_past_its_text_while_read_is_not_read_to_its_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, plan: ContentPlan
+) -> None:
+    # Neither a hash nor the text needs the bytes past the walked size: the read stops there.
+    path = _write(tmp_path / "grows.log", b"0123456789")
+    record = _record_for(path)
+    reads = _CountedReads(monkeypatch, before_first=_append(path, b"x" * (4 * 1024 * 1024)))
+    result = read_content(str(path), record, plan=plan)
+    assert reads.bytes <= plan.chunk_bytes, reads.bytes
+    assert (result.hash_state, result.error, result.text_content) == (HashState.ERROR, "FileChangedError", None)
+
+
+@pytest.mark.os_agnostic
+def test_an_unhashed_file_longer_than_the_text_limit_stops_once_its_text_is_dropped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A record without a size keeps text up to the limit; past it nothing needs another byte.
+    path = _write(tmp_path / "MZbig.bin", b"MZ" + b"t" * (64 * 1024 - 2))
+    record = replace(_record_for(path), size=None)
+    reads = _CountedReads(monkeypatch)
+    plan = ContentPlan(algorithm=HashAlgorithm.NONE, keep_text_under=1024, chunk_bytes=4096)
+    result = read_content(str(path), record, plan=plan)
+    assert reads.bytes <= plan.chunk_bytes, reads.bytes
+    assert (result.hash_state, result.text_content, result.exe_type) == (HashState.DISABLED, None, ExeType.PE)
+
+
+@pytest.mark.os_agnostic
+def test_text_read_past_the_walked_size_is_dropped_not_kept_or_cut(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The snapshot reserved the walked size for this text. The file is grown before the first
+    # read and cut back, with its mtime restored, after it: the stats before and after agree,
+    # but the bytes read are more than the reservation.
+    path = _write(tmp_path / "notes.txt", b"0123456789")
+    os.utime(path, ns=(_ONE_DAY_NS, _ONE_DAY_NS))
+    record = _record_for(path)
+    reads = _CountedReads(monkeypatch, before_first=_append(path, b"y" * 500))
+    plan = ContentPlan(algorithm=HashAlgorithm.NONE, keep_text_under=1024, chunk_bytes=4096)
+
+    reader = os.readinto
+
+    def read_then_restore(fd: int, buffer: memoryview) -> int:
+        count = reader(fd, buffer)
+        os.truncate(path, 10)
+        os.utime(path, ns=(_ONE_DAY_NS, _ONE_DAY_NS))
+        return count
+
+    monkeypatch.setattr(os, "readinto", read_then_restore)
+    result = read_content(str(path), record, plan=plan)
+    assert reads.bytes == 510
+    assert result.error is None
+    assert result.text_content is None
+
+
+@pytest.mark.os_linux
+def test_a_proc_file_reporting_size_zero_keeps_no_text() -> None:
+    # procfs reports st_size 0 and serves more bytes: the walked size reserved no text for it.
+    path = "/proc/self/status"
+    info = os.lstat(path)
+    record = FileRecord(
+        rel_path="status",
+        kind=EntryKind.FILE,
+        size=info.st_size,
+        mode=info.st_mode,
+        file_id=str(info.st_ino),
+        mtime_ns=stored_time_ns(info.st_mtime_ns),
+    )
+    assert record.size == 0
+    result = read_content(path, record, plan=ContentPlan(keep_text_under=1024 * 1024))
+    assert result.error is None
+    assert result.text_content is None
+
+
+@pytest.mark.os_agnostic
+def test_a_stop_set_while_a_file_is_read_ends_the_read_after_that_chunk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _write(tmp_path / "large.bin", _varied_bytes(1024 * 1024))
+    record = _record_for(path)
+    stop = threading.Event()
+    reads = _CountedReads(monkeypatch)
+    original = os.readinto
+
+    def read_then_stop(fd: int, buffer: memoryview) -> int:
+        count = original(fd, buffer)
+        stop.set()
+        return count
+
+    monkeypatch.setattr(os, "readinto", read_then_stop)
+    plan = ContentPlan(chunk_bytes=4096)
+    started = time.monotonic()
+    result = ContentReader(should_stop=stop.is_set)(str(path), record, plan=plan)
+    assert time.monotonic() - started < 5
+    assert reads.bytes <= 2 * plan.chunk_bytes, reads.bytes
+    assert (result.hash_state, result.error, result.content_hash) == (HashState.ERROR, "ReadStoppedError", None)
+
+
+@pytest.mark.os_agnostic
+def test_a_reader_never_asked_to_stop_reads_the_whole_file(tmp_path: Path) -> None:
+    data = _varied_bytes(10_000)
+    path = _write(tmp_path / "whole.bin", data)
+    reader = ContentReader(should_stop=lambda: False)
+    result = reader(str(path), _record_for(path), plan=ContentPlan(chunk_bytes=4096))
+    assert (result.hash_state, result.content_hash) == (HashState.HASHED, hashlib.sha256(data).hexdigest())

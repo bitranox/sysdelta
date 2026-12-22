@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, cast
@@ -72,7 +73,7 @@ class Harness:
     create_error: Exception | None = None
     text: str | None = None
     errors_every: int = 0
-    size: int = 1
+    size: int | None = 1
     boundaries: tuple[str, ...] = ()
     inside_roots: tuple[str, ...] | None = None
     inside_asked: list[tuple[str, str]] = field(default_factory=list[tuple[str, str]])
@@ -82,6 +83,10 @@ class Harness:
     content_plans: list[ContentPlan] = field(default_factory=list[ContentPlan])
     sink: FakeSink | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
+    slow_read_seconds: float = 0.0
+    read_started: threading.Event = field(default_factory=threading.Event)
+    reads_given_up: int = 0
+    should_stop: Callable[[], bool] | None = None
 
     def describe_root(
         self, path: str, *, label: str | None, source_kind: SourceKind, ignore_case: bool | None
@@ -109,10 +114,27 @@ class Harness:
             record = FileRecord(rel_path=f"f{index}", kind=EntryKind.FILE, size=self.size, error=error)
             yield f"{root.os_path}/f{index}", record
 
+    def content_reader(self, *, should_stop: Callable[[], bool]) -> Callable[..., FileRecord]:
+        """The reader factory: keeps the run's stop check for :meth:`read_content`."""
+        self.should_stop = should_stop
+        return self.read_content
+
+    def _read_slowly(self) -> None:
+        """Stand for a large file: read until the stop check answers True or the time is up."""
+        self.read_started.set()
+        deadline = time.monotonic() + self.slow_read_seconds
+        while time.monotonic() < deadline:
+            if self.should_stop is not None and self.should_stop():
+                self.reads_given_up += 1
+                return
+            time.sleep(0.01)
+
     def read_content(self, path: str, record: FileRecord, *, plan: ContentPlan) -> FileRecord:
         del path
         with self.lock:
             self.content_plans.append(plan)
+        if self.slow_read_seconds:
+            self._read_slowly()
         if self.fail_read:
             raise RuntimeError("worker failed")
         if self.text is not None:
@@ -140,7 +162,7 @@ class Harness:
         return SnapshotPorts(
             describe_root=self.describe_root,
             walk_files=self.walk_files,
-            read_content=self.read_content,
+            content_reader=self.content_reader,
             create_snapshot=self.create_snapshot,
             host_facts=self.host_facts,
             is_inside_root=self.is_inside_root,
@@ -203,6 +225,26 @@ def test_a_failure_in_a_worker_aborts_and_propagates() -> None:
     sink = _sink(harness)
     assert sink.aborted
     assert sink.meta is None
+
+
+@pytest.mark.os_agnostic
+def test_an_interrupt_gives_up_a_read_in_flight_instead_of_waiting_for_its_end() -> None:
+    # The read stands for a file that takes 20 s to read; the interrupt comes once it started.
+    harness = Harness(slow_read_seconds=20.0)
+
+    def walk(root: RootInfo, *, plan: WalkPlan, on_boundary: Callable[[str], None]) -> Iterator[tuple[str, FileRecord]]:
+        del plan, on_boundary
+        yield f"{root.os_path}/large.bin", FileRecord(rel_path="large.bin", kind=EntryKind.FILE, size=1)
+        assert harness.read_started.wait(10)
+        raise KeyboardInterrupt
+
+    ports = replace(harness.ports(), walk_files=walk)
+    started = time.monotonic()
+    with pytest.raises(KeyboardInterrupt):
+        take_snapshot(_request(), ports=ports)
+    assert time.monotonic() - started < 5
+    assert harness.reads_given_up == 1
+    assert _sink(harness).aborted
 
 
 @pytest.mark.os_agnostic
@@ -275,7 +317,7 @@ def test_atime_policy_is_not_guaranteed_off_linux() -> None:
     ports = SnapshotPorts(
         describe_root=harness.describe_root,
         walk_files=harness.walk_files,
-        read_content=harness.read_content,
+        content_reader=harness.content_reader,
         create_snapshot=harness.create_snapshot,
         host_facts=lambda: ("host-b", "win32", "Windows-11"),
         is_inside_root=harness.is_inside_root,
@@ -441,6 +483,20 @@ def test_kept_text_in_flight_is_bounded_by_bytes_not_only_by_worker_count() -> N
     """Files that may keep text are not read ahead past the in-flight text budget."""
     keep_under = KEEP_TEXT_MAX_BYTES
     harness = Harness(records_per_root=200, size=keep_under - 1)
+
+    take_snapshot(_request(hash_workers=8, batch_rows=1, keep_text_under=keep_under), ports=harness.ports())
+
+    sink = _sink(harness)
+    assert sink.written == 200
+    fitting = IN_FLIGHT_TEXT_MAX_BYTES // (keep_under - 1)
+    assert sink.max_gap <= fitting + 1, (sink.max_gap, fitting)
+
+
+@pytest.mark.os_agnostic
+def test_records_without_a_size_reserve_the_most_text_the_reader_keeps() -> None:
+    """The reader keeps up to keep_text_under - 1 bytes for a record without a size; so does the window."""
+    keep_under = KEEP_TEXT_MAX_BYTES
+    harness = Harness(records_per_root=200, size=None)
 
     take_snapshot(_request(hash_workers=8, batch_rows=1, keep_text_under=keep_under), ports=harness.ports())
 

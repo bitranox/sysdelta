@@ -81,6 +81,17 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   `hash_state` `skipped_size` and no text, against the option's help and the documentation.
   Its content is now read to the end (at most `--keep-text-under` bytes) to keep the text; the
   hash is still not computed.
+- Ctrl-C during `snap` no longer waits for every file a worker is reading to be read to its end
+  (minutes on a large file): the reader checks the run's stop after every chunk
+  (`read_chunk_bytes`) and gives the file up, so the run stops, removes its partial file and
+  exits 130 after at most one more chunk per worker.
+- `snap` stops reading a file once neither the hash nor the kept text needs more of it: a file
+  not hashed (`--hash none`, or over `--max-hash-size`) that grew while it was read is no longer
+  read to its end before its row gets `FileChangedError`.
+- The text `snap` keeps for a file is at most the file's walked size, the room the in-flight text
+  bound reserved for it. A read that returns more bytes than that keeps no text (it is not cut):
+  a file that grew while it was read, or a file the filesystem reports smaller than it serves,
+  such as a `/proc` file with size 0, which kept up to `--keep-text-under` bytes of text before.
 - `snap --path ""` (an empty value, as from an unset shell variable) is a usage error (exit 2,
   "the path is empty") and writes no output; it snapshotted the current directory before.
 - `diff` warns with `options_differ` when the two snapshots were taken with different options

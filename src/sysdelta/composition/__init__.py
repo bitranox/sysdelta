@@ -13,7 +13,7 @@ from ..adapters.config.display import display_config
 from ..adapters.config.loader import get_config, get_default_config_path
 
 # Snapshot services
-from ..adapters.fs.content import read_content
+from ..adapters.fs.content import ContentReader
 from ..adapters.fs.roots import describe_root, host_facts, is_inside_root, list_system_roots
 from ..adapters.fs.walker import walk_files
 
@@ -82,7 +82,7 @@ def _snapshot_use_case() -> TakeSnapshot:
     ports = SnapshotPorts(
         describe_root=describe_root,
         walk_files=walk_files,
-        read_content=read_content,
+        content_reader=ContentReader,
         create_snapshot=create_snapshot,
         host_facts=host_facts,
         is_inside_root=is_inside_root,

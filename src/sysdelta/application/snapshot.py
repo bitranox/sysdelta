@@ -11,7 +11,9 @@ text that closed it (each kept text is below ``keep_text_under``, at most 16 MiB
 
 Any exception, ``KeyboardInterrupt`` included, stops the workers from taking another file,
 cancels what is queued, discards the partial store and propagates. A file a worker is already
-reading is read to its end first.
+reading is given up after the chunk in progress: the reader is made with the run's stop check
+(:class:`~sysdelta.application.ports.MakeReadContent`), so the run waits for at most one more
+chunk per worker, not for every file in flight to be read to its end.
 
 Example:
     >>> batch = RecordBatch(max_rows=2)
@@ -46,7 +48,7 @@ if TYPE_CHECKING:
 
     from ..domain.records import FileRecord, RootInfo
     from .models import SnapshotRequest
-    from .ports import CreateSnapshot, DescribeRoot, IsInsideRoot, ReadContent, SnapshotSink, WalkFiles
+    from .ports import CreateSnapshot, DescribeRoot, IsInsideRoot, MakeReadContent, SnapshotSink, WalkFiles
 
 #: A batch is written once its kept text reaches this many UTF-8 bytes, so it holds less than
 #: this plus one kept text. With ``keep_text_under`` up to 16 MiB, ``batch_rows`` such files
@@ -72,7 +74,8 @@ class SnapshotPorts:
     Attributes:
         describe_root: Describes one root.
         walk_files: Walks one root.
-        read_content: Reads the content fields of one regular file.
+        content_reader: Makes the reader of the content fields of one regular file, given the
+            run's stop check, which the reader asks while it reads.
         create_snapshot: Starts the snapshot store.
         host_facts: Returns ``(host, os, os_release)`` of the machine taking the snapshot.
         is_inside_root: Tells whether the output's real location lies inside a root.
@@ -80,7 +83,7 @@ class SnapshotPorts:
 
     describe_root: DescribeRoot
     walk_files: WalkFiles
-    read_content: ReadContent
+    content_reader: MakeReadContent
     create_snapshot: CreateSnapshot
     host_facts: Callable[[], tuple[str, str, str]]
     is_inside_root: IsInsideRoot
@@ -301,7 +304,7 @@ class _RootWalker:
         self._stop = threading.Event()
         self.boundaries = BoundaryTally()
         self._window = 2 * request.hash_workers
-        self._keep_text_under = request.keep_text_under
+        self._read_content = ports.content_reader(should_stop=self._stop.is_set)
         self._content_plan = ContentPlan(
             algorithm=request.hash_algorithm,
             max_hash_size=request.max_hash_size,
@@ -310,25 +313,25 @@ class _RootWalker:
         )
 
     def stop(self) -> None:
-        """Make every worker skip the files it has not started yet."""
+        """Make every worker skip the files it has not started yet and give up the one it reads."""
         self._stop.set()
 
     def _read(self, os_path: str, record: FileRecord) -> FileRecord:
         if self._stop.is_set():
             return record
-        return self._ports.read_content(os_path, record, plan=self._content_plan)
+        return self._read_content(os_path, record, plan=self._content_plan)
 
     def _keepable_text(self, record: FileRecord) -> int:
-        """The text ``record`` may keep once read: its size when below ``keep_text_under``, else 0.
+        """The text ``record`` may keep once read: :meth:`ContentPlan.kept_text_limit`, else 0.
 
-        A file over ``max_hash_size`` is counted too: the reader keeps its text all the same. A
-        file that turns out not to be UTF-8 keeps nothing; reserving too much only reads fewer
-        files ahead, reserving too little would break the bound.
+        It is the same limit the reader keeps to (the walked size, for a file under
+        ``keep_text_under``), so the reads in flight cannot hold more text than the window
+        reserved. A file over ``max_hash_size`` is counted too: the reader keeps its text all the
+        same. A file that turns out not to be UTF-8 keeps nothing; reserving too much only reads
+        fewer files ahead, reserving too little would break the bound.
         """
-        size = record.size
-        if self._keep_text_under is None or size is None or size >= self._keep_text_under:
-            return 0
-        return size
+        limit = self._content_plan.kept_text_limit(record.size)
+        return 0 if limit is None else limit
 
     def _walk_plan(self) -> WalkPlan:
         return WalkPlan(
@@ -451,7 +454,10 @@ def _meta(request: SnapshotRequest, facts: _RunFacts, *, sink: SnapshotSink, fin
 
 
 def _walk_all(walker: _RootWalker, infos: Sequence[RootInfo], *, workers: int) -> tuple[RootSummary, ...]:
-    """Walk every root; on any exception stop the workers and cancel what is queued."""
+    """Walk every root; on any exception stop the workers and cancel what is queued.
+
+    The wait for the workers is short: the stop makes each read in progress end after its chunk.
+    """
     executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="sysdelta-read")
     try:
         summaries = tuple(walker.walk(info, executor=executor) for info in infos)
@@ -491,7 +497,7 @@ def take_snapshot(request: SnapshotRequest, *, ports: SnapshotPorts) -> Snapshot
         ...     from sysdelta.domain.records import RootInfo
         ...     return RootInfo(label=label, source_kind=source_kind, os_path=path, fs_type=None,
         ...                     case_insensitive=False, capabilities=frozenset())
-        >>> ports = SnapshotPorts(describe_root=describe, walk_files=None, read_content=None,
+        >>> ports = SnapshotPorts(describe_root=describe, walk_files=None, content_reader=None,
         ...                       create_snapshot=None, host_facts=None, is_inside_root=None)
         >>> try:
         ...     take_snapshot(request, ports=ports)

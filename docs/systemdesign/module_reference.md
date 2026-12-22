@@ -35,7 +35,7 @@ moves or removes a module, a CLI option or a public name.
   - `__init__.py`  -  Package marker
   - `roots.py`  -  `absolute_path`, root description (case sensitivity, filesystem type, capabilities), the system roots and the host facts
   - `walker.py`  -  The scandir walker: one `FileRecord` per entry, `.gitignore`-style excludes through igittigitt, never following a symlink or junction below a root, and listing a directory only while its path still names the directory it recorded (`DirectoryChangedError` otherwise)
-  - `content.py`  -  The content reader: hash, executable type and kept text of one regular file, read once in chunks, stored only when the open file is the walked entry (same inode, `FileReplacedError` otherwise) and its size and mtime match the walk before and after the read (`FileChangedError` otherwise)
+  - `content.py`  -  The content reader: hash, executable type and kept text of one regular file, read once in chunks, stored only when the open file is the walked entry (same inode, `FileReplacedError` otherwise) and its size and mtime match the walk before and after the read (`FileChangedError` otherwise); its text holds at most the walked size, and `ContentReader` gives a read up after the chunk in progress once the run stops (`ReadStoppedError`)
 - `src/sysdelta/adapters/store/`  -  SQLite stores:
   - `__init__.py`  -  Package marker
   - `connection.py`  -  The only place that opens SQLite: connection helpers, the URI a store is opened through (`sqlite_file_uri`: a UNC path gets an empty authority), error mapping (`store_error`), output preparation (`prepare_output`, returning the checked `PreparedOutput` the placement takes), the 0600 file mode, the partial-file lifecycle every writer shares (`write_via_partial`, `create_store`, `put_in_place` with its no-replace placement without `--force`, `discard_partial`) and the output-is-an-input refusal (`refuse_output_among`)
@@ -208,8 +208,9 @@ class name in its `error` column, counted per root, and reported by one `entry_e
 A directory whose listing fails part way keeps the entries read before the failure, and its own
 row carries the error.
 An interrupt keeps the mapping of the root command (130 for Ctrl+C); the partial output file is
-removed. A file a worker thread is already hashing when Ctrl+C arrives is read to its end first,
-so on a very large file the interrupt takes effect only after that read.
+removed. A file a worker thread is reading when Ctrl+C arrives is given up after the chunk in
+progress (`read_chunk_bytes`), so the interrupt takes effect after at most one more chunk per
+worker, whatever the size of the file.
 
 ### The `--json` envelope
 
@@ -355,7 +356,9 @@ Take a snapshot of directory trees (`--path`) or of the whole system (`--system`
 `.sdsnap` file. Every entry gets its metadata; a regular file also gets a content hash, its
 executable type and, below `--keep-text-under`, its text when it is valid UTF-8 without a NUL
 character. The text is kept whether or not the file is hashed: a file over `--max-hash-size`
-but under `--keep-text-under` gets `hash_state` `skipped_size` and its text.
+but under `--keep-text-under` gets `hash_state` `skipped_size` and its text. The text holds at
+most the file's walked size: a read that returns more (the file grew, or a `/proc` file reports
+size 0) keeps no text. A file that is not hashed is read only as far as its text needs.
 
 | Option                                | Description                                                                                |
 |---------------------------------------|--------------------------------------------------------------------------------------------|

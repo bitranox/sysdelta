@@ -115,6 +115,33 @@ class ContentPlan:
     keep_text_under: int | None = None
     chunk_bytes: int = 1048576
 
+    def kept_text_limit(self, size: int | None) -> int | None:
+        """The most bytes of text a file walked at ``size`` bytes may keep; None when it keeps none.
+
+        A file under ``keep_text_under`` keeps at most its walked size. That is what a snapshot
+        reserves for the file's text while it is read, so a read that returns more bytes (the file
+        grew, or the filesystem reports less than it serves) drops the text instead of passing the
+        reservation. A record without a size may keep up to ``keep_text_under - 1`` bytes.
+
+        Args:
+            size: The file's size as the walker recorded it, or None when it recorded none.
+
+        Returns:
+            The limit in bytes, or None when the plan keeps no text for a file of that size.
+
+        Example:
+            >>> plan = ContentPlan(keep_text_under=100)
+            >>> plan.kept_text_limit(10), plan.kept_text_limit(100), plan.kept_text_limit(None)
+            (10, None, 99)
+            >>> ContentPlan().kept_text_limit(10) is None
+            True
+        """
+        if self.keep_text_under is None:
+            return None
+        if size is None:
+            return self.keep_text_under - 1
+        return size if size < self.keep_text_under else None
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Notice:
