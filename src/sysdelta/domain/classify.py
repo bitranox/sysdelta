@@ -57,9 +57,6 @@ SELF_DIRECTORY_FIELDS: Final = frozenset({"mtime_ns", "ctime_ns", "atime_ns"})
 #: A metadata change consisting of exactly this carries no information.
 _NOISE_ONLY: Final = ("atime_ns",)
 
-#: Kinds a partial file never has: the tool writes a partial file as a regular file.
-_NOT_PARTIAL_KINDS: Final = frozenset({EntryKind.DIR, EntryKind.SYMLINK})
-
 #: The time fields; a store of schema 1 kept one outside the signed 64-bit range as NULL.
 _TIME_FIELDS: Final = frozenset({"mtime_ns", "ctime_ns", "atime_ns", "birth_ns"})
 
@@ -149,6 +146,11 @@ def _field_classification(
     return None
 
 
+def _may_be_partial_file(record: FileRecord) -> bool:
+    """Tell whether *record* can be a partial file: a regular file, or a placeholder of one that vanished."""
+    return record.kind is EntryKind.FILE or _is_error_placeholder(record)
+
+
 def _is_error_placeholder(record: FileRecord) -> bool:
     """Tell whether *record* is the row of an entry the walk could not stat.
 
@@ -207,37 +209,56 @@ def _differs(name: str, old: object, new: object) -> bool:
 
 
 def explains_as_self(
-    *, abs_key: str, kind: EntryKind, classification: Classification, self_keys: frozenset[str]
+    *,
+    abs_key: str,
+    old: FileRecord | None,
+    new: FileRecord | None,
+    classification: Classification,
+    self_keys: frozenset[str],
 ) -> bool:
     """Tell whether a difference is the tool's own footprint.
 
     A self path itself is always explained, and so is a partial file of one
     (``<self path>.<16 hex>.partial``, see :func:`~sysdelta.domain.paths.partial_owner`): a run
-    that stopped leaves it beside its output, and a run still writing creates it there. A
-    directory or a symbolic link with such a name is not one, since the tool writes only regular
-    files there; an entry of kind ``other`` is, because a partial file that vanished while it was
-    walked is stored as an error row of that kind. Its parent directory is explained only when
-    nothing but its times changed, because writing a file into a directory changes exactly those.
+    that stopped leaves it beside its output, and a run still writing creates it there. The tool
+    writes a partial file as a regular file, so an entry with such a name is one only when every
+    side the row has is a regular file or an error placeholder (kind ``other`` with an error: a
+    partial file that vanished while it was walked is stored that way). A directory, a symbolic
+    link, a FIFO, a socket or a device with that name is not one, and neither is a row whose kind
+    changed between the snapshots, since one of its sides is not a regular file. Its parent
+    directory is explained only when nothing but its times changed, because writing a file into a
+    directory changes exactly those.
 
     Args:
         abs_key: The entry's key (see :func:`~sysdelta.domain.paths.self_key`).
-        kind: The entry's kind (the side the row describes).
+        old: The entry's record in the old snapshot, None when the path is new.
+        new: The entry's record in the new snapshot, None when the path is gone.
         classification: The entry's classification.
         self_keys: The keys of the files the tool wrote, made by the same function.
 
     Returns:
         True when the difference is explained by the tool's own writes.
 
+    Raises:
+        ValueError: Both records are None.
+
     Example:
+        >>> from sysdelta.domain.records import FileRecord
         >>> times = Classification(category=DiffCategory.METADATA, changed=("mtime_ns",), noise=False)
-        >>> explains_as_self(abs_key="/tmp", kind=EntryKind.DIR, classification=times, self_keys=frozenset({"/tmp/o"}))
+        >>> folder = FileRecord(rel_path="tmp", kind=EntryKind.DIR)
+        >>> own = frozenset({"/tmp/o"})
+        >>> explains_as_self(abs_key="/tmp", old=folder, new=folder, classification=times, self_keys=own)
         True
     """
+    sides = tuple(record for record in (old, new) if record is not None)
+    if not sides:
+        msg = "cannot explain a pair whose both sides are missing"
+        raise ValueError(msg)
     if abs_key in self_keys:
         return True
-    if kind not in _NOT_PARTIAL_KINDS and partial_owner(abs_key) in self_keys:
+    if all(_may_be_partial_file(record) for record in sides) and partial_owner(abs_key) in self_keys:
         return True
-    if kind is not EntryKind.DIR or classification.category is not DiffCategory.METADATA:
+    if sides[-1].kind is not EntryKind.DIR or classification.category is not DiffCategory.METADATA:
         return False
     if not set(classification.changed) <= SELF_DIRECTORY_FIELDS:
         return False

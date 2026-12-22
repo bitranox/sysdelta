@@ -212,63 +212,99 @@ def _metadata(*changed: str) -> Classification:
 
 
 SELF_KEYS = frozenset({"/tmp/out/run.sdsnap"})
+LEFTOVER = "/tmp/out/run.sdsnap.0123456789abcdef.partial"
+ADDED = Classification(category=DiffCategory.ADDED, changed=(), noise=False)
+
+
+def entry(kind: EntryKind, *, error: str | None = None) -> FileRecord:
+    """A record of *kind*, as the walker stores one (a placeholder has kind other and an error)."""
+    return FileRecord(rel_path="x", kind=kind, error=error)
+
+
+DIRECTORY = entry(EntryKind.DIR)
+REGULAR = entry(EntryKind.FILE)
+PLACEHOLDER = entry(EntryKind.OTHER, error="FileNotFoundError")
 
 
 @pytest.mark.os_agnostic
 def test_a_self_path_is_explained_as_self() -> None:
-    modified = Classification(category=DiffCategory.ADDED, changed=(), noise=False)
     assert explains_as_self(
-        abs_key="/tmp/out/run.sdsnap", kind=EntryKind.FILE, classification=modified, self_keys=SELF_KEYS
+        abs_key="/tmp/out/run.sdsnap", old=None, new=REGULAR, classification=ADDED, self_keys=SELF_KEYS
     )
 
 
 @pytest.mark.os_agnostic
 def test_the_parent_directory_of_a_self_path_is_self_when_only_its_times_changed() -> None:
     times = _metadata("atime_ns", "ctime_ns", "mtime_ns")
-    assert explains_as_self(abs_key="/tmp/out", kind=EntryKind.DIR, classification=times, self_keys=SELF_KEYS)
-    assert not explains_as_self(abs_key="/tmp/out", kind=EntryKind.FILE, classification=times, self_keys=SELF_KEYS)
+    assert explains_as_self(abs_key="/tmp/out", old=DIRECTORY, new=DIRECTORY, classification=times, self_keys=SELF_KEYS)
+    assert not explains_as_self(abs_key="/tmp/out", old=REGULAR, new=REGULAR, classification=times, self_keys=SELF_KEYS)
     modified = Classification(category=DiffCategory.MODIFIED, changed=("mtime_ns",), noise=False)
-    assert not explains_as_self(abs_key="/tmp/out", kind=EntryKind.DIR, classification=modified, self_keys=SELF_KEYS)
+    assert not explains_as_self(
+        abs_key="/tmp/out", old=DIRECTORY, new=DIRECTORY, classification=modified, self_keys=SELF_KEYS
+    )
 
 
 @pytest.mark.os_agnostic
 def test_a_parent_directory_with_a_mode_change_is_not_self() -> None:
     changed = _metadata("mode", "mtime_ns")
-    assert not explains_as_self(abs_key="/tmp/out", kind=EntryKind.DIR, classification=changed, self_keys=SELF_KEYS)
+    assert not explains_as_self(
+        abs_key="/tmp/out", old=DIRECTORY, new=DIRECTORY, classification=changed, self_keys=SELF_KEYS
+    )
 
 
 @pytest.mark.os_agnostic
 def test_a_file_beside_a_self_path_is_not_self() -> None:
-    added = Classification(category=DiffCategory.ADDED, changed=(), noise=False)
     assert not explains_as_self(
-        abs_key="/tmp/out/other.txt", kind=EntryKind.FILE, classification=added, self_keys=SELF_KEYS
+        abs_key="/tmp/out/other.txt", old=None, new=REGULAR, classification=ADDED, self_keys=SELF_KEYS
     )
     times = _metadata("mtime_ns")
-    assert not explains_as_self(abs_key="/tmp", kind=EntryKind.DIR, classification=times, self_keys=SELF_KEYS)
+    assert not explains_as_self(abs_key="/tmp", old=DIRECTORY, new=DIRECTORY, classification=times, self_keys=SELF_KEYS)
 
 
 @pytest.mark.os_agnostic
-def test_a_partial_file_of_a_self_path_is_self() -> None:
-    # A run that stopped leaves <output>.<16 hex>.partial beside its output.
-    added = Classification(category=DiffCategory.ADDED, changed=(), noise=False)
-    leftover = "/tmp/out/run.sdsnap.0123456789abcdef.partial"
-    assert explains_as_self(abs_key=leftover, kind=EntryKind.FILE, classification=added, self_keys=SELF_KEYS)
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [(None, REGULAR), (REGULAR, None), (REGULAR, REGULAR), (None, PLACEHOLDER), (REGULAR, PLACEHOLDER)],
+    ids=["added", "deleted", "changed", "vanished-while-walked", "vanished-in-the-new-walk"],
+)
+def test_a_partial_file_of_a_self_path_is_self(old: FileRecord | None, new: FileRecord | None) -> None:
+    # A run that stopped leaves <output>.<16 hex>.partial beside its output; one that vanished
+    # while it was walked is stored as an error placeholder of kind other.
+    assert explains_as_self(abs_key=LEFTOVER, old=old, new=new, classification=ADDED, self_keys=SELF_KEYS)
 
 
 @pytest.mark.os_agnostic
-@pytest.mark.parametrize("kind", [EntryKind.DIR, EntryKind.SYMLINK])
-def test_a_directory_or_symlink_named_like_a_partial_file_is_not_self(kind: EntryKind) -> None:
-    added = Classification(category=DiffCategory.ADDED, changed=(), noise=False)
-    leftover = "/tmp/out/run.sdsnap.0123456789abcdef.partial"
-    assert not explains_as_self(abs_key=leftover, kind=kind, classification=added, self_keys=SELF_KEYS)
+@pytest.mark.parametrize("kind", [EntryKind.DIR, EntryKind.SYMLINK, EntryKind.OTHER])
+def test_an_entry_named_like_a_partial_file_that_is_no_regular_file_is_not_self(kind: EntryKind) -> None:
+    """A directory, a link, or a FIFO, socket or device (kind other without an error) is someone else's."""
+    assert not explains_as_self(abs_key=LEFTOVER, old=None, new=entry(kind), classification=ADDED, self_keys=SELF_KEYS)
+    assert not explains_as_self(abs_key=LEFTOVER, old=entry(kind), new=None, classification=ADDED, self_keys=SELF_KEYS)
 
 
 @pytest.mark.os_agnostic
-def test_an_error_row_named_like_a_partial_file_is_self() -> None:
-    # A partial file that vanished while it was walked is stored as an error row of kind other.
-    added = Classification(category=DiffCategory.ADDED, changed=(), noise=False)
-    leftover = "/tmp/out/run.sdsnap.0123456789abcdef.partial"
-    assert explains_as_self(abs_key=leftover, kind=EntryKind.OTHER, classification=added, self_keys=SELF_KEYS)
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (DIRECTORY, REGULAR),
+        (REGULAR, DIRECTORY),
+        (entry(EntryKind.OTHER), REGULAR),
+        (DIRECTORY, PLACEHOLDER),
+        (PLACEHOLDER, DIRECTORY),
+    ],
+    ids=["dir-to-file", "file-to-dir", "fifo-to-file", "dir-then-vanished", "vanished-then-dir"],
+)
+def test_a_partial_named_row_with_a_side_that_is_no_regular_file_is_not_self(old: FileRecord, new: FileRecord) -> None:
+    """A row whose kind changed between the snapshots is no partial file of the tool."""
+    type_changed = Classification(category=DiffCategory.TYPE_CHANGED, changed=("kind",), noise=False)
+    error = _metadata("error")
+    assert not explains_as_self(abs_key=LEFTOVER, old=old, new=new, classification=type_changed, self_keys=SELF_KEYS)
+    assert not explains_as_self(abs_key=LEFTOVER, old=old, new=new, classification=error, self_keys=SELF_KEYS)
+
+
+@pytest.mark.os_agnostic
+def test_explaining_a_pair_with_no_side_is_refused() -> None:
+    with pytest.raises(ValueError, match="both sides are missing"):
+        explains_as_self(abs_key=LEFTOVER, old=None, new=None, classification=ADDED, self_keys=SELF_KEYS)
 
 
 @pytest.mark.os_agnostic
@@ -281,8 +317,7 @@ def test_an_error_row_named_like_a_partial_file_is_self() -> None:
     ],
 )
 def test_a_name_that_is_not_a_partial_of_a_self_path_is_not_self(abs_key: str) -> None:
-    added = Classification(category=DiffCategory.ADDED, changed=(), noise=False)
-    assert not explains_as_self(abs_key=abs_key, kind=EntryKind.FILE, classification=added, self_keys=SELF_KEYS)
+    assert not explains_as_self(abs_key=abs_key, old=None, new=REGULAR, classification=ADDED, self_keys=SELF_KEYS)
 
 
 Tally = dict[tuple[DiffCategory, bool, bool], int]

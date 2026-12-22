@@ -372,8 +372,10 @@ that is writing the same output right now. Every name of the form `<output>.<16 
 hex>.partial` in the output's directory is such a file (`domain.paths.partial_owner`), and it
 is sysdelta's own: `diff` reports one as `self`, and `snap` names the ones beside its output in
 a `leftover_partials` warning. `snap` still records one inside a scanned root as a normal row,
-unless it is the run's own current partial file; a directory or symbolic link with such a name
-is no partial file. The written file is
+unless it is the run's own current partial file. Only a regular file can be a partial file
+(for `diff`, also the error row of one that vanished while it was walked): a directory, a
+symbolic link, a FIFO, a socket or a device with such a name is none, and neither is a `diff`
+row whose kind changed between the snapshots. The written file is
 mode 0600 on POSIX. A store on a UNC path (`\\server\share\...`, an administrative share such as
 `\\localhost\C$\...` included), written or read, is opened through `file:////server/share/...`:
 `Path.as_uri()` puts the server in the URI authority, which SQLite refuses (and drops when it is
@@ -489,8 +491,9 @@ Compare snapshot OLD with snapshot NEW and write every difference to a `.sddiff`
 Every difference is stored in one category: `added`, `deleted`, `modified` (content differs,
 mtime too, or the mtime of either side is unknown), `silent` (content differs, mtime known on
 both sides and the same), `metadata`, `type_changed` or `self` (the tool's own output files,
-their partial files `<output>.<16 lowercase hex>.partial` other than a directory or symbolic link
-of that name, and the times of their parent directories). Three groups are hidden
+their partial files `<output>.<16 lowercase hex>.partial` when every side of the row is a
+regular file or the error row of one that vanished while it was walked, and the times of their
+parent directories). Three groups are hidden
 from the summary unless `--include` names them: `noise` (a metadata change of the access time
 alone), `volatile` (cache and temp areas, such as `/tmp/` or `/var/cache/` below a filesystem
 root, or a `.cache` directory anywhere) and `self`. The diff file holds every row whatever
@@ -724,7 +727,9 @@ exists, or that the test replacing it is named below.
   and plan lines 171 and 285-287 pin the snap notices and the `NoticeCode` values. The code
   treats every file named `<output>.<16 lowercase hex>.partial` in the output's directory as a
   file of that output (`domain.paths.partial_owner`): `diff` reports one as `self`
-  (`explains_as_self`, which leaves out a directory or symbolic link of that name), and `snap`
+  (`explains_as_self`, which takes a row of that name as one only when each of its sides is a
+  regular file or an error placeholder, so a directory, link, FIFO, socket or device of that name
+  and a `type_changed` row stay visible), and `snap`
   lists them beside its output after the walk (`SnapshotSink.leftover_partials`, built on
   `adapters.store.connection.other_partials`, which skips a directory or symbolic link) and
   gives one `leftover_partials` warning, right after `output_inside_root`, naming the count of

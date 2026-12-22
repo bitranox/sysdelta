@@ -59,9 +59,11 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   left by a run that was killed or written by a run still in progress, is sysdelta's own file:
   `diff` reports one as `self`, not `added`. `snap` leaves out only its own output and its own
   current partial file (by identity) and records every other such file inside a scanned root as
-  a normal row, so a file someone names like a partial file cannot hide from the snapshot. A
-  directory or symbolic link with such a name is no partial file: it is recorded, descended and
-  diffed like any other entry. `snap` names the partial files beside its output in a
+  a normal row, so a file someone names like a partial file cannot hide from the snapshot. Only
+  a regular file (or the error row of one that vanished while it was walked) can be a partial
+  file: a directory, a symbolic link, a FIFO, a socket or a device with such a name, and a row
+  whose kind changed between the two snapshots (a directory replaced by a file of that name), is
+  recorded, descended and diffed like any other entry and shown by `show`. `snap` names the partial files beside its output in a
   `leftover_partials` warning (the count of all of them and the first three paths) and never
   deletes them, because a partial file another run is still writing looks exactly like a
   leftover. A directory that cannot be searched for them is named in the same warning.

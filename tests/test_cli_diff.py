@@ -287,6 +287,50 @@ def test_a_planted_partial_file_is_recorded_and_self_while_a_partial_named_direc
     assert planted.name in [row["rel_path"] for row in _envelope(with_self)["data"]["rows"]]
 
 
+@pytest.mark.os_posix
+def test_a_fifo_named_like_a_partial_file_is_added_not_self(cli_runner: CliRunner, tree: Path, tmp_path: Path) -> None:
+    """The tool writes a partial file as a regular file, so a FIFO with that name is someone else's."""
+    if sys.platform == "win32":  # narrows os.mkfifo for the type checker; the marker skips it there
+        pytest.skip("Windows has no os.mkfifo")
+    before = tree / "before.sdsnap"
+    _snap(cli_runner, before, "--path", f"t={tree}")
+    fifo = tree / "before.sdsnap.0123456789abcdef.partial"
+    os.mkfifo(fifo)
+    after = tmp_path / "after.sdsnap"
+    _snap(cli_runner, after, "--path", f"t={tree}")
+    output = tmp_path / "out.sddiff"
+
+    result = _diff(cli_runner, str(before), str(after), "-o", str(output), "--json")
+    shown = cli_runner.invoke(cli_mod.cli, ["show", str(output), "--json"], obj=build_testing)
+
+    assert result.exit_code == 0, result.output
+    assert _by_rel_path(output)[fifo.name]["category"] == "added"
+    assert fifo.name in [row["rel_path"] for row in _envelope(shown)["data"]["rows"]]
+
+
+@pytest.mark.os_agnostic
+def test_a_partial_named_directory_replaced_by_a_file_is_type_changed_not_self(
+    cli_runner: CliRunner, tree: Path, tmp_path: Path
+) -> None:
+    """A row whose kind changed between the snapshots is no partial file of the tool."""
+    before = tree / "before.sdsnap"
+    replaced = tree / "before.sdsnap.fedcba9876543210.partial"
+    replaced.mkdir()
+    _snap(cli_runner, before, "--path", f"t={tree}")
+    replaced.rmdir()
+    replaced.write_bytes(b"now a file\n")
+    after = tmp_path / "after.sdsnap"
+    _snap(cli_runner, after, "--path", f"t={tree}")
+    output = tmp_path / "out.sddiff"
+
+    result = _diff(cli_runner, str(before), str(after), "-o", str(output), "--json")
+    shown = cli_runner.invoke(cli_mod.cli, ["show", str(output), "--json"], obj=build_testing)
+
+    assert result.exit_code == 0, result.output
+    assert _by_rel_path(output)[replaced.name]["category"] == "type_changed"
+    assert replaced.name in [row["rel_path"] for row in _envelope(shown)["data"]["rows"]]
+
+
 @pytest.mark.os_agnostic
 def test_include_all_shows_every_group(cli_runner: CliRunner, tree: Path, tmp_path: Path) -> None:
     before = tree / "before.sdsnap"

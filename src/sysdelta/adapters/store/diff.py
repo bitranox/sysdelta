@@ -372,7 +372,9 @@ def _side_values(record: FileRecord | None) -> tuple[object, object, object, obj
     return record.kind.value, record.size, mtime_ns, record.content_hash
 
 
-def _category(pair: _RootPair, classification: Classification, *, path: str, record: FileRecord) -> DiffCategory:
+def _category(
+    pair: _RootPair, classification: Classification, *, path: str, old: FileRecord | None, new: FileRecord | None
+) -> DiffCategory:
     """The stored category: ``self`` when the tool's own writes explain the row.
 
     The row's path and the own paths are compared by :func:`self_key`, so an own file a
@@ -381,7 +383,8 @@ def _category(pair: _RootPair, classification: Classification, *, path: str, rec
     abs_key = self_key(path, case_insensitive=pair.case_insensitive)
     is_self = explains_as_self(
         abs_key=abs_key,
-        kind=record.kind,
+        old=old,
+        new=new,
         classification=classification,
         self_keys=pair.self_keys,
     )
@@ -396,7 +399,7 @@ def _change(pair: _RootPair, key: str, old: FileRecord | None, new: FileRecord |
     record, root = _present(pair, old, new)
     path = display_path(root.os_path, record.rel_path)
     volatile = is_volatile(record.rel_path, root_is_fs_root=is_filesystem_root(root.os_path))
-    category = _category(pair, classification, path=path, record=record)
+    category = _category(pair, classification, path=path, old=old, new=new)
     old_kind, old_size, old_mtime, old_hash = _side_values(old)
     new_kind, new_size, new_mtime, new_hash = _side_values(new)
     values = (
