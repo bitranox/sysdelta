@@ -32,7 +32,7 @@ from sysdelta.domain.enums import EntryKind, HashState
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
 
-    from sysdelta.application.ports import WalkFiles
+    from sysdelta.application.ports import ReportingWalkFiles, WalkFiles
 
     # Static conformance: the adapters satisfy the port they implement.
     _assert_walk_files: WalkFiles = walk_files
@@ -550,3 +550,94 @@ def test_the_walker_reports_nothing_when_called_with_the_pinned_signature(tmp_pa
     items = list(walker(root_of(tmp_path), plan=WalkPlan(one_file_system=True, skip_paths=(str(tmp_path / "x"),))))
 
     assert sorted(item.record.rel_path for item in items) == [".", "mnt"]
+
+
+def _mountinfo_path(path: Path) -> str:
+    """*path* as ``/proc/self/mountinfo`` writes a mount point: space, tab, newline, backslash escaped."""
+    escapes = {"\\": "\\134", " ": "\\040", "\t": "\\011", "\n": "\\012"}
+    return "".join(escapes.get(char, char) for char in str(path))
+
+
+#: A device number no real directory of the test tree has, for the fake pseudo mount.
+_PSEUDO_MINOR = 4242
+
+
+def _walker_with_a_mount_at(mount_point: Path, fs_type: str) -> ReportingWalkFiles:
+    """The real walker, reading a mount table that mounts *fs_type* at *mount_point*.
+
+    The directory at *mount_point* and everything below it are reported on the fake mount's
+    device, as a real mount there would be.
+    """
+    # The tests using it are POSIX-only; Windows has no os.makedev and no mount table.
+    assert sys.platform != "win32"
+    device = os.makedev(0, _PSEUDO_MINOR)
+    table = (
+        "1 0 8:1 / / rw - ext4 /dev/sda1 rw",
+        f"99 1 0:{_PSEUDO_MINOR} / {_mountinfo_path(mount_point)} rw,nosuid - {fs_type} {fs_type} rw",
+    )
+
+    def device_of(path: str, result: os.stat_result) -> int:
+        on_mount = path == str(mount_point) or path.startswith(str(mount_point) + os.sep)
+        return device if on_mount else result.st_dev
+
+    return make_walker(device_of=device_of, mount_table=lambda: table)
+
+
+@pytest.mark.os_posix
+@pytest.mark.parametrize("fs_type", ["proc", "sysfs", "cgroup2", "devpts"])
+def test_a_pseudo_filesystem_below_the_root_is_recorded_but_not_descended(tmp_path: Path, fs_type: str) -> None:
+    make_files(tmp_path, "rootfs/proc/1/status", "rootfs/etc/hostname")
+    rootfs = tmp_path / "rootfs"
+    reported: list[str] = []
+
+    walker = _walker_with_a_mount_at(rootfs / "proc", fs_type)
+    items = list(walker(root_of(rootfs), plan=WalkPlan(), on_boundary=reported.append))
+
+    records = {item.record.rel_path: item.record for item in items}
+    assert records["proc"].kind is EntryKind.DIR
+    assert records["proc"].error is None
+    assert [name for name in records if name.startswith("proc/")] == []
+    assert "etc/hostname" in records
+    assert reported == []
+
+
+@pytest.mark.os_posix
+def test_a_pseudo_filesystem_is_not_announced_under_one_file_system(tmp_path: Path) -> None:
+    make_files(tmp_path, "proc/1/status", "kept.txt")
+    reported: list[str] = []
+
+    walker = _walker_with_a_mount_at(tmp_path / "proc", "proc")
+    items = list(walker(root_of(tmp_path), plan=WalkPlan(one_file_system=True), on_boundary=reported.append))
+
+    assert sorted(item.record.rel_path for item in items) == [".", "kept.txt", "proc"]
+    assert reported == []
+
+
+@pytest.mark.os_posix
+def test_another_filesystem_type_below_the_root_is_still_descended(tmp_path: Path) -> None:
+    make_files(tmp_path, "data/inside.txt")
+
+    walker = _walker_with_a_mount_at(tmp_path / "data", "ext4")
+    records = {item.record.rel_path for item in walker(root_of(tmp_path), plan=WalkPlan())}
+
+    assert "data/inside.txt" in records
+
+
+@pytest.mark.os_posix
+def test_a_root_on_a_pseudo_filesystem_is_walked_below_its_own_mount(tmp_path: Path) -> None:
+    make_files(tmp_path, "proc/1/status")
+
+    walker = _walker_with_a_mount_at(tmp_path / "proc", "proc")
+    records = {item.record.rel_path for item in walker(root_of(tmp_path / "proc"), plan=WalkPlan())}
+
+    assert "1/status" in records
+
+
+@pytest.mark.os_linux
+def test_the_kernel_cgroup_mount_below_a_sys_root_is_recorded_but_not_descended() -> None:
+    if not os.path.ismount("/sys/fs/cgroup"):
+        pytest.skip("no cgroup filesystem is mounted at /sys/fs/cgroup here")
+    records = {item.record.rel_path for item in walk_files(root_of(Path("/sys/fs")), plan=WalkPlan())}
+
+    assert "cgroup" in records
+    assert [name for name in records if name.startswith("cgroup/")] == []

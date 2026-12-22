@@ -11,39 +11,24 @@ from __future__ import annotations
 import ctypes
 import os
 import platform
-import re
 import socket
 import sys
-from typing import TYPE_CHECKING, Final, NamedTuple
+from typing import TYPE_CHECKING, Final
 
 from ...domain.enums import Capability
 from ...domain.paths import absolute_key, default_label
 from ...domain.records import RootInfo
+from .mountinfo import MOUNTINFO_PATH, parse_mount, read_mount_table
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
     from ...domain.enums import SourceKind
 
-#: Path of the mount table of the calling process on Linux.
-MOUNTINFO_PATH: Final = "/proc/self/mountinfo"
-
 #: ``GetDriveTypeW`` result of a fixed (local, non-removable) drive.
 DRIVE_FIXED: Final = 3
 
 _DRIVE_LETTER_COUNT: Final = 26
-# Fields 1 to 6 of a mountinfo line, then the optional fields up to the " - " separator.
-_MOUNTINFO_MOUNT_POINT_FIELD: Final = 4
-# mountinfo writes space, tab, newline and backslash in a path as a three-digit octal escape.
-_OCTAL_ESCAPE_RE: Final = re.compile(r"\\([0-7]{3})")
-_FS_TYPE_SEPARATOR: Final = " - "
-
-
-class _Mount(NamedTuple):
-    """One line of the mount table: where it is mounted and the filesystem type."""
-
-    point: str
-    fs_type: str
 
 
 def absolute_path(path: str) -> str:
@@ -193,14 +178,15 @@ def _has_birth_time(os_path: str) -> bool:
 
 
 def _filesystem_type(os_path: str) -> str | None:
-    """The type of the filesystem holding *os_path* on Linux; None on any failure or other OS."""
+    """The type of the filesystem holding *os_path* on Linux; None on any failure or other OS.
+
+    The path is resolved for this lookup only (the root keeps *os_path* as given): a root given
+    through a symbolic link is walked on the filesystem of the link's target, so its type is
+    the one stored, not the type of the filesystem that holds the link.
+    """
     if sys.platform != "linux":
         return None
-    try:
-        with open(MOUNTINFO_PATH, encoding="utf-8", errors="surrogateescape") as mountinfo:
-            return _longest_mount_type(mountinfo, os_path)
-    except OSError:
-        return None
+    return _longest_mount_type(read_mount_table(), os.path.realpath(os_path))
 
 
 def _longest_mount_type(lines: Iterable[str], os_path: str) -> str | None:
@@ -219,22 +205,12 @@ def _longest_mount_type(lines: Iterable[str], os_path: str) -> str | None:
     best_length = -1
     best_type: str | None = None
     for line in lines:
-        mount = _parse_mount(line)
+        mount = parse_mount(line)
         if mount is None:
             continue
         if len(mount.point) >= best_length and _is_path_prefix(mount.point, os_path):
             best_length, best_type = len(mount.point), mount.fs_type
     return best_type
-
-
-def _parse_mount(line: str) -> _Mount | None:
-    head, separator, tail = line.partition(_FS_TYPE_SEPARATOR)
-    fields = head.split(" ")
-    tail_fields = tail.split(" ")
-    if not separator or len(fields) <= _MOUNTINFO_MOUNT_POINT_FIELD or not tail_fields[0]:
-        return None
-    mount_point = _OCTAL_ESCAPE_RE.sub(lambda match: chr(int(match.group(1), 8)), fields[_MOUNTINFO_MOUNT_POINT_FIELD])
-    return _Mount(point=mount_point, fs_type=tail_fields[0])
 
 
 def _is_path_prefix(mount_point: str, os_path: str) -> bool:

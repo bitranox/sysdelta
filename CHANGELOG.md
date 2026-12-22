@@ -172,6 +172,14 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   the `on_boundary` and `on_self_path` report keywords are optional, and `snap` passes each only
   to a walker that declares it. The built-in walker declares both, with a no-op default, so its
   `mounts_skipped` warning and its extra `self_paths` spellings are unchanged.
+- On Linux `snap` records a pseudo filesystem mounted below any root (proc, sysfs, cgroup2,
+  devpts and the other kernel types listed in the module reference) as one directory row and
+  does not walk into it; a snapshot of a container's root folder walked its `proc` and `sys`
+  mounts. Such a mount is not named in `mounts_skipped`. Under `/` the `/proc`, `/sys`, `/dev`
+  and `/run` paths are still left out entirely.
+- On Linux the `fs_type` of a root given through a symbolic link is the type of the filesystem
+  of its target, which is the one walked; it was the type of the filesystem holding the link.
+  The stored root path stays as given.
 
 ### Changed
 

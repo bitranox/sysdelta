@@ -41,14 +41,15 @@ from ...domain.acl import format_posix_acl
 from ...domain.enums import Capability, EntryKind
 from ...domain.paths import own_name_key, partial_owner, safe_text
 from ...domain.records import FileRecord
-from ...domain.volatile import DEFAULT_EXCLUDE_PATTERNS, PSEUDO_FS_PATTERNS
+from ...domain.volatile import DEFAULT_EXCLUDE_PATTERNS, PSEUDO_FS_PATTERNS, PSEUDO_FS_TYPES
+from .mountinfo import devices_of_types, read_mount_table
 
 if sys.platform != "win32":
     import grp
     import pwd
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Iterator
+    from collections.abc import Callable, Generator, Iterable, Iterator
 
     from ...application.models import WalkPlan
     from ...application.ports import ReportingWalkFiles
@@ -109,6 +110,15 @@ class _SelfFile:
 
 
 @dataclass(frozen=True, slots=True)
+class _Sources:
+    """Where a walk learns devices, directory listings and mounts (see :func:`make_walker`)."""
+
+    device_of: DeviceOf
+    list_directory: ListDirectory
+    mount_table: Callable[[], Iterable[str]]
+
+
+@dataclass(frozen=True, slots=True)
 class _Reports:
     """The callbacks a walk reports through, besides the entries it yields (see ``WalkFiles``)."""
 
@@ -165,7 +175,8 @@ class _Walk:
     parser: IgnoreParser
     device_of: DeviceOf
     list_directory: ListDirectory
-    root_device: int | None
+    root_device: int
+    pseudo_devices: frozenset[int]
     names: _NameCache
     on_boundary: Callable[[str], None]
     on_self_path: Callable[[str, str], None]
@@ -201,10 +212,23 @@ class _Walk:
         return self.parser.match(os.path.join(self.root.os_path, below), is_dir=is_dir)
 
     def descends_into(self, os_path: str, result: os.stat_result) -> bool:
-        """Whether the walk enters the directory at *os_path*; a filesystem boundary is reported."""
+        """Whether the walk enters the directory at *os_path*; a filesystem boundary is reported.
+
+        A directory on a pseudo filesystem other than the root's own (``PSEUDO_FS_TYPES``,
+        known from the mount table) is never entered and not reported: it holds no stored
+        data, so there is nothing to include by giving it as its own root. With
+        ``one_file_system`` any other directory on another device is reported and not entered.
+        """
         if _is_reparse_point(result):
             return False
-        if self.root_device is None or self.device_of(os_path, result) == self.root_device:
+        if not self.pseudo_devices and not self.plan.one_file_system:
+            return True
+        device = self.device_of(os_path, result)
+        if device == self.root_device:
+            return True
+        if device in self.pseudo_devices:
+            return False
+        if not self.plan.one_file_system:
             return True
         self.on_boundary(os_path)
         return False
@@ -219,7 +243,10 @@ def _ignore_self_path(_skip_path: str, _spelled: str) -> None:
 
 
 def make_walker(
-    *, device_of: DeviceOf | None = None, list_directory: ListDirectory | None = None
+    *,
+    device_of: DeviceOf | None = None,
+    list_directory: ListDirectory | None = None,
+    mount_table: Callable[[], Iterable[str]] | None = None,
 ) -> ReportingWalkFiles:
     """Return a walker whose notion of a filesystem boundary comes from *device_of*.
 
@@ -232,6 +259,10 @@ def make_walker(
             and raises :class:`DirectoryChangedError` when the identity differs. A test passes
             its own to fail part-way through a listing, which a real filesystem does not do on
             demand.
+        mount_table: Returns the lines of the Linux mount table, from which the walk learns
+            the devices of pseudo filesystems; the default reads ``/proc/self/mountinfo`` on
+            Linux and returns nothing elsewhere. A test passes its own to place a pseudo mount
+            inside a temporary directory.
 
     Returns:
         A function satisfying the ``WalkFiles`` port that also takes both report keywords.
@@ -240,8 +271,11 @@ def make_walker(
         >>> make_walker(device_of=lambda path, result: 0) is not None
         True
     """
-    chosen: DeviceOf = device_of if device_of is not None else _st_dev
-    lister: ListDirectory = list_directory if list_directory is not None else _scandir
+    sources = _Sources(
+        device_of=device_of if device_of is not None else _st_dev,
+        list_directory=list_directory if list_directory is not None else _scandir,
+        mount_table=mount_table if mount_table is not None else read_mount_table,
+    )
 
     def walk(
         root: RootInfo,
@@ -278,7 +312,7 @@ def make_walker(
             nothing is read before the first item is requested.
         """
         reports = _Reports(on_boundary=on_boundary, on_self_path=on_self_path)
-        return _walk_root(root, plan=plan, device_of=chosen, list_directory=lister, reports=reports)
+        return _walk_root(root, plan=plan, sources=sources, reports=reports)
 
     return walk
 
@@ -287,8 +321,7 @@ def _walk_root(
     root: RootInfo,
     *,
     plan: WalkPlan,
-    device_of: DeviceOf,
-    list_directory: ListDirectory,
+    sources: _Sources,
     reports: _Reports,
 ) -> Iterator[WalkedEntry]:
     try:
@@ -300,9 +333,10 @@ def _walk_root(
         root=root,
         plan=plan,
         parser=_exclude_parser(root, plan),
-        device_of=device_of,
-        list_directory=list_directory,
-        root_device=device_of(root.os_path, result) if plan.one_file_system else None,
+        device_of=sources.device_of,
+        list_directory=sources.list_directory,
+        root_device=sources.device_of(root.os_path, result),
+        pseudo_devices=devices_of_types(sources.mount_table(), PSEUDO_FS_TYPES),
         names=_NameCache(),
         on_boundary=reports.on_boundary,
         on_self_path=reports.on_self_path,

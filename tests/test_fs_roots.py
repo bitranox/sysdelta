@@ -188,3 +188,16 @@ def test_an_output_reached_through_a_symlink_is_inside_the_root_it_resolves_into
 
     assert is_inside_root(str(tmp_path / "link" / "out.sdsnap"), info)
     assert not is_inside_root(str(real / "away" / "out.sdsnap"), info)
+
+
+@pytest.mark.os_linux
+def test_a_root_given_through_a_symlink_reports_the_filesystem_of_its_target(tmp_path: Path) -> None:
+    # /proc is a proc mount on every Linux; the link to it lies on the temporary directory's
+    # filesystem, which is never proc. The stored root path stays the link as given.
+    link = tmp_path / "link"
+    link.symlink_to("/proc", target_is_directory=True)
+
+    info = _describe(link)
+
+    assert info.fs_type == "proc"
+    assert info.os_path == str(link)

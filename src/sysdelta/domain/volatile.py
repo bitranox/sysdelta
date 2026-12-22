@@ -20,6 +20,37 @@ DEFAULT_EXCLUDE_PATTERNS: Final = ("/pagefile.sys", "/hiberfil.sys", "/swapfile.
 #: Applied only to a root whose ``os_path`` is exactly ``"/"``.
 PSEUDO_FS_PATTERNS: Final = ("/proc/", "/sys/", "/dev/", "/run/")
 
+#: Linux filesystem types the walker records as a row but never descends into, below any root.
+#: They are the types the kernel and systemd mount at and below the ``PSEUDO_FS_PATTERNS``
+#: directories: ``/proc`` (proc, binfmt_misc), ``/sys`` (sysfs, cgroup, cgroup2, securityfs,
+#: debugfs, tracefs, pstore, efivarfs, bpf, configfs, fusectl, selinuxfs), ``/dev`` (devtmpfs,
+#: devpts, mqueue, hugetlbfs) and ``/run`` (nsfs, rpc_pipefs). ``tmpfs``, the type of ``/run``
+#: itself, is left out: ``/tmp`` and ``/dev/shm`` hold real files on it.
+PSEUDO_FS_TYPES: Final = frozenset(
+    {
+        "binfmt_misc",
+        "bpf",
+        "cgroup",
+        "cgroup2",
+        "configfs",
+        "debugfs",
+        "devpts",
+        "devtmpfs",
+        "efivarfs",
+        "fusectl",
+        "hugetlbfs",
+        "mqueue",
+        "nsfs",
+        "proc",
+        "pstore",
+        "rpc_pipefs",
+        "securityfs",
+        "selinuxfs",
+        "sysfs",
+        "tracefs",
+    }
+)
+
 #: Volatile only under a filesystem root, so a root chosen inside a temp area is not hidden.
 # ruff S108 and bandit B108 read these as temp-file paths; they are patterns compared with
 # stored relative paths and are never opened.
@@ -67,6 +98,7 @@ def is_volatile(rel_path: str, *, root_is_fs_root: bool) -> bool:
 __all__ = [
     "DEFAULT_EXCLUDE_PATTERNS",
     "PSEUDO_FS_PATTERNS",
+    "PSEUDO_FS_TYPES",
     "VOLATILE_MARKERS",
     "VOLATILE_ROOT_PREFIXES",
     "is_volatile",

@@ -33,6 +33,7 @@ moves or removes a module, a CLI option or a public name.
 - `src/sysdelta/adapters/config/settings.py`  -  The `[snapshot]` and `[diff]` engine settings, validated strictly (`ConfigurationError` with one `<section>.<key>: <reason>` line per problem)
 - `src/sysdelta/adapters/fs/`  -  Filesystem adapters:
   - `__init__.py`  -  Package marker
+  - `mountinfo.py`  -  The Linux mount table: one parser of `/proc/self/mountinfo` lines (mount point, filesystem type, device) that the root description and the walker share
   - `roots.py`  -  `absolute_path`, root description (case sensitivity, filesystem type, capabilities), the system roots and the host facts
   - `walker.py`  -  The scandir walker: one `WalkedEntry` (its `FileRecord` and device) per entry, `.gitignore`-style excludes through igittigitt, never following a symlink or junction below a root, and listing a directory only while its path still names the directory it recorded (`DirectoryChangedError` otherwise)
   - `content.py`  -  The content reader: hash, executable type and kept text of one regular file, read once in chunks, stored only when the open file is the walked entry (same device and inode, `FileReplacedError` otherwise) and its size and mtime match the walk before and after the read (`FileChangedError` otherwise); its text holds at most the walked size, and `ContentReader` gives a read up after the chunk in progress once the run stops (`ReadStoppedError`)
@@ -740,6 +741,29 @@ exists, or that the test replacing it is named below.
   reports each directory it does not descend into because it is another filesystem, and `snap`
   warns once (between `signatures_unavailable` and `entry_errors`). Why: a `--system` snapshot
   otherwise leaves out separate mounts without a word. Seen: one more warning code.
+- **A pseudo filesystem is recorded but not descended below any root.** Plan lines 1025-1026 and
+  Decision 9 apply the pseudo-filesystem rule only to a root that is `/`, by the paths
+  `/proc`, `/sys`, `/dev`, `/run`. On Linux the walker also reads the mount table and never
+  enters a directory whose device is that of a mount of a type in `PSEUDO_FS_TYPES`
+  (`domain/volatile.py`), below any root; the directory itself is a row, and it is not named in
+  `mounts_skipped`, with or without `--one-file-system`, since it holds no stored data to
+  include as its own root. The type set is the one the kernel and systemd mount at and below
+  the four pseudo paths: proc, binfmt_misc, sysfs, cgroup, cgroup2, securityfs, debugfs,
+  tracefs, pstore, efivarfs, bpf, configfs, fusectl, selinuxfs, devtmpfs, devpts, mqueue,
+  hugetlbfs, nsfs, rpc_pipefs; `tmpfs`, the type of `/run`, is left out because `/tmp` and
+  `/dev/shm` hold real files on it. A root that itself lies on such a filesystem is walked on
+  its own device (owner decision, 2026-12-22, Q9: skip pseudo filesystems by type; the temp
+  areas of K30 keep the plan's rule, Decision 12). Why: a snapshot of a container's root
+  folder walked its `proc` and `sys` mounts, thousands of entries that change between any two
+  runs. Seen: such a mount is one row with no children and no warning; elsewhere than Linux
+  nothing changes. The `/` path rules of Decision 9 are unchanged.
+- **The filesystem type of a root given through a symbolic link is that of its target.** Plan
+  lines 969-971 (`fs_type` from the longest mount point that is a path prefix of `os_path`) and
+  Decision 45 (no symbolic link is resolved). `describe_root` resolves the path with
+  `os.path.realpath` for this lookup only; the stored `os_path` stays as given (owner decision,
+  2026-12-22, Q15: resolve for this lookup only). Why: the walk reads the target's filesystem,
+  so the type of the filesystem holding the link described a disk that was not scanned. Seen:
+  `fs_type` of such a root names the target's filesystem.
 - **A walker may declare two optional report keywords.** Plan lines 952-953 pin
   `WalkFiles(root, *, plan)`. The port keeps that signature; a walker may also declare
   `on_boundary(path)` and `on_self_path(skip_path, spelled)` (`ReportingWalkFiles`, the type
@@ -908,10 +932,6 @@ owner decides; the code does what the plan says unless a departure above says ot
   another entry's suffixed key; the plan records both as known limitations.
 - Ctrl+C during a command ends with exit code 1 (`Abort:` on stderr) instead of the 130 of the
   interrupt mapping; the exit path is shared with the CLI template.
-- A root given through a symbolic link reports the type of the filesystem that holds the
-  link, not of its target.
-- A pseudo filesystem mounted below a root other than `/` is descended, and temp areas below
-  such a root (and the macOS temp spellings) are not flagged volatile.
 - One directory snapped once with and once without `--ignore-case` under default labels is
   diffed as two unpaired roots, not refused.
 - The `hidden:` line of `diff` counts the hidden groups whether or not `--include` shows them.
