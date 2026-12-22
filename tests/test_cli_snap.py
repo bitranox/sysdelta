@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import errno
 import functools
+import hashlib
 import json
 import os
 import sqlite3
@@ -22,19 +23,26 @@ from sysdelta.adapters.cli.main import main
 from sysdelta.adapters.fs.content import read_content
 from sysdelta.adapters.fs.roots import absolute_path, describe_root, host_facts, is_inside_root
 from sysdelta.adapters.fs.walker import make_walker
+from sysdelta.adapters.store.diff import diff_snapshots
 from sysdelta.adapters.store.snapshot import create_snapshot, open_snapshot
+from sysdelta.application.models import DiffRequest
 from sysdelta.application.snapshot import SnapshotPorts, take_snapshot
 from sysdelta.composition import AppServices, build_production, build_testing
 from sysdelta.domain.enums import HashState, SourceKind
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator
+    from collections.abc import Callable, Generator, Iterator
 
     from click.testing import CliRunner, Result
 
-    from sysdelta.domain.records import FileRecord, SnapshotMeta
+    from sysdelta.application.models import WalkPlan
+    from sysdelta.application.ports import WalkFiles
+    from sysdelta.domain.records import FileRecord, RootInfo, SnapshotMeta
 
 DIGEST_LENGTHS = {"sha256": 64, "xxh3": 32, "blake3": 64}
+
+#: 2023-11-14T22:13:20Z in nanoseconds: a fixed mtime well before any write a test makes.
+_OLD_MTIME_NS = 1_700_000_000 * 1_000_000_000
 
 
 @pytest.fixture
@@ -624,3 +632,101 @@ def test_an_output_spelled_through_a_symlink_into_the_root_warns_and_is_not_reco
     assert _codes(result) == ["output_inside_root"]
     records = _records(output)
     assert [name for name in records if name.startswith("out.sdsnap")] == []
+
+
+def _walker_acting_after(rel_path: str, action: Callable[[], None]) -> WalkFiles:
+    """The real walker, running *action* once it has described *rel_path* and before the row is read.
+
+    The use case reads a file only after the walker has handed its row over, so a change made
+    here is the race of a live filesystem between the walker's ``lstat`` and the content read,
+    made exact.
+    """
+    inner = make_walker()
+
+    def walk(root: RootInfo, *, plan: WalkPlan, on_boundary: Callable[[str], None]) -> Iterator[tuple[str, FileRecord]]:
+        for os_path, record in inner(root, plan=plan, on_boundary=on_boundary):
+            if record.rel_path == rel_path:
+                action()
+            yield os_path, record
+
+    return walk
+
+
+def _services_walking_with(walker: WalkFiles) -> AppServices:
+    ports = SnapshotPorts(
+        describe_root=describe_root,
+        walk_files=walker,
+        read_content=read_content,
+        create_snapshot=create_snapshot,
+        host_facts=host_facts,
+        is_inside_root=is_inside_root,
+    )
+    return dataclasses.replace(build_testing(), take_snapshot=functools.partial(take_snapshot, ports=ports))
+
+
+def _categories_by_rel_path(diff: Path) -> dict[str, str]:
+    connection = sqlite3.connect(diff.as_uri() + "?mode=ro", uri=True)
+    try:
+        rows: dict[str, str] = dict(connection.execute("SELECT rel_path, category FROM changes"))
+        return rows
+    finally:
+        connection.close()
+
+
+@pytest.mark.os_agnostic
+def test_a_file_appended_to_between_the_walk_and_the_read_is_not_reported_silent(
+    cli_runner: CliRunner, tmp_path: Path
+) -> None:
+    root = tmp_path / "t"
+    root.mkdir()
+    log = root / "app.log"
+    log.write_bytes(b"x" * 64)
+    os.utime(log, ns=(_OLD_MTIME_NS, _OLD_MTIME_NS))
+    first, second, diff = tmp_path / "1.sdsnap", tmp_path / "2.sdsnap", tmp_path / "1-2.sddiff"
+    assert _snap(cli_runner, "-o", str(first), "--path", str(root)).exit_code == 0
+
+    def append() -> None:
+        with log.open("ab") as out:
+            out.write(b"y" * 16)
+
+    services = _services_walking_with(_walker_acting_after("app.log", append))
+    result = _snap(cli_runner, "-o", str(second), "--path", str(root), obj=lambda: services)
+    assert result.exit_code == 0, result.output
+    diff_snapshots(DiffRequest(old=first, new=second, output=diff, tool_version="0.0.0"))
+
+    categories = _categories_by_rel_path(diff)
+    assert categories.get("app.log") != "silent", categories
+    record = _records(second)["app.log"]
+    assert (record.hash_state, record.error, record.content_hash) == (HashState.ERROR, "FileChangedError", None)
+
+
+@pytest.mark.os_posix
+def test_a_parent_swapped_for_a_symlink_before_the_read_does_not_hash_the_file_behind_it(
+    cli_runner: CliRunner, tmp_path: Path, output: Path
+) -> None:
+    # Creating a symlink on Windows needs a privilege a test cannot assume. The file outside
+    # has the same size and mtime as the one recorded, so only its identity tells them apart.
+    root = tmp_path / "t"
+    (root / "sub").mkdir(parents=True)
+    inside = root / "sub" / "f.txt"
+    inside.write_bytes(b"inside\n")
+    elsewhere = tmp_path / "outside"
+    elsewhere.mkdir()
+    secret = b"secret\n"
+    (elsewhere / "f.txt").write_bytes(secret)
+    for path in (inside, elsewhere / "f.txt"):
+        os.utime(path, ns=(_OLD_MTIME_NS, _OLD_MTIME_NS))
+
+    def swap_parent() -> None:
+        (root / "sub").rename(tmp_path / "moved-away")
+        (root / "sub").symlink_to(elsewhere, target_is_directory=True)
+
+    services = _services_walking_with(_walker_acting_after("sub/f.txt", swap_parent))
+    args = ("-o", str(output), "--path", str(root), "--keep-text-under", "1024")
+    result = _snap(cli_runner, *args, obj=lambda: services)
+    assert result.exit_code == 0, result.output
+
+    record = _records(output)["sub/f.txt"]
+    assert record.content_hash != hashlib.sha256(secret).hexdigest()
+    assert (record.hash_state, record.error, record.content_hash) == (HashState.ERROR, "FileReplacedError", None)
+    assert _stored_texts(output)["sub/f.txt"] is None

@@ -13,6 +13,16 @@ follows a symlink where the OS offers ``O_NOFOLLOW``, and on POSIX it does not b
 swapped for a FIFO or a device after the walker saw a regular file is refused after ``fstat``
 as :class:`NotRegularFileError` before a single byte is read.
 
+The content is stored only for the entry the walker described. The file is opened by path after
+the walk, so the path may by then name another file (a parent directory swapped for a symlink,
+another file moved onto the name), or the file may have been written since. The open
+descriptor's ``fstat`` is therefore compared with the walker's record before the read: another
+inode is :class:`FileReplacedError`, another size or modification time
+:class:`FileChangedError`. After the read the size and modification time are compared with
+those before it, so a write during the read is :class:`FileChangedError` too. Either way the row
+becomes an error row: its hash would otherwise sit beside the walk's old size and time, and the
+next diff would call the file "silent" (content changed, modification time kept).
+
 Example:
     >>> from sysdelta.application.models import ContentPlan
     >>> from sysdelta.domain.enums import EntryKind
@@ -24,6 +34,7 @@ Example:
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
 import stat
@@ -37,6 +48,7 @@ import xxhash
 
 from ...domain.enums import EntryKind, HashAlgorithm, HashState
 from ...domain.exetype import EXE_HEAD_BYTES, detect_exe_type
+from ...domain.records import stored_time_ns
 
 if TYPE_CHECKING:
     from collections.abc import Buffer
@@ -48,6 +60,22 @@ if TYPE_CHECKING:
 
 class NotRegularFileError(OSError):
     """The path no longer names a regular file when it is opened for reading."""
+
+
+class FileReplacedError(OSError):
+    """The path names another file (another inode) than the entry the walker described.
+
+    Its content is not the entry's: a parent directory swapped for a symlink would otherwise
+    have a file outside the root hashed, and kept as text, under the inside row.
+    """
+
+
+class FileChangedError(OSError):
+    """The file's size or modification time is not the walked one, before or after the read.
+
+    It was written after the walker's ``lstat`` or while it was read, so the bytes read do not
+    belong to the size and time the row holds.
+    """
 
 
 class _Hasher(Protocol):
@@ -115,8 +143,8 @@ def _open_flags() -> int:
     return flags
 
 
-def _open_regular(path: str) -> int:
-    """Open ``path`` for reading and return the descriptor; refuse anything but a regular file."""
+def _open_regular(path: str) -> tuple[int, os.stat_result]:
+    """Open ``path`` for reading; return the descriptor and its ``fstat``, refusing all but a regular file."""
     flags = _open_flags()
     try:
         fd = os.open(path, flags)
@@ -126,14 +154,46 @@ def _open_regular(path: str) -> int:
         # O_NOATIME is allowed only to the file's owner (or CAP_FOWNER); retry without it once.
         fd = os.open(path, flags & ~os.O_NOATIME)
     try:
-        mode = os.fstat(fd).st_mode
+        result = os.fstat(fd)
     except OSError:
         os.close(fd)
         raise
-    if not stat.S_ISREG(mode):
+    if not stat.S_ISREG(result.st_mode):
         os.close(fd)
         raise NotRegularFileError(f"not a regular file: {path!r}")
-    return fd
+    return fd, result
+
+
+def _require_walked(path: str, result: os.stat_result, record: FileRecord) -> None:
+    """Refuse a descriptor that is not the walked entry, or whose size or mtime moved since the walk.
+
+    A field the record does not carry (None) is not compared: a record without ``file_id`` makes
+    no claim about identity, and an mtime outside 64 bits was recorded as None. The walker sets
+    all three for every regular file. The device is not compared: the record holds only the
+    inode, so an inode of the same number on another filesystem, with the walked size and
+    mtime, is not told apart.
+
+    Raises:
+        FileReplacedError: The inode is not the record's ``file_id``.
+        FileChangedError: The size or the modification time is not the record's.
+    """
+    if record.file_id is not None and str(result.st_ino) != record.file_id:
+        raise FileReplacedError(errno.ESTALE, "another file than the walked one is at the path", path)
+    size_moved = record.size is not None and result.st_size != record.size
+    mtime_moved = record.mtime_ns is not None and stored_time_ns(result.st_mtime_ns) != record.mtime_ns
+    if size_moved or mtime_moved:
+        raise FileChangedError(errno.ESTALE, "file changed since it was walked", path)
+
+
+def _require_unchanged_by_read(path: str, fd: int, before: os.stat_result) -> None:
+    """Refuse a read during which the file's size or modification time changed.
+
+    Raises:
+        FileChangedError: ``fstat`` after the read differs from ``before`` in size or mtime.
+    """
+    after = os.fstat(fd)
+    if (after.st_size, after.st_mtime_ns) != (before.st_size, before.st_mtime_ns):
+        raise FileChangedError(errno.ESTALE, "file changed while it was read", path)
 
 
 def _read_head(fd: int) -> bytes:
@@ -161,8 +221,8 @@ def _decode_kept(data: bytearray | None) -> str | None:
 def _keep(kept: bytearray | None, data: memoryview, *, keep_under: int | None) -> bytearray | None:
     """Append ``data`` to ``kept`` in place while the total stays below ``keep_under`` bytes.
 
-    The file may have grown since the walk measured it: once the total reaches the limit the
-    collected bytes are dropped and nothing is kept.
+    The file may grow while it is read: once the total reaches the limit the collected bytes
+    are dropped, so memory stays bounded until the check after the read refuses the row.
     """
     if kept is None or keep_under is None or len(kept) + len(data) >= keep_under:
         return None
@@ -186,16 +246,26 @@ def _read_all(fd: int, *, hasher: _Hasher | None, keep_under: int | None, chunk_
     return _Content(head=bytes(head), content_hash=content_hash, text=_decode_kept(kept))
 
 
-def _read_file(path: str, *, size: int, plan: ContentPlan, hash_state: HashState) -> _Content:
-    """Open and read the file as far as ``hash_state`` and the text option need it."""
+def _read_file(path: str, record: FileRecord, *, size: int, plan: ContentPlan, hash_state: HashState) -> _Content:
+    """Open and read the walked file as far as ``hash_state`` and the text option need it.
+
+    Raises:
+        FileReplacedError: The path names another file than ``record``.
+        FileChangedError: The file was written after the walk or during the read.
+        OSError: The file cannot be opened or read.
+    """
     hasher = _new_hasher(plan.algorithm) if hash_state is HashState.HASHED else None
     keep_text = plan.keep_text_under is not None and size < plan.keep_text_under
     keep_under = plan.keep_text_under if keep_text and hash_state is not HashState.SKIPPED_SIZE else None
-    fd = _open_regular(path)
+    fd, before = _open_regular(path)
     try:
+        _require_walked(path, before, record)
         if hasher is None and keep_under is None:
-            return _Content(head=_read_head(fd), content_hash=None, text=None)
-        return _read_all(fd, hasher=hasher, keep_under=keep_under, chunk_bytes=plan.chunk_bytes)
+            content = _Content(head=_read_head(fd), content_hash=None, text=None)
+        else:
+            content = _read_all(fd, hasher=hasher, keep_under=keep_under, chunk_bytes=plan.chunk_bytes)
+        _require_unchanged_by_read(path, fd, before)
+        return content
     finally:
         os.close(fd)
 
@@ -221,7 +291,10 @@ def read_content(path: str, record: FileRecord, *, plan: ContentPlan) -> FileRec
         ``record`` itself when it is not a regular file or already carries an error. Otherwise
         a copy with ``exe_type``, ``hash_state``, ``content_hash`` and ``text_content`` set;
         when the file cannot be opened or read, ``hash_state`` is ``ERROR``, ``error`` names
-        the exception class and no hash or text is set. It never raises ``OSError``.
+        the exception class and no hash or text is set. It never raises ``OSError``. A path
+        that names another inode than ``record.file_id`` gives the error
+        ``FileReplacedError``; a size or modification time other than the record's, at the
+        open or after the read, gives ``FileChangedError``.
 
     Example:
         >>> from sysdelta.application.models import ContentPlan
@@ -237,7 +310,7 @@ def read_content(path: str, record: FileRecord, *, plan: ContentPlan) -> FileRec
     size = record.size if record.size is not None else 0
     hash_state = _planned_state(size, plan)
     try:
-        content = _read_file(path, size=size, plan=plan, hash_state=hash_state)
+        content = _read_file(path, record, size=size, plan=plan, hash_state=hash_state)
     except OSError as exc:
         return replace(
             record, hash_state=HashState.ERROR, error=type(exc).__name__, content_hash=None, text_content=None
@@ -255,4 +328,4 @@ if TYPE_CHECKING:
     _assert_read_content: ReadContent = read_content
 
 
-__all__ = ["NotRegularFileError", "read_content"]
+__all__ = ["FileChangedError", "FileReplacedError", "NotRegularFileError", "read_content"]

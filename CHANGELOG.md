@@ -54,6 +54,13 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   else or by another directory moved into its place, keeps its recorded row with the error
   `DirectoryChangedError`, and the replacement's entries are not listed under it. On POSIX the
   check and the listing go through one open directory handle.
+- `snap` stores a file's hash and kept text only when the file it read is the entry the walk
+  recorded. A file written after the walk described it, or while it was read (another size or
+  modification time), gets the error `FileChangedError`; a path that names another file by then
+  (another inode, as when a parent directory was swapped for a symlink to somewhere else) gets
+  `FileReplacedError`. Such a row holds no hash and no text, so a file written during the
+  snapshot is no longer reported `silent` by the next diff, and a file outside the root is no
+  longer hashed under an inside row.
 - `diff` warns with `options_differ` when the two snapshots were taken with different options
   (hash algorithm, `--exclude`, `--one-file-system`, ...), naming them, before any
   `unpaired_root` warning: an entry one snapshot left out and the other recorded then shows as

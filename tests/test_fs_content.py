@@ -17,7 +17,7 @@ import xxhash
 from sysdelta.adapters.fs.content import read_content
 from sysdelta.application.models import ContentPlan
 from sysdelta.domain.enums import EntryKind, ExeType, HashAlgorithm, HashState
-from sysdelta.domain.records import FileRecord
+from sysdelta.domain.records import FileRecord, stored_time_ns
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -29,7 +29,14 @@ def _record_for(path: Path) -> FileRecord:
     """A FILE record for *path* as the walker would build it from ``os.lstat``."""
     info = os.lstat(path)
     kind = EntryKind.FILE if stat.S_ISREG(info.st_mode) else EntryKind.OTHER
-    return FileRecord(rel_path=path.name, kind=kind, size=info.st_size, mode=info.st_mode)
+    return FileRecord(
+        rel_path=path.name,
+        kind=kind,
+        size=info.st_size,
+        mode=info.st_mode,
+        file_id=str(info.st_ino),
+        mtime_ns=stored_time_ns(info.st_mtime_ns),
+    )
 
 
 def _write(path: Path, data: bytes) -> Path:
@@ -140,7 +147,8 @@ def test_a_file_that_grew_to_the_limit_since_the_walk_is_not_kept(tmp_path: Path
     walked = FileRecord(rel_path="grew.txt", kind=EntryKind.FILE, size=3)
     record = read_content(str(path), walked, plan=ContentPlan(keep_text_under=len(data)))
     assert record.text_content is None
-    assert record.content_hash == hashlib.sha256(data).hexdigest()
+    # Its size is no longer the walked one, so no hash is stored beside the walk's size either.
+    assert (record.hash_state, record.error, record.content_hash) == (HashState.ERROR, "FileChangedError", None)
 
 
 @pytest.mark.os_agnostic
@@ -199,6 +207,83 @@ def test_a_fifo_swapped_in_after_the_walk_returns_promptly_as_an_error(tmp_path:
     assert time.monotonic() - started < 5
     assert result.hash_state is HashState.ERROR
     assert result.error == "NotRegularFileError"
+    assert result.content_hash is None
+
+
+@pytest.mark.os_agnostic
+def test_a_file_appended_to_since_the_walk_becomes_an_error_row(tmp_path: Path) -> None:
+    # Stored as HASHED, the new hash would sit beside the walk's old size and mtime, and the
+    # next diff would call the file "silent": content changed, mtime kept.
+    path = _write(tmp_path / "app.log", b"first line\n")
+    record = _record_for(path)
+    with path.open("ab") as log:
+        log.write(b"second line\n")
+    result = read_content(str(path), record, plan=ContentPlan(keep_text_under=1024))
+    assert result.hash_state is HashState.ERROR
+    assert result.error == "FileChangedError"
+    assert (result.content_hash, result.text_content, result.size) == (None, None, record.size)
+
+
+@pytest.mark.os_agnostic
+def test_a_file_rewritten_with_the_same_size_since_the_walk_becomes_an_error_row(tmp_path: Path) -> None:
+    path = _write(tmp_path / "conf.ini", b"mode=old\n")
+    os.utime(path, ns=(_ONE_DAY_NS, _ONE_DAY_NS))
+    record = _record_for(path)
+    path.write_bytes(b"mode=new\n")
+    os.utime(path, ns=(2 * _ONE_DAY_NS, 2 * _ONE_DAY_NS))
+    result = read_content(str(path), record, plan=ContentPlan())
+    assert result.hash_state is HashState.ERROR
+    assert result.error == "FileChangedError"
+    assert result.content_hash is None
+
+
+@pytest.mark.os_agnostic
+def test_another_file_moved_onto_the_path_becomes_an_error_row(tmp_path: Path) -> None:
+    # Same size and same mtime: only the identity tells the two files apart. The first file is
+    # kept under another name, so the new one cannot reuse its inode.
+    path = _write(tmp_path / "f.txt", b"inside\n")
+    os.utime(path, ns=(_ONE_DAY_NS, _ONE_DAY_NS))
+    record = _record_for(path)
+    path.rename(tmp_path / "kept-aside.txt")
+    other = _write(tmp_path / "other.txt", b"outside")
+    os.utime(other, ns=(_ONE_DAY_NS, _ONE_DAY_NS))
+    other.rename(path)
+    result = read_content(str(path), record, plan=ContentPlan(keep_text_under=1024))
+    assert result.hash_state is HashState.ERROR
+    assert result.error == "FileReplacedError"
+    assert (result.content_hash, result.text_content) == (None, None)
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("reader", "plan"),
+    [("readinto", ContentPlan(chunk_bytes=4096)), ("read", ContentPlan(algorithm=HashAlgorithm.NONE))],
+    ids=["hashed", "head-only"],
+)
+def test_a_file_written_while_it_is_read_becomes_an_error_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reader: str, plan: ContentPlan
+) -> None:
+    # The OS read is the one place a write can land between the open and the end of the read,
+    # so the write is made there, once, after the first piece came back.
+    path = _write(tmp_path / "db.bin", _varied_bytes(10_000))
+    os.utime(path, ns=(_ONE_DAY_NS, _ONE_DAY_NS))
+    record = _record_for(path)
+    original = getattr(os, reader)
+    written: list[bool] = []
+
+    def read_then_write(fd: int, target: object) -> object:
+        piece = original(fd, target)
+        if not written:
+            written.append(True)
+            with path.open("ab") as out:
+                out.write(b"appended while read\n")
+        return piece
+
+    monkeypatch.setattr(os, reader, read_then_write)
+    result = read_content(str(path), record, plan=plan)
+    assert written == [True]
+    assert result.hash_state is HashState.ERROR
+    assert result.error == "FileChangedError"
     assert result.content_hash is None
 
 

@@ -35,7 +35,7 @@ moves or removes a module, a CLI option or a public name.
   - `__init__.py`  -  Package marker
   - `roots.py`  -  `absolute_path`, root description (case sensitivity, filesystem type, capabilities), the system roots and the host facts
   - `walker.py`  -  The scandir walker: one `FileRecord` per entry, `.gitignore`-style excludes through igittigitt, never following a symlink or junction below a root, and listing a directory only while its path still names the directory it recorded (`DirectoryChangedError` otherwise)
-  - `content.py`  -  The content reader: hash, executable type and kept text of one regular file, read once in chunks
+  - `content.py`  -  The content reader: hash, executable type and kept text of one regular file, read once in chunks, stored only when the open file is the walked entry (same inode, `FileReplacedError` otherwise) and its size and mtime match the walk before and after the read (`FileChangedError` otherwise)
 - `src/sysdelta/adapters/store/`  -  SQLite stores:
   - `__init__.py`  -  Package marker
   - `connection.py`  -  The only place that opens SQLite: connection helpers, error mapping (`store_error`), output preparation, the 0600 file mode, the partial-file lifecycle every writer shares (`write_via_partial`, `create_store`, `put_in_place`, `discard_partial`) and the output-is-an-input refusal (`refuse_output_among`)
@@ -374,7 +374,10 @@ ignores case there and has no switch for it.
 Content is read by `[snapshot] hash_workers` threads, with at most twice that many files read
 ahead, and fewer when the files read ahead could keep more than 64 MiB of text together; on
 Linux a file is opened with
-`O_NOATIME` where the kernel allows it, so reading it does not change its access time. Entries
+`O_NOATIME` where the kernel allows it, so reading it does not change its access time. A file
+is hashed only while it is the entry the walk recorded: the open file must have the recorded
+inode (else the error `FileReplacedError`) and the recorded size and mtime, at the open and
+after the read (else `FileChangedError`); such a row holds no hash and no text. Entries
 are written in batches of `[snapshot] batch_rows`, and a batch is also written once its kept
 text reaches 64 MiB, whichever comes first.
 
