@@ -18,8 +18,10 @@ from typing import Final
 LABEL_PATTERN: Final = r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$"
 
 _LABEL_RE: Final = re.compile(LABEL_PATTERN)
-# fullmatch, not match with "$": "$" also matches before a trailing newline.
-_SIZE_RE: Final = re.compile(r"([0-9]+)([KMG]?)", re.IGNORECASE)
+# fullmatch, not match with "$": "$" also matches before a trailing newline. re.ASCII keeps
+# IGNORECASE to ASCII case pairs: without it U+212A KELVIN SIGN matches "k", and the suffix
+# lookup below has no entry for it.
+_SIZE_RE: Final = re.compile(r"([0-9]+)([KMG]?)", re.IGNORECASE | re.ASCII)
 _DRIVE_ROOT_RE: Final = re.compile(r"^[A-Za-z]:[\\/]?$")
 _SIZE_FACTORS: Final = {"": 1, "K": 1024, "M": 1024**2, "G": 1024**3}
 # C0 controls, DEL and C1 controls: the characters that can drive a terminal.
@@ -184,8 +186,9 @@ def display_path(os_path: str, rel_path: str) -> str:
 def parse_size(text: str) -> int:
     """Parse a byte size such as ``"10k"`` or ``"1M"``.
 
-    Accepts ASCII digits with an optional ``K``, ``M`` or ``G`` suffix (either case), which
-    multiply by 1024, 1024**2 and 1024**3. Nothing else, not even surrounding whitespace.
+    Accepts ASCII digits with an optional ASCII ``K``, ``M`` or ``G`` suffix (either case), which
+    multiply by 1024, 1024**2 and 1024**3. Nothing else, not even surrounding whitespace or a
+    character that only Unicode case folding turns into one of the suffixes (U+212A KELVIN SIGN).
 
     Args:
         text: The size as written in configuration or on the command line.

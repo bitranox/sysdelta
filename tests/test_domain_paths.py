@@ -133,6 +133,14 @@ def test_parse_size_refuses(text: str) -> None:
 
 
 @pytest.mark.os_agnostic
+def test_parse_size_refuses_the_kelvin_sign_that_unicode_case_folding_turns_into_k() -> None:
+    """U+212A KELVIN SIGN matches ``k`` case-insensitively without ``re.ASCII``; it is no K suffix."""
+    text = "1" + chr(0x212A)
+    with pytest.raises(ValueError, match=re.escape(repr(text))):
+        parse_size(text)
+
+
+@pytest.mark.os_agnostic
 def test_label_pattern_is_the_pinned_pattern() -> None:
     assert LABEL_PATTERN == r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$"
 

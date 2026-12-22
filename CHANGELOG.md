@@ -111,6 +111,12 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   code 141 and writes nothing to stderr. It printed `Error: [Errno 32] Broken pipe` and
   "Exception ignored while flushing sys.stdout" and ended with exit code 120, also for a
   command whose whole output fit in the stream buffer (`sysdelta info`, `--help`).
+- `snap --max-hash-size` and `--keep-text-under` refuse a size whose suffix is U+212A KELVIN
+  SIGN (`1` followed by it) as a usage error (exit 2) naming the option. It matched `k` under
+  Unicode case folding and then failed with an uncaught `KeyError` (exit 1 and a traceback).
+- `ContentPlan` refuses a `chunk_bytes` below 1 with `ValueError`; a read of 0 bytes returns
+  nothing, so every file would have been hashed as if it were empty. The `[snapshot]`
+  `read_chunk_bytes` setting already refused such values, so only library use could reach it.
 
 ### Changed
 

@@ -405,6 +405,20 @@ def test_a_bad_size_is_a_usage_error(cli_runner: CliRunner, tree: Path, output: 
 
 
 @pytest.mark.os_agnostic
+@pytest.mark.parametrize("option", ["--max-hash-size", "--keep-text-under"])
+def test_a_kelvin_sign_size_suffix_is_a_usage_error(
+    cli_runner: CliRunner, tree: Path, output: Path, option: str
+) -> None:
+    """U+212A KELVIN SIGN is not the K suffix: exit 2 naming the option, never a traceback."""
+    result = _snap(cli_runner, "-o", str(output), "--path", str(tree), option, "1" + chr(0x212A))
+
+    assert result.exit_code == 2
+    assert option in flat(result.stderr)
+    assert "invalid size" in flat(result.stderr)
+    assert not output.exists()
+
+
+@pytest.mark.os_agnostic
 def test_keep_text_under_is_capped(cli_runner: CliRunner, tree: Path, output: Path) -> None:
     result = _snap(cli_runner, "-o", str(output), "--path", str(tree), "--keep-text-under", "17M")
 

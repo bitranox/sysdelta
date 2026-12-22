@@ -103,17 +103,30 @@ class ContentPlan:
         keep_text_under: Keep the content of a file smaller than this many bytes as text when it
             is valid UTF-8 without a NUL character; None keeps nothing. At most
             :data:`KEEP_TEXT_MAX_BYTES`.
-        chunk_bytes: How many bytes one read takes.
+        chunk_bytes: How many bytes one read takes; at least 1.
+
+    Raises:
+        ValueError: ``chunk_bytes`` is below 1. A read of 0 bytes returns nothing, so every file
+            would be hashed as if it were empty.
 
     Example:
         >>> ContentPlan().algorithm.value, ContentPlan().chunk_bytes
         ('sha256', 1048576)
+        >>> ContentPlan(chunk_bytes=0)
+        Traceback (most recent call last):
+        ...
+        ValueError: chunk_bytes must be at least 1, got 0
     """
 
     algorithm: HashAlgorithm = HashAlgorithm.SHA256
     max_hash_size: int | None = None
     keep_text_under: int | None = None
     chunk_bytes: int = 1048576
+
+    def __post_init__(self) -> None:
+        if self.chunk_bytes < 1:
+            msg = f"chunk_bytes must be at least 1, got {self.chunk_bytes}"
+            raise ValueError(msg)
 
     def kept_text_limit(self, size: int | None) -> int | None:
         """The most bytes of text a file walked at ``size`` bytes may keep; None when it keeps none.

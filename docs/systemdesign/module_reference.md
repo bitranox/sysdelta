@@ -91,6 +91,7 @@ moves or removes a module, a CLI option or a public name.
 - `tests/snapshot_factory.py`  -  Builds `.sdsnap` files with exactly the records a test states, through the production writer
 - `tests/rss_probe.py`  -  Measures the peak resident memory of one command in a child process
 - `tests/toml_files.py`  -  Reads a TOML file in the tests, on every interpreter the CI matrix runs
+- `tests/test_application_models.py`  -  Checks the application data classes make on the values they are built with
 - `tests/test_behaviors.py`  -  Domain function tests
 - `tests/test_cache_effectiveness.py`  -  Configuration loading returns consistent (cached) results
 - `tests/test_cli_config.py`  -  `config`, `config-deploy`, `config-generate-examples` commands
@@ -380,8 +381,9 @@ size 0) keeps no text. A file that is not hashed is read only as far as its text
 | `--force`                             | Replace an existing snapshot file                                                          |
 | `--json`                              | Print one JSON document instead of text                                                    |
 
-Exactly one of `--path` and `--system` is required. A SIZE is digits with an optional `K`, `M` or
-`G` suffix (powers of 1024). A root's label is the text before the first `=` when it matches
+Exactly one of `--path` and `--system` is required. A SIZE is ASCII digits with an optional
+ASCII `K`, `M` or `G` suffix in either case (powers of 1024); anything else, U+212A KELVIN SIGN
+included, is a usage error naming the option. A root's label is the text before the first `=` when it matches
 `[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}`, else the root's absolute path (with `/` separators,
 case-folded on a case-insensitive root); two roots with one label are a
 usage error. `diff` pairs roots by label, so give a root the same label in both snapshots.
