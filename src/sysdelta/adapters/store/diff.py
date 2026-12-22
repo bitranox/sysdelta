@@ -27,7 +27,7 @@ from ...application.models import DiffResult, DiffRootSummary, Notice
 from ...domain.classify import classify_pair, explains_as_self
 from ...domain.enums import DiffCategory, EntryKind, EntrySetOption, HashAlgorithm, NoticeCode
 from ...domain.errors import RootMismatchError
-from ...domain.paths import absolute_key, display_path, is_filesystem_root, safe_text
+from ...domain.paths import display_path, is_filesystem_root, safe_text, self_key
 from ...domain.records import differing_entry_set_options
 from ...domain.volatile import is_volatile
 from .connection import bindable, create_store, prepare_output, refuse_output_among, store_error, write_via_partial
@@ -197,7 +197,7 @@ def _pair_root(
         comparable=comparable,
         hashes_comparable=hashes_comparable,
         not_comparable=not_comparable,
-        self_keys=frozenset(absolute_key(path, case_insensitive=case_insensitive) for path in self_paths),
+        self_keys=frozenset(self_key(path, case_insensitive=case_insensitive) for path in self_paths),
     )
 
 
@@ -335,8 +335,12 @@ def _side_values(record: FileRecord | None) -> tuple[object, object, object, obj
 
 
 def _category(pair: _RootPair, classification: Classification, *, path: str, record: FileRecord) -> DiffCategory:
-    """The stored category: ``self`` when the tool's own writes explain the row."""
-    abs_key = absolute_key(path, case_insensitive=pair.case_insensitive)
+    """The stored category: ``self`` when the tool's own writes explain the row.
+
+    The row's path and the own paths are compared by :func:`self_key`, so an own file a
+    filesystem lists in another Unicode form still matches; the pairing of entries stays exact.
+    """
+    abs_key = self_key(path, case_insensitive=pair.case_insensitive)
     is_self = explains_as_self(
         abs_key=abs_key,
         is_dir=record.kind is EntryKind.DIR,

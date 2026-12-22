@@ -155,10 +155,10 @@ def explains_as_self(*, abs_key: str, is_dir: bool, classification: Classificati
     file into a directory changes exactly those.
 
     Args:
-        abs_key: The entry's absolute key (see :func:`~sysdelta.domain.paths.absolute_key`).
+        abs_key: The entry's key (see :func:`~sysdelta.domain.paths.self_key`).
         is_dir: Whether the entry is a directory.
         classification: The entry's classification.
-        self_keys: The absolute keys of the files the tool wrote.
+        self_keys: The keys of the files the tool wrote, made by the same function.
 
     Returns:
         True when the difference is explained by the tool's own writes.

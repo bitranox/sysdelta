@@ -88,9 +88,25 @@ def make_files(base: Path, *rel_paths: str) -> None:
         target.write_text("x", encoding="utf-8")
 
 
+def decomposed_names_survive(directory: Path) -> bool:
+    """Whether *directory* lists a decomposed (NFD) file name as it was created.
+
+    A filesystem that normalises names (HFS+ lists NFD for everything, a ZFS dataset with
+    ``normalization`` set) cannot hold a composed and a decomposed spelling apart, so a test of
+    one listed in place of the other has no case to test there.
+    """
+    probe = directory / ("probe" + chr(0x301))
+    probe.write_text("x", encoding="utf-8")
+    try:
+        return probe.name in {entry.name for entry in directory.iterdir()}
+    finally:
+        probe.unlink()
+
+
 __all__ = [
     "INT64_MAX",
     "YEAR_2300_SECONDS",
+    "decomposed_names_survive",
     "ignore_self_path",
     "make_files",
     "root_of",

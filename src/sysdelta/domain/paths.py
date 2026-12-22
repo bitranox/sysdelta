@@ -13,6 +13,7 @@ Example:
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Final
 
 LABEL_PATTERN: Final = r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$"
@@ -305,6 +306,59 @@ def partial_owner(name: str) -> str | None:
     return None if _is_partial_name(owner) else owner
 
 
+def own_name_key(name: str, *, case_insensitive: bool) -> str:
+    """Return the form in which *name* is compared with the tool's own file names.
+
+    Only sysdelta's own output and its partial files are compared this way; every other name is
+    compared as the operating system returns it. A filesystem may list a name in another Unicode
+    form than the one it was created with (HFS+ lists the decomposed form), so a name the user
+    typed composed would otherwise miss the file the tool itself wrote. The key is the composed
+    form (NFC); on a case-insensitive root it is the canonical caseless form, case-folded between
+    two decompositions so that a precomposed letter and its decomposed spelling fold alike.
+
+    Args:
+        name: A file name, a path or an :func:`absolute_key`.
+        case_insensitive: Whether the root compares names without regard to case.
+
+    Returns:
+        The NFC form of *name*, case-folded on a case-insensitive root; ASCII text is only
+        case-folded, since no normalisation changes it.
+
+    Example:
+        >>> own_name_key("cafe" + chr(0x301), case_insensitive=False) == "caf" + chr(0xE9)
+        True
+        >>> own_name_key("OUT.sdsnap", case_insensitive=True)
+        'out.sdsnap'
+    """
+    if name.isascii():
+        return name.casefold() if case_insensitive else name
+    decomposed = unicodedata.normalize("NFD", name)
+    if case_insensitive:
+        decomposed = unicodedata.normalize("NFD", decomposed.casefold())
+    return unicodedata.normalize("NFC", decomposed)
+
+
+def self_key(path: str, *, case_insensitive: bool) -> str:
+    r"""Return the key under which *path* is compared with the tool's own files in a diff.
+
+    The :func:`absolute_key` of *path* in the form :func:`own_name_key` gives, so a diff matches
+    an output that a filesystem lists in another Unicode form. Pairing entries of two snapshots
+    still uses :func:`match_key`, unnormalised.
+
+    Args:
+        path: An absolute path, with ``/`` or ``\`` separators.
+        case_insensitive: Whether the root compares names without regard to case.
+
+    Returns:
+        The key, ``/``-separated, composed, case-folded on a case-insensitive root.
+
+    Example:
+        >>> self_key("C:\\T\\Out.SDSNAP", case_insensitive=True)
+        'c:/t/out.sdsnap'
+    """
+    return own_name_key(absolute_key(path, case_insensitive=False), case_insensitive=case_insensitive)
+
+
 __all__ = [
     "LABEL_PATTERN",
     "PARTIAL_SUFFIX",
@@ -314,10 +368,12 @@ __all__ = [
     "display_path",
     "is_filesystem_root",
     "match_key",
+    "own_name_key",
     "parent_key",
     "parse_root_argument",
     "parse_size",
     "partial_owner",
     "printable",
     "safe_text",
+    "self_key",
 ]

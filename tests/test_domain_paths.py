@@ -13,12 +13,14 @@ from sysdelta.domain.paths import (
     display_path,
     is_filesystem_root,
     match_key,
+    own_name_key,
     parent_key,
     parse_root_argument,
     parse_size,
     partial_owner,
     printable,
     safe_text,
+    self_key,
 )
 
 
@@ -236,3 +238,32 @@ def test_a_name_that_is_not_exactly_a_partial_name_has_no_owner(name: str) -> No
 def test_a_partial_of_a_partial_has_no_owner() -> None:
     # Only an output's partial is sysdelta's own; a partial file is never an output.
     assert partial_owner(f"out.sdsnap.{_TOKEN}.partial.{_TOKEN}.partial") is None
+
+
+#: "cafe" with an acute e, composed (NFC) and decomposed (NFD): two spellings of one name.
+_CAFE_NFC = "caf" + chr(0xE9)
+_CAFE_NFD = "cafe" + chr(0x301)
+
+
+@pytest.mark.os_agnostic
+def test_the_own_name_key_is_the_same_for_composed_and_decomposed_spellings() -> None:
+    assert own_name_key(_CAFE_NFD, case_insensitive=False) == own_name_key(_CAFE_NFC, case_insensitive=False)
+
+
+@pytest.mark.os_agnostic
+def test_the_own_name_key_folds_case_only_on_a_case_insensitive_root() -> None:
+    upper_nfd = "CAFE" + chr(0x301)
+    assert own_name_key(upper_nfd, case_insensitive=True) == own_name_key(_CAFE_NFC, case_insensitive=True)
+    assert own_name_key(upper_nfd, case_insensitive=False) != own_name_key(_CAFE_NFC, case_insensitive=False)
+
+
+@pytest.mark.os_agnostic
+def test_the_own_name_key_keeps_different_names_apart() -> None:
+    assert own_name_key("cafe", case_insensitive=True) != own_name_key(_CAFE_NFC, case_insensitive=True)
+
+
+@pytest.mark.os_agnostic
+def test_the_self_key_of_a_path_is_its_absolute_key_in_composed_form() -> None:
+    nfd = f"/tmp/t/{_CAFE_NFD}.sdsnap"
+    assert self_key(nfd, case_insensitive=False) == f"/tmp/t/{_CAFE_NFC}.sdsnap"
+    assert self_key("C:\\T\\Out.SDSNAP", case_insensitive=True) == "c:/t/out.sdsnap"

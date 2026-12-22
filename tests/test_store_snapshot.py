@@ -15,6 +15,7 @@ import tracemalloc
 from typing import TYPE_CHECKING, cast
 
 import pytest
+from fs_walk_helpers import decomposed_names_survive
 
 from sysdelta.adapters.store.connection import CACHE_SIZE_KIB, create_partial, open_reader, open_writer, partial_name
 from sysdelta.adapters.store.snapshot import (
@@ -485,6 +486,26 @@ def test_the_writer_lists_the_partial_files_of_its_output_other_than_its_own(tmp
 
     assert found == sorted(leftovers)
     assert all((tmp_path / name).exists() for name in leftovers)
+
+
+@pytest.mark.os_posix
+def test_a_decomposed_spelling_of_the_output_counts_for_the_leftovers_and_the_own_file(tmp_path: Path) -> None:
+    # POSIX: the test renames the writer's open partial file, which Windows refuses.
+    nfc, nfd = "caf" + chr(0xE9), "cafe" + chr(0x301)
+    if not decomposed_names_survive(tmp_path):
+        pytest.skip("this filesystem normalises file names")
+    leftover = f"{nfd}.sdsnap.0123456789abcdef.partial"
+    (tmp_path / leftover).write_bytes(b"x")
+    writer = create_snapshot(tmp_path / f"{nfc}.sdsnap", force=True)
+    # The listing of a normalising filesystem gives this run's own file back decomposed.
+    own_as_listed = writer.partial_path.with_name(writer.partial_path.name.replace(nfc, nfd))
+    writer.partial_path.rename(own_as_listed)
+
+    found = sorted(path.name for path in writer.leftover_partials())
+    own_as_listed.rename(writer.partial_path)
+    writer.abort()
+
+    assert found == [leftover]
 
 
 @pytest.mark.os_agnostic

@@ -355,7 +355,10 @@ mode 0600 on POSIX. A store on a UNC path (`\\server\share\...`, an administrati
 which it opens as the UNC path. `snap` never records its own output or a partial file of it: the walker leaves out
 an entry with the same name, or a partial name of it, (case-folded on a case-insensitive root) in the same directory, the
 directory compared by device and inode, so an output spelled through a symlink into a root is
-left out too. Such a walk also reports how it spells the output (the root's path joined with
+left out too. These names, and the paths `diff` matches its own files by, are compared in
+Unicode composed form (`domain.paths.own_name_key`), so an output a filesystem lists
+decomposed (as HFS+ does) is still the tool's own; every other name is compared as the
+operating system returns it. Such a walk also reports how it spells the output (the root's path joined with
 the directories below it), and `snap` adds each spelling that differs from the output's own text
 to `self_paths`, so a later `diff`, which compares path text and resolves no link, reports the
 file as `self` too. Before writing, the output is refused (exit 1):
@@ -704,6 +707,18 @@ exists, or that the test replacing it is named below.
   diff; its snapshot's `self_paths` holds a third entry; `WalkFiles` implementations and fakes
   take the new keyword. The partial file needs no entry of its own: `diff` matches it by its name
   pattern against each spelling of the output.
+- **The tool's own output and partial files are recognised in Unicode composed form.**
+  Decision 38: names are compared as the operating system returns them, with no Unicode
+  normalisation. When the walker recognises the output and its partial files, when `snap` looks
+  for leftover partial files, and when `diff` matches rows against `self_paths`, both sides are
+  compared by `own_name_key` (NFC; on a case-insensitive root the canonical caseless form;
+  `self_key` for a whole path in `diff`). The pairing of entries between two snapshots stays
+  exact (owner decision, 2026-12-22, Q12b: normalise for the tool's own file only). Why: a
+  filesystem that lists the decomposed form (HFS+) of the composed name a user typed made
+  `snap` record its own output and partial file as rows, warn of its own partial file as a
+  leftover, and `diff` report its own output as `added`. Seen: those files are left out and
+  `self`; a user's file whose name differs from the output's only in Unicode form, beside the
+  output, is left out the same way. ASCII names skip the normalisation.
 - **`WalkFiles` takes a required `on_boundary` keyword, and `snap` has a `mounts_skipped`
   notice.** Plan line 953 pins `WalkFiles(root, *, plan)` and line 171 three snap notices.
   The walker reports each directory it does not descend into because it is another
@@ -845,8 +860,7 @@ owner decides; the code does what the plan says unless a departure above says ot
   `-o out.sdsnap` on such a root and is `self` in `diff`, but no warning names it. The output's
   directory has no case rule of its own: it need not lie in any root.
 - `snap` writes INFO log lines on stderr beside its `Warning:` and `Error:` lines.
-- The own partial file is not recognised when the listing returns the NFD form of an NFC
-  output name, and on Windows a failed final rename deletes the finished snapshot.
+- On Windows a failed final rename deletes the finished snapshot.
 - A directory that cannot be listed still turns its children into `deleted` (or `added`) rows
   in a later diff; `diff` warns with `entry_errors` (above), but the rows keep that category.
 - These have no notice of their own: an owner name that cannot be resolved (`metadata` rows), a

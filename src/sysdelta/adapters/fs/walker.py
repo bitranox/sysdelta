@@ -39,7 +39,7 @@ from igittigitt import IgnoreParser
 from ...application.models import WalkedEntry
 from ...domain.acl import format_posix_acl
 from ...domain.enums import Capability, EntryKind
-from ...domain.paths import partial_owner, safe_text
+from ...domain.paths import own_name_key, partial_owner, safe_text
 from ...domain.records import FileRecord, stored_time_ns
 from ...domain.volatile import DEFAULT_EXCLUDE_PATTERNS, PSEUDO_FS_PATTERNS
 
@@ -180,12 +180,14 @@ class _Walk:
 
         A partial file of a skip path, ``<name>.<16 hex>.partial`` in the same directory, is a
         leftover of a run that stopped or the file of a run still writing (see
-        :func:`~sysdelta.domain.paths.partial_owner`). The directory is looked up only when the
-        name matches, which is rare, so a walk pays one ``stat`` per such entry and nothing for
-        the others.
+        :func:`~sysdelta.domain.paths.partial_owner`). Names are compared by
+        :func:`~sysdelta.domain.paths.own_name_key`, so an output the filesystem lists in another
+        Unicode form than the one the user typed still matches; excludes compare exactly. The
+        directory is looked up only when the name matches, which is rare, so a walk pays one
+        ``stat`` per such entry and nothing for the others.
         """
         parent, name = os.path.split(os_path)
-        folded = self.fold(name)
+        folded = own_name_key(name, case_insensitive=self.root.case_insensitive)
         owner = partial_owner(folded)
         candidates = {item.directory for item in self.self_files if item.name in (folded, owner)}
         return bool(candidates) and _directory_identity(parent) in candidates
@@ -412,7 +414,7 @@ def _self_files(paths: tuple[str, ...], *, case_insensitive: bool) -> tuple[_Sel
         parent, name = os.path.split(path)
         directory = _directory_identity(parent)
         if directory is not None:
-            folded = name.casefold() if case_insensitive else name
+            folded = own_name_key(name, case_insensitive=case_insensitive)
             files.append(_SelfFile(name=folded, directory=directory, path=path, spelling=name))
     return tuple(files)
 

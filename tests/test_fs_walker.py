@@ -14,7 +14,15 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
-from fs_walk_helpers import ignore_self_path, make_files, root_of, set_far_future_times, walk_items, walk_records
+from fs_walk_helpers import (
+    decomposed_names_survive,
+    ignore_self_path,
+    make_files,
+    root_of,
+    set_far_future_times,
+    walk_items,
+    walk_records,
+)
 
 from sysdelta.adapters.fs.walker import make_walker, walk_files
 from sysdelta.application.models import WalkPlan
@@ -400,6 +408,19 @@ def test_a_skip_path_spelled_through_a_symlink_still_removes_the_entry(tmp_path:
     assert "out.sdsnap" not in records
     assert "out.sdsnap.1a2b.partial" not in records
     assert "keep.txt" in records
+
+
+@pytest.mark.os_agnostic
+def test_an_output_listed_in_decomposed_form_is_left_out_with_its_partial_files(tmp_path: Path) -> None:
+    # The user types the composed (NFC) name; a filesystem may list it decomposed (NFD).
+    if not decomposed_names_survive(tmp_path):
+        pytest.skip("this filesystem normalises file names")
+    nfc, nfd = "caf" + chr(0xE9), "cafe" + chr(0x301)
+    make_files(tmp_path, f"{nfd}.sdsnap", f"{nfd}.sdsnap.0123456789abcdef.partial", "cafe.sdsnap")
+
+    records = walk_records(tmp_path, plan=WalkPlan(skip_paths=(str(tmp_path / f"{nfc}.sdsnap"),)))
+
+    assert [name for name in records if name.startswith("caf")] == ["cafe.sdsnap"]
 
 
 @pytest.mark.os_posix

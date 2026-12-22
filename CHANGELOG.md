@@ -61,6 +61,10 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   `/opt/link` pointing into the root) is `self` in a later `diff`, not `added`: `snap` also
   records the output under the path its walk spells it as, in the snapshot's `self_paths`, and
   `diff` still resolves no symbolic link.
+- `snap` and `diff` recognise their own output and its partial files when a filesystem lists the
+  name in another Unicode form than the one given (HFS+ lists `cafe` with a combining accent for a
+  composed `-o` name): the names are compared in composed (NFC) form for that recognition only;
+  entries of two snapshots are still paired by their exact names.
 - `snap` lists a directory only if its path still names the directory it recorded (same device
   and inode). A directory replaced while the walk runs, by a symlink or junction to somewhere
   else or by another directory moved into its place, keeps its recorded row with the error

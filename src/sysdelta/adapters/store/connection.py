@@ -35,7 +35,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, TypeVar
 
 from ...domain.errors import OutputExistsError, StoreAccessError, StoreFormatError, SysdeltaError
-from ...domain.paths import PARTIAL_SUFFIX, PARTIAL_TOKEN_HEX_DIGITS, partial_owner, safe_text
+from ...domain.paths import PARTIAL_SUFFIX, PARTIAL_TOKEN_HEX_DIGITS, own_name_key, partial_owner, safe_text
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
@@ -354,8 +354,11 @@ def other_partials(output: Path, *, own: Path) -> Iterator[Path]:
     A partial file of *output* is named ``<output name>.<16 hex>.partial`` (see
     :func:`~sysdelta.domain.paths.partial_owner`); each one is a crashed run's leftover or the
     file of a run that is writing *output* right now, and the two cannot be told apart, so
-    nothing here removes one. The directory is streamed, one entry at a time; only the files
-    found are yielded, nothing is kept.
+    nothing here removes one. Names are compared in the form
+    :func:`~sysdelta.domain.paths.own_name_key` gives (Unicode-composed, case kept: the output's
+    directory has no case rule of its own), so a file the filesystem lists in another Unicode
+    form, this run's own included, is judged as the name it was created with. The directory is
+    streamed, one entry at a time; only the files found are yielded, nothing is kept.
 
     Args:
         output: Absolute path of the output.
@@ -368,9 +371,12 @@ def other_partials(output: Path, *, own: Path) -> Iterator[Path]:
         OSError: The directory cannot be listed, or its listing fails part-way; the files
             yielded before stay valid.
     """
+    output_key = own_name_key(output.name, case_insensitive=False)
+    own_key = own_name_key(own.name, case_insensitive=False)
     with os.scandir(output.parent) as entries:
         for entry in entries:
-            if entry.name != own.name and partial_owner(entry.name) == output.name:
+            key = own_name_key(entry.name, case_insensitive=False)
+            if key != own_key and partial_owner(key) == output_key:
                 yield output.with_name(entry.name)
 
 
