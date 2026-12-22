@@ -66,7 +66,11 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   recorded, descended and diffed like any other entry and shown by `show`. `snap` names the partial files beside its output in a
   `leftover_partials` warning (the count of all of them and the first three paths) and never
   deletes them, because a partial file another run is still writing looks exactly like a
-  leftover. A directory that cannot be searched for them is named in the same warning.
+  leftover. A directory that cannot be searched for them is named in the same warning. The
+  warning counts only regular files, and a partial file whose name differs from the output's
+  only in case (`OUT.sdsnap.<16 hex>.partial` beside `-o out.sdsnap`) when it is the same file
+  as the output's spelling of that name, as in a directory that ignores case (Windows, macOS by
+  default).
 - An output given through a symbolic link into a scanned root (`-o /opt/link/before.sdsnap` with
   `/opt/link` pointing into the root) is `self` in a later `diff`, not `added`: `snap` also
   records the output under the path its walk spells it as, in the snapshot's `self_paths`, and

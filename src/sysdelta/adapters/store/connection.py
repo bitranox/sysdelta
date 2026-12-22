@@ -384,40 +384,103 @@ def create_partial(output: Path) -> Path:
     raise StoreAccessError(f"{output}: cannot create a partial file: every name tried already exists")
 
 
-def other_partials(output: Path, *, own: Path) -> Iterator[Path]:
+@dataclass(frozen=True, slots=True)
+class _OutputName:
+    """The name of an output in the two forms a listed name is compared with it in."""
+
+    name: str
+    #: Unicode-composed, case kept (:func:`~sysdelta.domain.paths.own_name_key`).
+    exact_key: str
+    #: Unicode-composed and case-folded.
+    folded_key: str
+
+    @classmethod
+    def of(cls, name: str) -> _OutputName:
+        """Return the comparison forms of the output name *name*."""
+        return cls(
+            name=name,
+            exact_key=own_name_key(name, case_insensitive=False),
+            folded_key=own_name_key(name, case_insensitive=True),
+        )
+
+    def partial_spelling(self, listed: str) -> str | None:
+        """Return the name under which *listed* would be a partial file of this output, or None.
+
+        A name that is a partial file of the output as it stands is returned unchanged. A name
+        that is one only once case is folded (``OUT.sdsnap.<16 hex>.partial`` for the output
+        ``out.sdsnap``) gives the output's own spelling with the token and suffix in the lower
+        case sysdelta writes them in: the name a run of this output would have created.
+        """
+        if partial_owner(own_name_key(listed, case_insensitive=False)) == self.exact_key:
+            return listed
+        folded = own_name_key(listed, case_insensitive=True)
+        owner = partial_owner(folded)
+        if owner is None or owner != self.folded_key:
+            return None
+        # The folded tail is ASCII by the partial-name rule (".<16 lowercase hex>.partial").
+        return self.name + folded[len(owner) :]
+
+
+def _is_partial_file(listed: Path, spelled: Path, *, lstat: Callable[[Path], os.stat_result]) -> bool:
+    """Tell whether the listed entry *listed* is a partial file under the name *spelled*.
+
+    Only a regular file can be one: sysdelta writes no other kind of entry there. A *listed*
+    spelled otherwise than *spelled* is one only when both names find the same file (device and
+    inode), which is what a directory that ignores case does; on a directory that compares case
+    *spelled* is missing or another file. The directory needs no case rule of its own for this.
+    Neither name is followed when it is a symbolic link.
+    """
+    try:
+        listed_status = lstat(listed)
+        spelled_status = listed_status if listed == spelled else lstat(spelled)
+    except FileNotFoundError:
+        # Gone since it was listed, or (for *spelled*) a directory that compares case.
+        return False
+    same_file = (listed_status.st_dev, listed_status.st_ino) == (spelled_status.st_dev, spelled_status.st_ino)
+    return stat.S_ISREG(listed_status.st_mode) and same_file
+
+
+def other_partials(output: Path, *, own: Path, lstat: Callable[[Path], os.stat_result] = os.lstat) -> Iterator[Path]:
     """Yield the partial files of *output* in its directory, other than the file *own*.
 
     A partial file of *output* is named ``<output name>.<16 hex>.partial`` (see
     :func:`~sysdelta.domain.paths.partial_owner`); each one is a crashed run's leftover or the
     file of a run that is writing *output* right now, and the two cannot be told apart, so
     nothing here removes one. Names are compared in the form
-    :func:`~sysdelta.domain.paths.own_name_key` gives (Unicode-composed, case kept: the output's
-    directory has no case rule of its own), so a file the filesystem lists in another Unicode
-    form, this run's own included, is judged as the name it was created with. A directory or a
-    symbolic link with such a name is no partial file: sysdelta writes only regular files there.
-    The directory is streamed, one entry at a time; only the files found are yielded, nothing is
-    kept.
+    :func:`~sysdelta.domain.paths.own_name_key` gives (Unicode-composed), so a file the
+    filesystem lists in another Unicode form, this run's own included, is judged as the name it
+    was created with. A name that matches only once case is folded is one when the output's
+    spelling of it finds the same file, as on a directory that ignores case; the output's
+    directory needs no case rule of its own for that. Only a regular file is a partial file:
+    sysdelta writes no other kind of entry there, so a directory, a symbolic link, a FIFO, a
+    socket or a device with such a name is none. The directory is streamed, one entry at a
+    time; only the files found are yielded, nothing is kept.
 
     Args:
         output: Absolute path of the output.
-        own: The partial file of the calling run, which is not reported.
+        own: The partial file of the calling run, which is not reported in any spelling.
+        lstat: Reads an entry's status without following a symbolic link; a test passes one
+            that answers as a directory that ignores case would.
 
     Yields:
-        The path of each other partial file, in the order the directory lists them.
+        The path of each other partial file as the directory lists it, in the order it lists
+        them.
 
     Raises:
-        OSError: The directory cannot be listed, or its listing fails part-way; the files
+        OSError: The directory cannot be listed, or its listing fails part-way, or the status of
+            a listed partial name cannot be read for another reason than its absence; the files
             yielded before stay valid.
     """
-    output_key = own_name_key(output.name, case_insensitive=False)
+    output_name = _OutputName.of(output.name)
     own_key = own_name_key(own.name, case_insensitive=False)
     with os.scandir(output.parent) as entries:
         for entry in entries:
-            key = own_name_key(entry.name, case_insensitive=False)
-            if key == own_key or partial_owner(key) != output_key:
+            spelling = output_name.partial_spelling(entry.name)
+            if spelling is None or own_name_key(spelling, case_insensitive=False) == own_key:
                 continue
-            if not entry.is_dir(follow_symlinks=False) and not entry.is_symlink():
-                yield output.with_name(entry.name)
+            listed = output.with_name(entry.name)
+            if _is_partial_file(listed, output.with_name(spelling), lstat=lstat):
+                yield listed
 
 
 def create_store(partial: Path, schema: str) -> sqlite3.Connection:

@@ -457,8 +457,12 @@ Warnings: `output_inside_root` (the output's real location, symlinks resolved, l
 real location of a scanned root, so writing it changes what is examined), `leftover_partials`
 (N partial files of the output from other runs lie beside it, left by runs that stopped or
 written by a run still in progress; the warning counts all of them, names the first three, and
-sysdelta never deletes them; a directory or symbolic link with such a name is not counted; or the
-output's directory could not be searched for them, with the error's type),
+sysdelta never deletes them; only a regular file is counted, so a directory, a symbolic link, a
+FIFO, a socket or a device with such a name is not; a name that differs from the output's partial
+name only in case, `OUT.sdsnap.<16 hex>.partial` beside `-o out.sdsnap`, is counted when the
+output's spelling of it finds the same file (device and inode), as in a directory that ignores
+case, so the output's directory needs no case rule of its own; or the output's directory could
+not be searched for them, with the error's type),
 `signatures_unavailable`, `mounts_skipped` (with `--one-file-system`, or `--system`
 on POSIX: N directories lie on another filesystem; on Windows also, with or without those
 options, N directories are reparse points such as a mounted volume or a junction; each is
@@ -735,7 +739,8 @@ exists, or that the test replacing it is named below.
   regular file or an error placeholder, so a directory, link, FIFO, socket or device of that name
   and a `type_changed` row stay visible), and `snap`
   lists them beside its output after the walk (`SnapshotSink.leftover_partials`, built on
-  `adapters.store.connection.other_partials`, which skips a directory or symbolic link) and
+  `adapters.store.connection.other_partials`, which counts only a regular file, and a name that
+  differs from the output's only in case only when the output's spelling finds the same file) and
   gives one `leftover_partials` warning, right after `output_inside_root`, naming the count of
   all of them and the first three paths; it deletes none (owner decision, 2026-12-22, Q2: keep
   the per-run names, mark and warn). The walker leaves out only the run's own output and its own
@@ -1061,11 +1066,6 @@ a departure.
   move by one hour, and `diff` reports each file as `metadata` with `mtime_ns` among the
   `changed` fields, content unchanged. No warning names the cause (owner decision,
   2026-12-22, Q13 last part: document it, no code change).
-- **The `leftover_partials` warning matches the output's name exactly.** `diff` and the walker
-  fold case on a case-insensitive root, the warning does not: the output's directory need not
-  lie in any root and has no case rule of its own. So `OUT.sdsnap.<16 hex>.partial`, left by a
-  run to `-o OUT.sdsnap`, is recorded by a later snap of `-o out.sdsnap` on such a root and is
-  `self` in `diff`, but no warning names it.
 
 ### Open questions (not decided)
 

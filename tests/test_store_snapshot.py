@@ -15,9 +15,16 @@ import tracemalloc
 from typing import TYPE_CHECKING, cast
 
 import pytest
-from fs_walk_helpers import decomposed_names_survive
+from fs_walk_helpers import decomposed_names_survive, names_fold_case
 
-from sysdelta.adapters.store.connection import CACHE_SIZE_KIB, create_partial, open_reader, open_writer, partial_name
+from sysdelta.adapters.store.connection import (
+    CACHE_SIZE_KIB,
+    create_partial,
+    open_reader,
+    open_writer,
+    other_partials,
+    partial_name,
+)
 from sysdelta.adapters.store.snapshot import (
     PARTIAL_SUFFIX,
     SNAPSHOT_APPLICATION_ID,
@@ -32,7 +39,7 @@ from sysdelta.domain.paths import partial_owner, safe_text
 from sysdelta.domain.records import FileRecord, RootInfo, SnapshotMeta, SnapshotOptions
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Callable, Iterator, Sequence
     from pathlib import Path
 
     from sysdelta.application.ports import CreateSnapshot
@@ -532,6 +539,92 @@ def test_a_decomposed_spelling_of_the_output_counts_for_the_leftovers_and_the_ow
     writer.abort()
 
     assert found == [leftover]
+
+
+def _lstat_folding(aliases: dict[Path, Path]) -> Callable[[Path], os.stat_result]:
+    """An ``lstat`` that finds each alias's file under the alias, as a directory that ignores case does."""
+
+    def lstat(path: Path) -> os.stat_result:
+        return os.lstat(aliases.get(path, path))
+
+    return lstat
+
+
+#: A leftover of ``-o s.sdsnap`` as a run to ``-o S.sdsnap`` writes it, and one whose whole name
+#: differs in case; on a directory that ignores case both are a partial file of ``s.sdsnap``.
+_CASE_VARIANTS = ("S.sdsnap.0123456789abcdef.partial", "s.SDSNAP.0123456789ABCDEF.PARTIAL")
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("variant", _CASE_VARIANTS)
+def test_a_leftover_differing_only_in_case_is_named_where_the_directory_ignores_case(
+    tmp_path: Path, variant: str
+) -> None:
+    (tmp_path / variant).write_bytes(b"x")
+    exact = tmp_path / "s.sdsnap.0123456789abcdef.partial"
+    own = tmp_path / "s.sdsnap.fedcba9876543210.partial"
+
+    found = list(other_partials(tmp_path / "s.sdsnap", own=own, lstat=_lstat_folding({exact: tmp_path / variant})))
+
+    assert found == [tmp_path / variant]
+
+
+@pytest.mark.os_agnostic
+def test_a_case_variant_of_the_own_partial_file_is_never_named(tmp_path: Path) -> None:
+    variant = tmp_path / "S.sdsnap.fedcba9876543210.partial"
+    variant.write_bytes(b"x")
+    own = tmp_path / "s.sdsnap.fedcba9876543210.partial"
+
+    found = list(other_partials(tmp_path / "s.sdsnap", own=own, lstat=_lstat_folding({own: variant})))
+
+    assert found == []
+
+
+@pytest.mark.os_agnostic
+def test_a_case_variant_that_is_another_file_than_the_exact_name_is_no_leftover(tmp_path: Path) -> None:
+    if names_fold_case(tmp_path):
+        pytest.skip("this filesystem cannot hold two names that differ only in case")
+    exact = tmp_path / "s.sdsnap.0123456789abcdef.partial"
+    exact.write_bytes(b"leftover")
+    (tmp_path / "S.sdsnap.0123456789abcdef.partial").write_bytes(b"a user's file")
+    own = tmp_path / "s.sdsnap.fedcba9876543210.partial"
+
+    found = list(other_partials(tmp_path / "s.sdsnap", own=own))
+
+    assert found == [exact]
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("variant", _CASE_VARIANTS)
+def test_the_writer_names_a_case_variant_leftover_only_where_the_directory_ignores_case(
+    tmp_path: Path, variant: str
+) -> None:
+    # The real filesystem decides: named on NTFS and a default APFS volume, not on ext4.
+    folds = names_fold_case(tmp_path)
+    (tmp_path / variant).write_bytes(b"x")
+    writer = create_snapshot(tmp_path / "s.sdsnap", force=True)
+
+    found = [path.name for path in writer.leftover_partials()]
+    writer.abort()
+
+    assert found == ([variant] if folds else [])
+
+
+@pytest.mark.os_posix
+def test_a_fifo_named_like_a_partial_file_is_no_leftover(tmp_path: Path) -> None:
+    # sysdelta writes its partial files as regular files; mkfifo is POSIX only.
+    if sys.platform == "win32":  # narrows os.mkfifo for the type checker; the marker skips it there
+        pytest.skip("Windows has no os.mkfifo")
+    os.mkfifo(tmp_path / "s.sdsnap.0123456789abcdef.partial")
+    os.mkfifo(tmp_path / "S.sdsnap.fedcba9876543210.partial")
+    folded = _lstat_folding(
+        {tmp_path / "s.sdsnap.fedcba9876543210.partial": tmp_path / "S.sdsnap.fedcba9876543210.partial"}
+    )
+    own = tmp_path / "s.sdsnap.1111111111111111.partial"
+
+    found = list(other_partials(tmp_path / "s.sdsnap", own=own, lstat=folded))
+
+    assert found == []
 
 
 @pytest.mark.os_agnostic
