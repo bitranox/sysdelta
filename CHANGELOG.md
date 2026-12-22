@@ -70,6 +70,11 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   still replaced. With `--force` the output is replaced as before. A symbolic link at the output
   whose target is missing now counts as an existing output and is refused before the work
   without `--force` (it was replaced before).
+- A store on a UNC path (`\\server\share\x.sdsnap`, `\\localhost\C$\...`) can be written and
+  read: `snap`, `diff`, `show` and `export` failed on it with `StoreAccessError` ("invalid uri
+  authority", or "unable to open database file" for `localhost`), because the `file:` URI
+  `Path.as_uri()` builds puts the server in the authority, which SQLite refuses. The URI now has
+  an empty authority with the server first in its path (`file:////server/share/x.sdsnap`).
 - `snap --path ""` (an empty value, as from an unset shell variable) is a usage error (exit 2,
   "the path is empty") and writes no output; it snapshotted the current directory before.
 - `diff` warns with `options_differ` when the two snapshots were taken with different options

@@ -2,6 +2,8 @@
 
 Every connection is opened through a ``file:`` URI built by ``Path.as_uri()``, so a ``?``,
 ``#`` or ``%`` in a file name cannot change what is opened, and runs with a 256 KiB page cache.
+A UNC path's URI gets an empty authority with the server first in its path
+(:func:`sqlite_file_uri`), the one form of it SQLite opens.
 A writer runs without a rollback journal and without syncs: a store is written to a partial
 file of its own and only renamed into place once it is complete. :func:`create_partial` makes
 that file under a name no other run uses, so two runs writing the same output never touch each
@@ -44,6 +46,11 @@ CACHE_SIZE_KIB: Final = 256
 
 #: SQLite's name for "file is not a database"; the code that tells a format error apart.
 _NOT_A_DATABASE: Final = "SQLITE_NOTADB"
+
+#: Start of every URI ``Path.as_uri()`` returns; an authority, if any, follows it.
+_FILE_SCHEME: Final = "file://"
+#: Start of a ``file:`` URI with an empty authority, the only kind SQLite opens unchanged.
+_EMPTY_AUTHORITY: Final = "file:///"
 
 #: Suffix of the file a store or an export is written to before it is renamed into place.
 PARTIAL_SUFFIX: Final = ".partial"
@@ -117,6 +124,35 @@ def _configure(connection: sqlite3.Connection, pragmas: tuple[str, ...], path: P
     return connection
 
 
+def sqlite_file_uri(path_uri: str) -> str:
+    r"""Return the ``file:`` URI *path_uri* from ``Path.as_uri()`` in the form SQLite opens.
+
+    ``as_uri()`` writes a UNC path ``\\server\share\x`` with the server as the URI
+    authority, ``file://server/share/x``. SQLite refuses every authority but an empty one and
+    ``localhost``, and it drops ``localhost``, so ``\\localhost\C$\x`` would open ``/C$/x``
+    on the current drive. With an empty authority, ``file:////server/share/x``, the path
+    ``//server/share/x`` reaches the Windows VFS, which opens it as the UNC path. Only the
+    prefix changes: the rest is the text ``as_uri()`` wrote, so its quoting of ``?``, ``#``
+    and ``%`` stays intact. A local path, whose URI has an empty authority already, is
+    returned unchanged.
+
+    Args:
+        path_uri: ``Path.as_uri()`` of an absolute path; it starts with ``file://``.
+
+    Returns:
+        *path_uri* with any authority moved into the path behind an empty authority.
+
+    Example:
+        >>> sqlite_file_uri("file://server/share/x.sdsnap")
+        'file:////server/share/x.sdsnap'
+        >>> sqlite_file_uri("file:///opt/x.sdsnap")
+        'file:///opt/x.sdsnap'
+    """
+    if path_uri.startswith(_EMPTY_AUTHORITY):
+        return path_uri
+    return _EMPTY_AUTHORITY + "/" + path_uri.removeprefix(_FILE_SCHEME)
+
+
 def _connect(uri: str, path: Path) -> sqlite3.Connection:
     """Open *uri*, mapping a connect error to the store error for *path*."""
     try:
@@ -139,7 +175,7 @@ def open_writer(path: Path) -> sqlite3.Connection:
         StoreAccessError: The file cannot be created or opened (for example its directory is
             missing).
     """
-    connection = _connect(path.as_uri(), path)
+    connection = _connect(sqlite_file_uri(path.as_uri()), path)
     pragmas = (f"PRAGMA cache_size=-{CACHE_SIZE_KIB}", "PRAGMA journal_mode=OFF", "PRAGMA synchronous=OFF")
     return _configure(connection, pragmas, path)
 
@@ -157,7 +193,7 @@ def open_reader(path: Path) -> sqlite3.Connection:
         StoreFormatError: The file is not a database (``PRAGMA cache_size`` already reads it).
         StoreAccessError: The file cannot be opened or read.
     """
-    connection = _connect(path.as_uri() + "?mode=ro", path)
+    connection = _connect(sqlite_file_uri(path.as_uri()) + "?mode=ro", path)
     return _configure(connection, (f"PRAGMA cache_size=-{CACHE_SIZE_KIB}",), path)
 
 
@@ -490,6 +526,7 @@ __all__ = [
     "put_in_place",
     "read_identity",
     "refuse_output_among",
+    "sqlite_file_uri",
     "store_error",
     "write_via_partial",
 ]

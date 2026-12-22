@@ -38,7 +38,7 @@ moves or removes a module, a CLI option or a public name.
   - `content.py`  -  The content reader: hash, executable type and kept text of one regular file, read once in chunks, stored only when the open file is the walked entry (same inode, `FileReplacedError` otherwise) and its size and mtime match the walk before and after the read (`FileChangedError` otherwise)
 - `src/sysdelta/adapters/store/`  -  SQLite stores:
   - `__init__.py`  -  Package marker
-  - `connection.py`  -  The only place that opens SQLite: connection helpers, error mapping (`store_error`), output preparation (`prepare_output`, returning the checked `PreparedOutput` the placement takes), the 0600 file mode, the partial-file lifecycle every writer shares (`write_via_partial`, `create_store`, `put_in_place` with its no-replace placement without `--force`, `discard_partial`) and the output-is-an-input refusal (`refuse_output_among`)
+  - `connection.py`  -  The only place that opens SQLite: connection helpers, the URI a store is opened through (`sqlite_file_uri`: a UNC path gets an empty authority), error mapping (`store_error`), output preparation (`prepare_output`, returning the checked `PreparedOutput` the placement takes), the 0600 file mode, the partial-file lifecycle every writer shares (`write_via_partial`, `create_store`, `put_in_place` with its no-replace placement without `--force`, `discard_partial`) and the output-is-an-input refusal (`refuse_output_among`)
   - `snapshot.py`  -  The `.sdsnap` writer (`create_snapshot`) and reader (`open_snapshot`)
   - `diff.py`  -  `diff_snapshots`: pairs two snapshots by root label and `match_key` and writes the `.sddiff` store
   - `view.py`  -  `open_store`: rows of a snapshot or a diff as mappings of the pinned columns, filtered by a `RowQuery`
@@ -333,7 +333,11 @@ name. On a file system without hard links (FAT, exFAT, many SMB shares) `link` f
 output name is checked and then renamed onto, and a file created between the check and the
 rename, a window of a few system calls, is still replaced. A partial file left by a
 crashed run is never removed by another run. The written file is
-mode 0600 on POSIX. `snap` never records its own output or partial file: the walker leaves out
+mode 0600 on POSIX. A store on a UNC path (`\\server\share\...`, an administrative share such as
+`\\localhost\C$\...` included), written or read, is opened through `file:////server/share/...`:
+`Path.as_uri()` puts the server in the URI authority, which SQLite refuses (and drops when it is
+`localhost`), while an empty authority hands the Windows build the path `//server/share/...`,
+which it opens as the UNC path. `snap` never records its own output or partial file: the walker leaves out
 an entry with the same name (case-folded on a case-insensitive root) in the same directory, the
 directory compared by device and inode, so an output spelled through a symlink into a root is
 left out too. Before writing, the output is refused (exit 1):
