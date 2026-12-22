@@ -392,9 +392,8 @@ The platform's case rule is case-insensitive on Windows and macOS, case-sensitiv
 `--system` covers `/` on POSIX (with `--one-file-system` implied) and the root of every fixed
 drive on Windows. Every root skips `/pagefile.sys`, `/hiberfil.sys`, `/swapfile.sys` and
 `/swapfile`; a root at `/` also skips `/proc/`, `/sys/`, `/dev/` and `/run/`. Exclude rules are
-case-folded on a case-insensitive root. On Windows an exclude rule always matches without regard
-to case, even on a root taken with `--no-ignore-case`: igittigitt matches through wcmatch, which
-ignores case there and has no switch for it.
+case-folded on a case-insensitive root and compare case on a case-sensitive one, on every OS: the
+root's case rule decides, never the platform's default of igittigitt, which the walker overrides.
 
 Content is read by `[snapshot] hash_workers` threads, with at most twice that many files read
 ahead, and fewer when the files read ahead could keep more than 64 MiB of text together; on

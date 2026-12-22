@@ -12,9 +12,10 @@ part-way (a disk error on one entry, a directory removed while it is read) can s
 it: the entries read before the error are kept, and the walk goes on with the other directories.
 
 Exclude rules have ``.gitignore`` syntax and are evaluated with :class:`igittigitt.IgnoreParser`.
-On a case-insensitive root the rules and the candidate paths are case-folded first. igittigitt
-matches through wcmatch, which ignores case on Windows on its own, so on Windows an exclude rule
-always matches without regard to case, even on a root described as case-sensitive.
+The root's case setting alone decides whether a rule matches without regard to case, on every OS:
+on a case-insensitive root the rules and the candidate paths are case-folded first, and the parser
+itself always compares case (``fold_case=False``), since its own default folds case on macOS and
+Windows whatever the root says.
 
 Example:
     >>> walker = make_walker()
@@ -375,7 +376,9 @@ def _exclude_parser(root: RootInfo, plan: WalkPlan) -> IgnoreParser:
     if root.os_path == "/":
         rules.extend(PSEUDO_FS_PATTERNS)
     rules.extend(plan.excludes)
-    parser = IgnoreParser()
+    # igittigitt's default folds case on macOS and Windows; the root's setting decides instead,
+    # through the casefold below, so a case-sensitive root compares case on every OS.
+    parser = IgnoreParser(fold_case=False)
     for rule in rules:
         parser.add_rule(rule.casefold() if root.case_insensitive else rule, base_path=root.os_path)
     return parser

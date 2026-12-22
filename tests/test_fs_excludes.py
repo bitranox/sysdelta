@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import sys
 from typing import TYPE_CHECKING
 
+import igittigitt
 import pytest
 from fs_walk_helpers import make_files, walk_records
 
@@ -83,8 +83,24 @@ def test_gitignore_files_in_the_tree_are_not_read(tmp_path: Path) -> None:
     assert {".gitignore", "a.txt", "sub", "sub/.gitignore", "sub/b.txt"} <= found
 
 
+@pytest.fixture(params=[False, True], ids=["library-keeps-case", "library-folds-case"])
+def library_fold_case(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> bool:
+    """Set the default of igittigitt's ``fold_case`` both ways, whatever the OS running the test.
+
+    igittigitt folds case by default on macOS and Windows and keeps it elsewhere; the root's case
+    setting must decide on every OS, so each case test runs under both defaults. The default is a
+    keyword default of the third-party parser, so it is set where Python reads it.
+    """
+    fold_case: bool = request.param
+    defaults = igittigitt.IgnoreParser.__init__.__kwdefaults__
+    assert defaults is not None
+    assert "fold_case" in defaults
+    monkeypatch.setitem(defaults, "fold_case", fold_case)
+    return fold_case
+
+
 @pytest.mark.os_agnostic
-def test_patterns_fold_case_on_a_case_insensitive_root(tmp_path: Path) -> None:
+def test_patterns_fold_case_on_a_case_insensitive_root(tmp_path: Path, library_fold_case: bool) -> None:
     make_files(tmp_path, "a.tmp", "B.Tmp", "c.txt")
     found = _walk(tmp_path, "*.TMP", ignore_case=True)
     assert "c.txt" in found
@@ -93,11 +109,7 @@ def test_patterns_fold_case_on_a_case_insensitive_root(tmp_path: Path) -> None:
 
 
 @pytest.mark.os_agnostic
-@pytest.mark.skipif(
-    sys.platform == "win32",
-    reason="igittigitt matches through wcmatch, which folds case on Windows whatever the root says",
-)
-def test_patterns_keep_case_on_a_case_sensitive_root(tmp_path: Path) -> None:
+def test_patterns_keep_case_on_a_case_sensitive_root(tmp_path: Path, library_fold_case: bool) -> None:
     make_files(tmp_path, "a.tmp")
     assert "a.tmp" in _walk(tmp_path, "*.TMP", ignore_case=False)
 

@@ -117,6 +117,11 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 - `ContentPlan` refuses a `chunk_bytes` below 1 with `ValueError`; a read of 0 bytes returns
   nothing, so every file would have been hashed as if it were empty. The `[snapshot]`
   `read_chunk_bytes` setting already refused such values, so only library use could reach it.
+- `snap --no-ignore-case` keeps exclude rules case-sensitive on macOS and Windows too:
+  `--exclude "*.TMP"` no longer removes `a.tmp` there. igittigitt (2.8.0 on macOS, 2.8.1 on
+  Windows) ignores case by default on those systems, and before that wcmatch did on Windows, so
+  a root taken as case-sensitive matched its excludes without regard to case while the snapshot
+  recorded it as case-sensitive. The root's case rule now decides on every OS.
 
 ### Changed
 
