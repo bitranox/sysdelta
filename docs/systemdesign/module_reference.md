@@ -55,7 +55,7 @@ moves or removes a module, a CLI option or a public name.
   - `root.py`  -  Root command group
   - `main.py`  -  Entry point
   - `typed_click.py`  -  Strictly typed wrappers for rich_click's `option`, `argument`, `version_option` and `get_current_context`
-  - `envelope.py`  -  The `--json` envelope and the `Warning:`/`Error:` lines the snapshot commands share; `emit_rows` streams a row listing
+  - `envelope.py`  -  The `--json` envelope and the `Warning:`/`Error:` lines the snapshot commands share; `emit_rows` streams a row listing; `display_text` (`safe_text`, then `printable`) is how every command shows a path or message
   - `commands/snap.py`  -  snap command
   - `commands/diff.py`  -  diff command (and the `--include` choices `show` shares)
   - `commands/show.py`  -  show command
@@ -110,6 +110,7 @@ moves or removes a module, a CLI option or a public name.
 - `tests/test_cli_show.py`  -  `show` through the real CLI
 - `tests/test_cli_snap.py`  -  `snap` through the real CLI with the real filesystem and store adapters
 - `tests/test_cli_snapshot_integrity.py`  -  A damaged `.sdsnap` (an entry of a root with no `roots` row, a malformed entry row) is one `StoreFormatError` in `show`, `export` and `diff`
+- `tests/test_cli_undecodable_paths.py`  -  A path holding an undecodable byte is shown in its stored (`safe_text`) form in the human lines and the `--json` envelope
 - `tests/test_cli_validation.py`  -  Profile name validation
 - `tests/test_config_layer_isolation.py`  -  The suite never reads the app, host or user configuration layer of the machine it runs on
 - `tests/test_config_overrides.py`  -  `--set` parsing tests
@@ -242,7 +243,10 @@ root label present in one snapshot only, in ascending label order, then one `ent
 recorded entries it could not read, the old one before the new one). Without
 `--json`, each warning is one `Warning: <message>` line on stderr and a failure is one
 `Error: <message>` line on stderr; at the bundled console log level (WARNING) nothing else
-reaches stderr. A usage error (exit 2) and a configuration error (exit 78)
+reaches stderr. Every path these commands print, in the envelope and in the human lines (an
+`output`, a root label, a warning or an error message), is in the stored (`safe_text`) form, the
+form `show` gives: an undecodable byte of a POSIX name reads as the six characters of its escape
+(`\udcff`; in `--json` text `\\udcff`). A usage error (exit 2) and a configuration error (exit 78)
 are plain text on stderr with an empty stdout, with or without `--json`. `show --json` streams
 its rows into the document; if reading fails part-way, stdout holds an unfinished document, the
 error goes to stderr and the exit code is 1.

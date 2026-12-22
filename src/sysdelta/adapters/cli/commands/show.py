@@ -23,12 +23,11 @@ from sysdelta.adapters.fs.roots import absolute_path
 from sysdelta.application.models import RowQuery
 from sysdelta.domain.enums import DiffCategory, StoreKind
 from sysdelta.domain.errors import SysdeltaError
-from sysdelta.domain.paths import printable
 
 from .. import safe_console
 from ..constants import CLICK_CONTEXT_SETTINGS
 from ..context import get_cli_context
-from ..envelope import emit_failure, emit_rows
+from ..envelope import display_text, emit_failure, emit_rows
 from ..exit_codes import ExitCode
 from ..typed_click import argument, option
 from .diff import INCLUDE_CHOICES, include_groups
@@ -58,13 +57,13 @@ def _changed(value: object) -> list[str]:
 
 def _line(kind: StoreKind, row: Mapping[str, object]) -> str:
     """The human line of one row, its path and names escaped for the terminal."""
-    path = printable(_text(row["path"]))
+    path = display_text(_text(row["path"]))
     if kind is StoreKind.SNAPSHOT:
-        return f"{printable(_text(row['kind']))} {path}"
-    line = f"{printable(_text(row['category']))} {path}"
+        return f"{display_text(_text(row['kind']))} {path}"
+    line = f"{display_text(_text(row['category']))} {path}"
     changed = _changed(row["changed"])
     if changed:
-        line += f" [{printable(','.join(changed))}]"
+        line += f" [{display_text(','.join(changed))}]"
     return line
 
 

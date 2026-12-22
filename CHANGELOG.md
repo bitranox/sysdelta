@@ -159,6 +159,13 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 - A `.sdsnap` entry row holding a value it cannot hold is reported as the one `Error:` line. After
   `show` and `export` the interpreter also printed "Exception ignored while closing generator"
   and a traceback ("Cannot operate on a closed database").
+- `snap`, `diff` and `export` show a path holding an undecodable byte in the form the stores hold
+  it, the six characters of its escape (`\udcff`), in every place they print one: the `output`
+  field of `--json`, the `Snapshot written:`, `Diff written:` and `Exported ... to` lines, the
+  root labels `snap` prints, and every warning and error message, in the envelope and on stderr.
+  In `--json` text such a path held the escape of the lone surrogate itself (`\udcff` rather than
+  `\\udcff`), which a JSON reader decodes into a different string than the stored one, and the
+  human lines on stdout printed the byte as `?`.
 - A command whose stdout reader goes away early (`sysdelta show FILE | head -1`) ends with exit
   code 141 and writes nothing to stderr. It printed `Error: [Errno 32] Broken pipe` and
   "Exception ignored while flushing sys.stdout" and ended with exit code 120, also for a

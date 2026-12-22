@@ -7,8 +7,10 @@ With ``--json`` nothing but the envelope reaches stdout, one document followed b
 
 Without ``--json`` each warning is one ``Warning: <message>`` line on stderr and a failure is
 one ``Error: <message>`` line on stderr; each command prints its own human result on stdout.
-Control characters in those lines are escaped (:func:`~sysdelta.domain.paths.printable`), since a
-message can carry a file name.
+A message can carry a file name, so every text a command shows goes through
+:func:`display_text`, and every text in the envelope through
+:func:`~sysdelta.domain.paths.safe_text`: an undecodable byte of a name reads as the escape the
+store holds for it, the same in both forms and in ``show``.
 
 Example:
     >>> from click.testing import CliRunner
@@ -25,7 +27,7 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING
 
-from ...domain.paths import printable
+from ...domain.paths import printable, safe_text
 from . import safe_console
 
 if TYPE_CHECKING:
@@ -34,13 +36,33 @@ if TYPE_CHECKING:
     from ...application.models import Notice
 
 
+def display_text(text: str) -> str:
+    r"""Return *text* as a command shows it on a terminal: ``safe_text``, then ``printable``.
+
+    ``safe_text`` writes an undecodable byte of a file name (a lone surrogate) as its escape, the
+    form a store holds and ``show`` prints; ``printable`` escapes control characters, so a name
+    cannot send terminal escapes. Without the first, the console writes the byte as ``?`` or raw.
+
+    Args:
+        text: A message, path or label about to be printed.
+
+    Returns:
+        The escaped text.
+
+    Example:
+        >>> display_text("u" + chr(0xDCFF) + "d" + chr(0x1B))
+        'u\\udcffd\\x1b'
+    """
+    return printable(safe_text(text))
+
+
 def _warnings(notices: Sequence[Notice]) -> list[dict[str, str]]:
-    return [{"code": notice.code.value, "message": notice.message} for notice in notices]
+    return [{"code": notice.code.value, "message": safe_text(notice.message)} for notice in notices]
 
 
 def _echo_warnings(notices: Sequence[Notice]) -> None:
     for notice in notices:
-        safe_console.echo(f"Warning: {printable(notice.message)}", err=True)
+        safe_console.echo(f"Warning: {display_text(notice.message)}", err=True)
 
 
 def _echo_json(document: Mapping[str, object]) -> None:
@@ -73,13 +95,13 @@ def emit_failure(command: str, error: Exception, notices: Sequence[Notice], *, a
     """
     if not as_json:
         _echo_warnings(notices)
-        safe_console.echo(f"Error: {printable(str(error))}", err=True)
+        safe_console.echo(f"Error: {display_text(str(error))}", err=True)
         return
     _echo_json(
         {
             "ok": False,
             "command": command,
-            "error": {"type": type(error).__name__, "message": str(error)},
+            "error": {"type": type(error).__name__, "message": safe_text(str(error))},
             "warnings": _warnings(notices),
         }
     )
@@ -125,4 +147,4 @@ def emit_rows(
     safe_console.echo(f']}}, "warnings": {_json(_warnings(notices))}}}')
 
 
-__all__ = ["emit_failure", "emit_rows", "emit_success"]
+__all__ = ["display_text", "emit_failure", "emit_rows", "emit_success"]

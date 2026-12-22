@@ -20,12 +20,12 @@ import rich_click as click
 from sysdelta.adapters.fs.roots import absolute_path
 from sysdelta.domain.enums import ExportFormat
 from sysdelta.domain.errors import SysdeltaError
-from sysdelta.domain.paths import printable
+from sysdelta.domain.paths import safe_text
 
 from .. import safe_console
 from ..constants import CLICK_CONTEXT_SETTINGS
 from ..context import get_cli_context
-from ..envelope import emit_failure, emit_success
+from ..envelope import display_text, emit_failure, emit_success
 from ..exit_codes import ExitCode
 from ..typed_click import argument, option
 
@@ -40,7 +40,12 @@ _COMMAND = "export"
 
 def _data(result: ExportResult) -> dict[str, object]:
     """The ``data`` member of the ``--json`` envelope."""
-    return {"output": str(result.output), "format": result.fmt.value, "kind": result.kind.value, "rows": result.rows}
+    return {
+        "output": safe_text(str(result.output)),
+        "format": result.fmt.value,
+        "kind": result.kind.value,
+        "rows": result.rows,
+    }
 
 
 def _run(
@@ -62,7 +67,7 @@ def _run(
         emit_failure(_COMMAND, exc, (), as_json=as_json)
         ctx.exit(ExitCode.GENERAL_ERROR)
     if not as_json:
-        safe_console.echo(f"Exported {result.rows} rows to {printable(str(result.output))}")
+        safe_console.echo(f"Exported {result.rows} rows to {display_text(str(result.output))}")
     emit_success(_COMMAND, _data(result), (), as_json=as_json)
 
 

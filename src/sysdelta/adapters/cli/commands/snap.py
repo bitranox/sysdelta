@@ -21,13 +21,13 @@ from sysdelta.adapters.fs.roots import absolute_path
 from sysdelta.application.models import KEEP_TEXT_MAX_BYTES, RootRequest, SnapshotRequest
 from sysdelta.domain.enums import HashAlgorithm, SourceKind
 from sysdelta.domain.errors import ConfigurationError, DuplicateRootLabelError, SysdeltaError
-from sysdelta.domain.paths import parse_root_argument, parse_size, printable, safe_text
+from sysdelta.domain.paths import parse_root_argument, parse_size, safe_text
 
 from .. import safe_console
 from ..config_load import require_config
 from ..constants import CLICK_CONTEXT_SETTINGS
 from ..context import get_cli_context
-from ..envelope import emit_failure, emit_success
+from ..envelope import display_text, emit_failure, emit_success
 from ..exit_codes import ExitCode
 from ..typed_click import option
 
@@ -65,7 +65,7 @@ def _load_settings(ctx: click.Context) -> SnapshotSettings:
         return load_snapshot_settings(config)
     except ConfigurationError as exc:
         for line in str(exc).splitlines():
-            safe_console.echo(f"Error: {printable(line)}", err=True)
+            safe_console.echo(f"Error: {display_text(line)}", err=True)
         ctx.exit(ExitCode.CONFIG_ERROR)
 
 
@@ -76,13 +76,13 @@ def _size(option_name: str, text: str | None) -> int | None:
     try:
         return parse_size(text)
     except ValueError as exc:
-        raise click.UsageError(f"{option_name}: {printable(str(exc))}") from None
+        raise click.UsageError(f"{option_name}: {display_text(str(exc))}") from None
 
 
 def _keep_text_under(text: str | None) -> int | None:
     size = _size("--keep-text-under", text)
     if size is not None and size > KEEP_TEXT_MAX_BYTES:
-        msg = f"--keep-text-under: {printable(str(text))} is above the limit of {_KEEP_TEXT_LIMIT_TEXT}"
+        msg = f"--keep-text-under: {display_text(str(text))} is above the limit of {_KEEP_TEXT_LIMIT_TEXT}"
         raise click.UsageError(msg)
     return size
 
@@ -97,7 +97,7 @@ def _path_roots(paths: tuple[str, ...]) -> tuple[RootRequest, ...]:
         if not path:
             raise click.UsageError('--path "": the path is empty')
         if not Path(path).is_dir():
-            raise click.UsageError(f"--path {printable(value)}: {printable(path)} is not a directory")
+            raise click.UsageError(f"--path {display_text(value)}: {display_text(path)} is not a directory")
         roots.append(RootRequest(path=absolute_path(path), label=label))
     return tuple(roots)
 
@@ -157,7 +157,7 @@ def _data(result: SnapshotResult) -> dict[str, object]:
         for summary in result.roots
     ]
     return {
-        "output": str(result.output),
+        "output": safe_text(str(result.output)),
         "hash": result.hash_algorithm.value,
         "started_utc": result.started_utc,
         "finished_utc": result.finished_utc,
@@ -168,9 +168,9 @@ def _data(result: SnapshotResult) -> dict[str, object]:
 
 
 def _echo_human(result: SnapshotResult) -> None:
-    safe_console.echo(f"Snapshot written: {printable(str(result.output))}")
+    safe_console.echo(f"Snapshot written: {display_text(str(result.output))}")
     for summary in result.roots:
-        label = printable(summary.info.label)
+        label = display_text(summary.info.label)
         safe_console.echo(f"  {label}: {summary.entries} entries, {summary.errors} errors")
 
 
@@ -179,7 +179,7 @@ def _run(ctx: click.Context, request: SnapshotRequest, *, services: AppServices,
     try:
         result = services.take_snapshot(request)
     except DuplicateRootLabelError as exc:
-        raise click.UsageError(printable(str(exc))) from None
+        raise click.UsageError(display_text(str(exc))) from None
     except (SysdeltaError, OSError) as exc:
         # INFO: the Error: line reports the failure; a WARN record would repeat it at the default level.
         logger.info("Snapshot failed", extra={"error_type": type(exc).__name__})

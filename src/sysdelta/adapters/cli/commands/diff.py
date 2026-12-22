@@ -20,13 +20,13 @@ from sysdelta.application.models import DiffRequest
 from sysdelta.domain.classify import summarise
 from sysdelta.domain.enums import DiffCategory, IncludeGroup
 from sysdelta.domain.errors import ConfigurationError, SysdeltaError
-from sysdelta.domain.paths import printable
+from sysdelta.domain.paths import safe_text
 
 from .. import safe_console
 from ..config_load import require_config
 from ..constants import CLICK_CONTEXT_SETTINGS
 from ..context import get_cli_context
-from ..envelope import emit_failure, emit_success
+from ..envelope import display_text, emit_failure, emit_success
 from ..exit_codes import ExitCode
 from ..typed_click import argument, option
 
@@ -52,7 +52,7 @@ def _load_settings(ctx: click.Context) -> DiffSettings:
         return load_diff_settings(config)
     except ConfigurationError as exc:
         for line in str(exc).splitlines():
-            safe_console.echo(f"Error: {printable(line)}", err=True)
+            safe_console.echo(f"Error: {display_text(line)}", err=True)
         ctx.exit(ExitCode.CONFIG_ERROR)
 
 
@@ -60,7 +60,7 @@ def _input(name: str, value: str) -> Path:
     """An input snapshot path made absolute; one that is not an existing file is a usage error."""
     path = Path(absolute_path(value))
     if not path.is_file():
-        raise click.UsageError(f"{name} {printable(value)}: {printable(str(path))} is not a file")
+        raise click.UsageError(f"{name} {display_text(value)}: {display_text(str(path))} is not a file")
     return path
 
 
@@ -99,7 +99,7 @@ def _data(result: DiffResult, include: frozenset[IncludeGroup]) -> dict[str, obj
         for root in result.roots
     ]
     return {
-        "output": str(result.output),
+        "output": safe_text(str(result.output)),
         "changes": result.changes,
         "summary": summary,
         "hidden": hidden,
@@ -109,7 +109,7 @@ def _data(result: DiffResult, include: frozenset[IncludeGroup]) -> dict[str, obj
 
 def _echo_human(result: DiffResult, include: frozenset[IncludeGroup]) -> None:
     summary, hidden = _summary(result, include)
-    safe_console.echo(f"Diff written: {printable(str(result.output))}")
+    safe_console.echo(f"Diff written: {display_text(str(result.output))}")
     for category in DiffCategory:
         safe_console.echo(f"{category.value:<{_NAME_WIDTH}}{summary[category.value]}")
     self_count = hidden[IncludeGroup.SELF.value]
