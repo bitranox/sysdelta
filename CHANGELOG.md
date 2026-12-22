@@ -104,6 +104,9 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   (hash algorithm, `--exclude`, `--one-file-system`, ...), naming them, before any
   `unpaired_root` warning: an entry one snapshot left out and the other recorded then shows as
   added or deleted.
+- `show` and `export` refuse a `.sddiff` whose change rows name a root that has no row in its
+  `roots` table (`StoreFormatError`, "invalid change row: root ... has no roots row", exit 1):
+  such rows were left out of the listing, its total and the export without a word.
 
 ### Changed
 

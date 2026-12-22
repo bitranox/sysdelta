@@ -433,6 +433,26 @@ def test_a_failure_mid_stream_leaves_no_output_and_no_partial(
 
 @pytest.mark.os_agnostic
 @pytest.mark.parametrize("fmt", ["csv", "jsonl"])
+def test_a_change_row_of_a_missing_root_is_refused(cli_runner: CliRunner, diff: Path, tmp_path: Path, fmt: str) -> None:
+    """Rows whose root has no ``roots`` row are refused, never left out of the export."""
+    connection = sqlite3.connect(diff)
+    connection.execute("DELETE FROM roots WHERE label = 'data'")
+    connection.commit()
+    connection.close()
+    output = tmp_path / f"out.{fmt}"
+
+    result = _export(cli_runner, str(diff), "--format", fmt, "-o", str(output), "--json")
+
+    envelope = json.loads(result.stdout)
+    assert result.exit_code == 1, result.output
+    assert (envelope["ok"], envelope["error"]["type"]) == (False, "StoreFormatError")
+    assert "root 'data' has no roots row" in envelope["error"]["message"]
+    assert not output.exists()
+    assert list(output.parent.glob(output.name + ".*" + PARTIAL_SUFFIX)) == []
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("fmt", ["csv", "jsonl"])
 def test_a_damaged_diff_column_exits_1_naming_the_column(
     cli_runner: CliRunner, diff: Path, tmp_path: Path, fmt: str
 ) -> None:

@@ -531,7 +531,9 @@ file whose application id is not the expected one (`StoreFormatError`) or whose
 `PRAGMA user_version` it does not know (`SchemaVersionError`). Every column of every row read
 from either kind is checked against its type and vocabulary; a row holding a value its column
 cannot hold stops `show`, `diff` or `export` with `StoreFormatError` naming the row kind and
-column (`invalid entry row: ...`, `invalid change row: <column> ...`).
+column (`invalid entry row: ...`, `invalid change row: <column> ...`). A change row whose
+`root` has no row in the diff's `roots` table stops `show` and `export` the same way
+(`invalid change row: root ... has no roots row`).
 
 ### Snapshot (`.sdsnap`)
 

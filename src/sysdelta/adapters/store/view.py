@@ -13,6 +13,9 @@ Filtering (:class:`~sysdelta.application.models.RowQuery`):
   crosses ``/``;
 * ``all_rows`` keeps every row.
 
+A diff change row whose root has no ``roots`` row raises
+:class:`~sysdelta.domain.errors.StoreFormatError` when the stream reaches it.
+
 Example:
     >>> _normalised("C:\\data\\A", case_insensitive=True)
     'c:/data/a'
@@ -48,8 +51,8 @@ _SELECT_CHANGES: Final = (
     "SELECT changes.root, changes.path, changes.rel_path, changes.category, changes.noise, changes.volatile, "
     "changes.changed, changes.old_kind, changes.new_kind, changes.old_size, changes.new_size, "
     "changes.old_mtime_ns, changes.new_mtime_ns, changes.old_hash, changes.new_hash, "
-    "roots.case_insensitive AS root_case_insensitive "
-    "FROM changes JOIN roots ON roots.label = changes.root "
+    "roots.label AS root_label, roots.case_insensitive AS root_case_insensitive "
+    "FROM changes LEFT JOIN roots ON roots.label = changes.root "
     "ORDER BY changes.change_id"
 )
 
@@ -289,6 +292,7 @@ class _DiffView:
         try:
             for stored in _fetched(cursor, self._path):
                 row, category = self._decode(stored)
+                _require_root(stored, self._path)
                 if keep.keeps(row, category, case_insensitive=bool(stored["root_case_insensitive"])):
                     yield row
         finally:
@@ -299,6 +303,16 @@ class _DiffView:
             stream.close()
         self._streams.clear()
         self._connection.close()
+
+
+def _require_root(stored: sqlite3.Row, path: Path) -> None:
+    """Refuse a change row whose root has no ``roots`` row.
+
+    The query joins ``roots`` with a LEFT JOIN so such a row still arrives here: an inner join
+    would leave it out of the listing, its total and the export without a word.
+    """
+    if stored["root_label"] is None:
+        raise StoreFormatError(f"{path}: invalid change row: root {stored['root']!r} has no roots row")
 
 
 def _fetched(cursor: sqlite3.Cursor, path: Path) -> Iterator[sqlite3.Row]:

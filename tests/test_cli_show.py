@@ -324,3 +324,24 @@ def test_a_corrupt_row_exits_1(cli_runner: CliRunner, diff: Path, as_json: bool)
         assert result.stdout == ""
         assert result.stderr.startswith("Error: ")
         assert "changed is not JSON" in result.stderr
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("as_json", [False, True], ids=["human", "json"])
+def test_a_change_row_of_a_missing_root_is_refused(cli_runner: CliRunner, diff: Path, as_json: bool) -> None:
+    """Rows whose root has no ``roots`` row are refused, never dropped from the listing and its total."""
+    connection = sqlite3.connect(diff)
+    connection.execute("DELETE FROM roots WHERE label = 'data'")
+    connection.commit()
+    connection.close()
+
+    result = _show(cli_runner, str(diff), *(["--json"] if as_json else []))
+
+    assert result.exit_code == 1, result.output
+    if as_json:
+        envelope = _envelope(result)
+        assert (envelope["ok"], envelope["error"]["type"]) == (False, "StoreFormatError")
+        assert "root 'data' has no roots row" in envelope["error"]["message"]
+    else:
+        assert result.stdout == ""
+        assert "root 'data' has no roots row" in result.stderr
