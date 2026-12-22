@@ -3,7 +3,9 @@
 The walk is iterative and streams each directory from :func:`os.scandir`. It holds the stack of
 pending directories (at most the sibling directories along the current path), one open
 ``scandir`` iterator and the owner and group name caches; nothing grows with the number of
-files. It never follows a symlink or a Windows junction below the root.
+files. It never follows a symlink or a Windows junction below the root, and it lists a
+directory only while its path still names the directory it described (same device and inode),
+so a directory swapped for a link or another directory during the walk is not entered.
 
 A directory's row is yielded after its listing has ended, so an error that ends the listing
 part-way (a disk error on one entry, a directory removed while it is read) can still be set on
@@ -23,6 +25,7 @@ Example:
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import os
 import stat
@@ -51,22 +54,42 @@ if TYPE_CHECKING:
 
     #: Returns the device of the entry at a path from its stat result.
     DeviceOf = Callable[[str, os.stat_result], int]
-    #: Lists one directory; an ``OSError`` may come when it is opened or from any later entry.
-    ListDirectory = Callable[[str], Generator[os.DirEntry[str]]]
+    #: Lists the directory at a path that must still have the given ``(st_dev, st_ino)``; an
+    #: ``OSError`` may come when it is opened or from any later entry. Only an entry's ``name``
+    #: is read, never its ``path``.
+    ListDirectory = Callable[[str, tuple[int, int]], Generator[os.DirEntry[str]]]
 
 #: The extended attribute that holds a file's POSIX access ACL on Linux.
 POSIX_ACL_XATTR: Final = "system.posix_acl_access"
 
 _ROOT_REL_PATH: Final = "."
 
+#: Opening a directory for listing; both flags are POSIX-only and unused on Windows.
+_O_DIRECTORY: Final = getattr(os, "O_DIRECTORY", 0)
+_O_CLOEXEC: Final = getattr(os, "O_CLOEXEC", 0)
+
+
+class DirectoryChangedError(OSError):
+    """The directory at a path is no longer the one whose row was recorded, so it is not listed.
+
+    Something replaced it between its parent's listing and its own: a symlink or junction now
+    pointing elsewhere, or another directory moved into its place. Listing it would put entries
+    from outside the root, or from another directory, under the recorded row.
+    """
+
 
 @dataclass(frozen=True, slots=True)
 class _Pending:
-    """A directory whose row waits until ``scandir`` has been tried on it."""
+    """A directory whose row waits until ``scandir`` has been tried on it.
+
+    ``identity`` is its ``(st_dev, st_ino)`` when it was described; it is listed only if the
+    path still names that directory.
+    """
 
     os_path: str
     raw_rel: str
     record: FileRecord
+    identity: tuple[int, int]
 
 
 @dataclass(frozen=True, slots=True)
@@ -171,9 +194,11 @@ def make_walker(*, device_of: DeviceOf | None = None, list_directory: ListDirect
         device_of: Returns the device of the entry at a path from its stat result; the
             default is ``stat_result.st_dev``. A test passes its own to place a boundary
             inside a temporary directory.
-        list_directory: Lists the entries of one directory; the default streams
-            :func:`os.scandir`. A test passes its own to fail part-way through a listing, which
-            a real filesystem does not do on demand.
+        list_directory: Lists the entries of one directory, given its path and the
+            ``(st_dev, st_ino)`` it must still have; the default streams :func:`os.scandir`
+            and raises :class:`DirectoryChangedError` when the identity differs. A test passes
+            its own to fail part-way through a listing, which a real filesystem does not do on
+            demand.
 
     Returns:
         A function satisfying the ``WalkFiles`` port.
@@ -237,7 +262,7 @@ def _walk_root(
     if record.kind is not EntryKind.DIR:
         yield root.os_path, record
         return
-    stack = [_Pending(root.os_path, "", record)]
+    stack = [_Pending(root.os_path, "", record, _identity(result))]
     while stack:
         yield from _list_directory(walk, stack.pop(), stack)
 
@@ -250,7 +275,7 @@ def _list_directory(walk: _Walk, pending: _Pending, stack: list[_Pending]) -> It
     ``_visit`` handles the errors of one entry.
     """
     error: str | None = None
-    with contextlib.closing(walk.list_directory(pending.os_path)) as entries:
+    with contextlib.closing(walk.list_directory(pending.os_path, pending.identity)) as entries:
         while True:
             try:
                 entry = next(entries)
@@ -259,34 +284,67 @@ def _list_directory(walk: _Walk, pending: _Pending, stack: list[_Pending]) -> It
             except OSError as exc:
                 error = type(exc).__name__
                 break
-            item = _visit(walk, entry, pending.raw_rel, stack)
+            item = _visit(walk, entry, pending, stack)
             if item is not None:
                 yield item
     yield pending.os_path, pending.record if error is None else replace(pending.record, error=error)
 
 
-def _scandir(path: str) -> Generator[os.DirEntry[str]]:
-    """Stream the entries of the directory at *path*, closing the ``scandir`` handle at the end."""
-    with os.scandir(path) as entries:
-        yield from entries
+def _scandir(path: str, identity: tuple[int, int]) -> Generator[os.DirEntry[str]]:
+    """Stream the entries of the directory at *path* if it still has *identity*.
+
+    On POSIX the directory is opened once and both the identity check and the listing go
+    through that descriptor, so a swap at the path after the check cannot redirect the
+    listing. Windows cannot list through a descriptor; there the path is checked just before
+    it is listed, which leaves only the moment between the two.
+
+    Raises:
+        DirectoryChangedError: The path names another directory than the one described.
+    """
+    if os.scandir not in os.supports_fd:
+        _require_identity(path, os.stat(path), identity)
+        with os.scandir(path) as entries:
+            yield from entries
+        return
+    descriptor = os.open(path, os.O_RDONLY | _O_DIRECTORY | _O_CLOEXEC)
+    try:
+        _require_identity(path, os.fstat(descriptor), identity)
+        with os.scandir(descriptor) as entries:
+            yield from entries
+    finally:
+        os.close(descriptor)
+
+
+def _require_identity(path: str, result: os.stat_result, identity: tuple[int, int]) -> None:
+    if _identity(result) != identity:
+        raise DirectoryChangedError(errno.ESTALE, "directory changed while walking", path)
+
+
+def _identity(result: os.stat_result) -> tuple[int, int]:
+    return (result.st_dev, result.st_ino)
 
 
 def _visit(
-    walk: _Walk, entry: os.DirEntry[str], parent_rel: str, stack: list[_Pending]
+    walk: _Walk, entry: os.DirEntry[str], parent: _Pending, stack: list[_Pending]
 ) -> tuple[str, FileRecord] | None:
-    """The item of one entry, or None when it is excluded or waits on *stack* as a directory."""
-    raw_rel = f"{parent_rel}/{entry.name}" if parent_rel else entry.name
-    if walk.is_excluded(entry.path, raw_rel, is_dir=_entry_is_dir(entry)):
+    """The item of one entry, or None when it is excluded or waits on *stack* as a directory.
+
+    The entry's path is built from its parent's, because a listing through a descriptor
+    gives entries whose ``path`` is only their name.
+    """
+    os_path = os.path.join(parent.os_path, entry.name)
+    raw_rel = f"{parent.raw_rel}/{entry.name}" if parent.raw_rel else entry.name
+    if walk.is_excluded(os_path, raw_rel, is_dir=_entry_is_dir(entry)):
         return None
     try:
-        result = _lstat(entry)
+        result = _lstat(entry, os_path)
     except OSError as exc:
-        return entry.path, _error_record(safe_text(raw_rel), raw_rel, exc)
-    record = _describe(walk, entry.path, raw_rel, result)
-    if record.kind is EntryKind.DIR and walk.descends_into(entry.path, result):
-        stack.append(_Pending(entry.path, raw_rel, record))
+        return os_path, _error_record(safe_text(raw_rel), raw_rel, exc)
+    record = _describe(walk, os_path, raw_rel, result)
+    if record.kind is EntryKind.DIR and walk.descends_into(os_path, result):
+        stack.append(_Pending(os_path, raw_rel, record, _identity(result)))
         return None
-    return entry.path, record
+    return os_path, record
 
 
 def _directory_identity(path: str) -> tuple[int, int] | None:
@@ -383,10 +441,10 @@ def _entry_is_dir(entry: os.DirEntry[str]) -> bool:
         return False
 
 
-def _lstat(entry: os.DirEntry[str]) -> os.stat_result:
+def _lstat(entry: os.DirEntry[str], os_path: str) -> os.stat_result:
     # On Windows a DirEntry's stat leaves st_ino, st_nlink and st_dev at 0.
     if sys.platform == "win32":
-        return os.lstat(entry.path)
+        return os.lstat(os_path)
     return entry.stat(follow_symlinks=False)
 
 
@@ -473,6 +531,7 @@ walk_files: WalkFiles = make_walker()
 
 __all__ = [
     "POSIX_ACL_XATTR",
+    "DirectoryChangedError",
     "make_walker",
     "walk_files",
 ]

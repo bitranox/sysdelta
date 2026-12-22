@@ -538,11 +538,11 @@ def test_a_time_beyond_64_bits_does_not_stop_the_snapshot(cli_runner: CliRunner,
     assert stored.error is None
 
 
-def _failing_listing(directory: Path) -> Callable[[str], Generator[os.DirEntry[str]]]:
+def _failing_listing(directory: Path) -> Callable[[str, tuple[int, int]], Generator[os.DirEntry[str]]]:
     """A listing that raises EIO in *directory* after its first entry, like a disk error."""
     failing = str(directory)
 
-    def list_directory(path: str) -> Generator[os.DirEntry[str]]:
+    def list_directory(path: str, _identity: tuple[int, int]) -> Generator[os.DirEntry[str]]:
         with os.scandir(path) as entries:
             for number, entry in enumerate(entries):
                 if path == failing and number == 1:

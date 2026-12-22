@@ -34,7 +34,7 @@ moves or removes a module, a CLI option or a public name.
 - `src/sysdelta/adapters/fs/`  -  Filesystem adapters:
   - `__init__.py`  -  Package marker
   - `roots.py`  -  `absolute_path`, root description (case sensitivity, filesystem type, capabilities), the system roots and the host facts
-  - `walker.py`  -  The scandir walker: one `FileRecord` per entry, `.gitignore`-style excludes through igittigitt, never following a symlink or junction below a root
+  - `walker.py`  -  The scandir walker: one `FileRecord` per entry, `.gitignore`-style excludes through igittigitt, never following a symlink or junction below a root, and listing a directory only while its path still names the directory it recorded (`DirectoryChangedError` otherwise)
   - `content.py`  -  The content reader: hash, executable type and kept text of one regular file, read once in chunks
 - `src/sysdelta/adapters/store/`  -  SQLite stores:
   - `__init__.py`  -  Package marker

@@ -106,6 +106,55 @@ def test_a_symlink_loop_is_recorded_once_and_not_followed(tmp_path: Path) -> Non
 
 @pytest.mark.os_agnostic
 @_NO_SYMLINKS_ON_WINDOWS
+def test_a_directory_swapped_for_a_symlink_after_it_was_listed_is_not_followed(tmp_path: Path) -> None:
+    # The walk is lazy: the root's row comes after the root's listing has pushed "sub", and
+    # before "sub" is listed, so swapping it there is the race of a live filesystem, made exact.
+    tree = tmp_path / "tree"
+    make_files(tree, "a.txt", "sub/inside.txt")
+    outside = tmp_path / "outside"
+    make_files(outside, "secret.txt")
+    walker = make_walker()
+    rows: dict[str, str | None] = {}
+    for _os_path, record in walker(root_of(tree), plan=WalkPlan(), on_boundary=lambda _path: None):
+        rows[record.rel_path] = record.error
+        if record.rel_path == ".":
+            (tree / "sub").rename(tmp_path / "moved-away")
+            (tree / "sub").symlink_to(outside, target_is_directory=True)
+
+    assert not [key for key in rows if key.startswith("sub/")]
+    assert rows["sub"] == "DirectoryChangedError"
+
+
+@pytest.mark.os_agnostic
+def test_a_directory_replaced_by_another_after_it_was_listed_is_not_listed(tmp_path: Path) -> None:
+    # A directory moved into the old one's place is not the directory whose row was recorded,
+    # so its entries would sit under a row describing something else.
+    tree = tmp_path / "tree"
+    make_files(tree, "sub/inside.txt")
+    make_files(tmp_path, "other/elsewhere.txt")
+    walker = make_walker()
+    rows: dict[str, str | None] = {}
+    for _os_path, record in walker(root_of(tree), plan=WalkPlan(), on_boundary=lambda _path: None):
+        rows[record.rel_path] = record.error
+        if record.rel_path == ".":
+            (tree / "sub").rename(tmp_path / "moved-away")
+            (tmp_path / "other").rename(tree / "sub")
+
+    assert not [key for key in rows if key.startswith("sub/")]
+    assert rows["sub"] == "DirectoryChangedError"
+
+
+@pytest.mark.os_agnostic
+def test_an_unchanged_directory_is_still_listed_after_the_identity_check(tmp_path: Path) -> None:
+    # Liveness of the two tests above: the same walk with nothing swapped lists "sub".
+    make_files(tmp_path, "sub/inside.txt")
+    records = walk_records(tmp_path)
+    assert records["sub"].error is None
+    assert "sub/inside.txt" in records
+
+
+@pytest.mark.os_agnostic
+@_NO_SYMLINKS_ON_WINDOWS
 def test_a_symlink_to_a_file_keeps_the_file_out_of_the_symlink_row(tmp_path: Path) -> None:
     make_files(tmp_path, "real.txt")
     (tmp_path / "link").symlink_to(tmp_path / "real.txt")
@@ -351,11 +400,13 @@ def test_a_time_beyond_64_bits_is_recorded_as_none(tmp_path: Path) -> None:
     assert records["plain.txt"].mtime_ns is not None
 
 
-def _listing_failing_in(directory: Path, *, after: int) -> Callable[[str], Generator[os.DirEntry[str]]]:
+def _listing_failing_in(
+    directory: Path, *, after: int
+) -> Callable[[str, tuple[int, int]], Generator[os.DirEntry[str]]]:
     """A directory listing that raises EIO in *directory* after *after* entries, like a disk error."""
     failing = str(directory)
 
-    def list_directory(path: str) -> Generator[os.DirEntry[str]]:
+    def list_directory(path: str, _identity: tuple[int, int]) -> Generator[os.DirEntry[str]]:
         with os.scandir(path) as entries:
             for number, entry in enumerate(entries):
                 if path == failing and number == after:

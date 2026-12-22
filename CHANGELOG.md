@@ -49,6 +49,11 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   `output_inside_root` on the real locations of output and root: an output spelled through a
   symlink into a scanned root is no longer walked and hashed while it is written, and it is
   warned about.
+- `snap` lists a directory only if its path still names the directory it recorded (same device
+  and inode). A directory replaced while the walk runs, by a symlink or junction to somewhere
+  else or by another directory moved into its place, keeps its recorded row with the error
+  `DirectoryChangedError`, and the replacement's entries are not listed under it. On POSIX the
+  check and the listing go through one open directory handle.
 - `diff` warns with `options_differ` when the two snapshots were taken with different options
   (hash algorithm, `--exclude`, `--one-file-system`, ...), naming them, before any
   `unpaired_root` warning: an entry one snapshot left out and the other recorded then shows as
