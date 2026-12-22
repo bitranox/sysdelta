@@ -198,7 +198,7 @@ POSIX-conventional exit codes defined in `adapters/cli/exit_codes.py`:
 | 78   | `CONFIG_ERROR`      | Configuration missing, not loadable or invalid                                                           |
 | 110  | `TIMEOUT`           | Operation timed out                                                                                      |
 | 130  | `SIGNAL_INT`        | Interrupted (SIGINT/Ctrl+C)                                                                              |
-| 141  | `BROKEN_PIPE`       | The reader of stdout went away (`sysdelta show FILE \| head -1`) before all output was written           |
+| 141  | `BROKEN_PIPE`       | Output pipe closed                                                                                       |
 | 143  | `SIGNAL_TERM`       | Terminated (SIGTERM)                                                                                     |
 
 The snapshot commands `snap`, `diff`, `show` and `export` use four of these:
@@ -214,11 +214,10 @@ Entries `snap` could not read do not change its exit code: each is stored with t
 class name in its `error` column, counted per root, and reported by one `entry_errors` warning.
 A directory whose listing fails part way keeps the entries read before the failure, and its own
 row carries the error.
-Every command ends with 141 and nothing on stderr when the reader of its stdout goes away
-before all output was written (`sysdelta show FILE | head -1`): `adapters/cli/main.py` flushes
-stdout and stderr once more at the process boundary, so output still in the buffer cannot fail
-in the interpreter's own exit flush. A run that already failed keeps its code when only that
-last flush meets the gone reader.
+A command whose stdout reader goes away before all output was written
+(`sysdelta show FILE | head -1`) prints `Error: [Errno 32] Broken pipe` and "Exception ignored
+while flushing sys.stdout" and ends with exit code 120 (an open question, see "Departures from
+the P1 plan").
 Ctrl+C ends a command with exit code 1 and `Abort:` on stderr, not the 130 of the interrupt
 mapping (an open question, see "Departures from the P1 plan"); the partial output file is
 removed, also when the interrupt arrives during the final rename. A file a worker thread is reading when Ctrl+C arrives is given up after the chunk in
@@ -933,9 +932,6 @@ exists, or that the test replacing it is named below.
 
 ### Exit codes and the command line
 
-- **A reader that goes away ends a command with 141.** Plan lines 200-206 list 0, 1, 2 and 78
-  and the interrupt mapping of `lib_cli_exit_tools`, and say nothing of a closed stdout. The
-  code uses `lib_cli_exit_tools`' broken-pipe code, 141, with nothing on stderr.
 - **The bundled console log level is WARNING (owner's decision Q17).** Plan lines 214-215
   allow only `Warning:` and `Error:` lines on stderr without `--json`; the CLI template's bundled
   `90-logging.toml` set `console_level = "INFO"`, so `snap`, `diff`, `show` and `export` also
@@ -969,6 +965,13 @@ owner decides; the code does what the plan says unless a departure above says ot
   another entry's suffixed key; the plan records both as known limitations.
 - Ctrl+C during a command ends with exit code 1 (`Abort:` on stderr) instead of the 130 of the
   interrupt mapping; the exit path is shared with the CLI template.
+- A command whose stdout reader goes away early (`sysdelta show FILE | head -1`) prints
+  `Error: [Errno 32] Broken pipe` and "Exception ignored while flushing sys.stdout" and ends
+  with exit code 120, also when its whole output fit in the stream buffer (`sysdelta info`,
+  `--help`). The process boundary in `adapters/cli/main.py` comes from the CLI template, and the
+  helpers a fix needs already live inside `lib_cli_exit_tools`; the owner's decision (Q18) is to
+  fix it there or in the template first, together with the Ctrl+C exit path above, and then take
+  it into sysdelta.
 - One directory snapped once with and once without `--ignore-case` under default labels is
   diffed as two unpaired roots, not refused.
 - The `hidden:` line of `diff` counts the hidden groups whether or not `--include` shows them.

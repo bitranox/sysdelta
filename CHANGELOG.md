@@ -166,10 +166,6 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   In `--json` text such a path held the escape of the lone surrogate itself (`\udcff` rather than
   `\\udcff`), which a JSON reader decodes into a different string than the stored one, and the
   human lines on stdout printed the byte as `?`.
-- A command whose stdout reader goes away early (`sysdelta show FILE | head -1`) ends with exit
-  code 141 and writes nothing to stderr. It printed `Error: [Errno 32] Broken pipe` and
-  "Exception ignored while flushing sys.stdout" and ended with exit code 120, also for a
-  command whose whole output fit in the stream buffer (`sysdelta info`, `--help`).
 - `snap --max-hash-size` and `--keep-text-under` refuse a size whose suffix is U+212A KELVIN
   SIGN (`1` followed by it) as a usage error (exit 2) naming the option. It matched `k` under
   Unicode case folding and then failed with an uncaught `KeyError` (exit 1 and a traceback).
@@ -207,7 +203,9 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 - The module reference lists every place the code departs from the P1 plan, with the plan line,
   what the code does instead and why, and the questions that are still open. It also corrects
   the exit code of Ctrl+C: a command interrupted that way ends with 1 (`Abort:` on stderr), not
-  130.
+  130. A command whose stdout reader goes away early (`sysdelta show FILE | head -1`) still
+  prints `Error: [Errno 32] Broken pipe` and ends with exit code 120; both wait for a shared fix
+  in `lib_cli_exit_tools` or the CLI template.
 - `get_config.cache_clear()` is a method of the loader object rather than an attribute attached
   to a function, and the command tree, the commands and the in-memory adapters are imported at
   module top: no inline type or lint suppression is needed for them.
