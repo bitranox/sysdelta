@@ -98,6 +98,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   the form `show --json` reports them in: an undecodable byte of a POSIX name is written as its
   escape (`u\\udcffd`). It was a JSON lone-surrogate escape (`u\udcffd`) that reads back as a
   different string than the stored one.
+- On Linux a root's `fs_type` is the filesystem mounted last when several are stacked on the
+  same mount point (the one a path there reaches); it was the first, hidden one.
 - `diff` warns with `options_differ` when the two snapshots were taken with different options
   (hash algorithm, `--exclude`, `--one-file-system`, ...), naming them, before any
   `unpaired_root` warning: an entry one snapshot left out and the other recorded then shows as

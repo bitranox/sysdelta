@@ -11,7 +11,14 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from sysdelta.adapters.fs.roots import absolute_path, describe_root, host_facts, is_inside_root, list_system_roots
+from sysdelta.adapters.fs.roots import (
+    _longest_mount_type,  # pyright: ignore[reportPrivateUsage]
+    absolute_path,
+    describe_root,
+    host_facts,
+    is_inside_root,
+    list_system_roots,
+)
 from sysdelta.domain.enums import Capability, SourceKind
 from sysdelta.domain.paths import default_label
 
@@ -92,6 +99,33 @@ def test_linux_reports_a_filesystem_type(tmp_path: Path) -> None:
     fs_type = _describe(tmp_path).fs_type
     assert isinstance(fs_type, str)
     assert fs_type
+
+
+# Two mountinfo lines with the same mount point: the second is mounted over the first and is
+# the filesystem a path there actually reaches.
+_STACKED_MOUNTS = (
+    "1 0 0:1 / / rw - ext4 /dev/a rw",
+    "2 1 0:2 / /data rw - ext4 /dev/b rw",
+    "3 2 0:3 / /data rw - cgroup2 cg rw",
+)
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("os_path", ["/data", "/data/x"])
+def test_a_stacked_mount_point_reports_the_type_mounted_last(os_path: str) -> None:
+    assert _longest_mount_type(_STACKED_MOUNTS, os_path) == "cgroup2"
+
+
+@pytest.mark.os_agnostic
+def test_a_longer_mount_point_wins_over_a_shorter_one_listed_after_it() -> None:
+    table = (
+        "1 0 0:1 / / rw - ext4 /dev/a rw",
+        "2 1 0:2 / /data/x rw - tmpfs tmpfs rw",
+        "3 1 0:3 / /data rw - cgroup2 cg rw",
+    )
+
+    assert _longest_mount_type(table, "/data/x/y") == "tmpfs"
+    assert _longest_mount_type(table, "/data/z") == "cgroup2"
 
 
 @pytest.mark.os_linux

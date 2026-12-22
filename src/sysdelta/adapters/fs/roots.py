@@ -206,10 +206,15 @@ def _filesystem_type(os_path: str) -> str | None:
 def _longest_mount_type(lines: Iterable[str], os_path: str) -> str | None:
     """The filesystem type of the longest mount point in *lines* that is a path prefix of *os_path*.
 
+    Among mount points of equal length the last line wins: a later line with the same mount
+    point is mounted over the earlier one, so it is the filesystem the path actually reaches.
+
     Example:
         >>> table = ["22 1 0:21 / / rw - ext4 /dev/sda1 rw", "30 22 0:25 / /tmp rw shared:5 - tmpfs tmpfs rw"]
         >>> _longest_mount_type(table, "/tmp/a"), _longest_mount_type(table, "/tmpx"), _longest_mount_type([], "/")
         ('tmpfs', 'ext4', None)
+        >>> _longest_mount_type([*table, "31 30 0:26 / /tmp rw - cgroup2 cgroup2 rw"], "/tmp/a")
+        'cgroup2'
     """
     best_length = -1
     best_type: str | None = None
@@ -217,7 +222,7 @@ def _longest_mount_type(lines: Iterable[str], os_path: str) -> str | None:
         mount = _parse_mount(line)
         if mount is None:
             continue
-        if len(mount.point) > best_length and _is_path_prefix(mount.point, os_path):
+        if len(mount.point) >= best_length and _is_path_prefix(mount.point, os_path):
             best_length, best_type = len(mount.point), mount.fs_type
     return best_type
 
