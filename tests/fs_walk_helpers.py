@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 from typing import TYPE_CHECKING, Final
 
@@ -129,6 +130,23 @@ def make_junction(link: Path, target: Path) -> None:
     _winapi.CreateJunction(str(target), str(link))
 
 
+def make_case_sensitive(folder: Path) -> bool:
+    """Try to turn on NTFS's per-folder case sensitivity for the empty *folder*; whether names in it now differ by case.
+
+    Windows needs an administrator and the Windows Subsystem for Linux feature or a recent build for
+    it; where it refuses, the folder stays as it was. On every other system the filesystem decides.
+    """
+    if sys.platform == "win32":
+        subprocess.run(
+            [r"C:\Windows\System32\fsutil.exe", "file", "setCaseSensitiveInfo", ".", "enable"],
+            cwd=folder,
+            capture_output=True,
+            check=False,
+            timeout=30,
+        )
+    return not names_fold_case(folder)
+
+
 def decomposed_names_survive(directory: Path) -> bool:
     """Whether *directory* lists a decomposed (NFD) file name as it was created.
 
@@ -183,6 +201,7 @@ __all__ = [
     "ignore_boundary",
     "ignore_own_entry",
     "ignore_self_path",
+    "make_case_sensitive",
     "make_files",
     "make_junction",
     "names_fold_case",

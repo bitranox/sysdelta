@@ -674,7 +674,7 @@ in the snapshot's `roots` table stops `show`, `export` and `diff`
   enter or cannot list, and the output in it under the name the user gave. A filesystem that
   ignores case or Unicode form may list the output under another name; that name is recorded as
   well, read from the run's own partial file, which exists before the walk, or from an existing
-  output `--force` replaces. The second counts only when the folder was listed to its end and
+  output `--force` replaces (Windows lists it under the new name; macOS was not measured). The second counts only when the folder was listed to its end and
   shows no other name of that file, since a second name is a hard link the user made. A folder
   the excludes leave out has no row and no own entry.
 
@@ -757,7 +757,7 @@ exists, or that the test replacing it is named below.
   every row whose path differs. A content change under another name is `silent` only when the file
   ids do not show another file. Why: owner decision, 2026-12-23 ("Show the renamed entry"); another
   file put in the place of a case variant brings its own modification time, which is no sign of
-  tampering. Seen: `metadata /data/A [name] (was a)`.
+  tampering. Seen: `metadata /data/A [ctime_ns,name] (was a)`.
   `test_a_case_insensitive_root_pairs_names_that_differ_in_case` keeps its name and expects the rows
   of the renamed entries.
 - **A snapshot records which entries are the tool's own.** Plan lines 777-821 (Task 4) have three

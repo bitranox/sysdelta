@@ -13,7 +13,13 @@ import sqlite3
 from typing import TYPE_CHECKING
 
 import pytest
-from fs_walk_helpers import composed_name_finds_decomposed, decomposed_names_survive, make_files, names_fold_case
+from fs_walk_helpers import (
+    composed_name_finds_decomposed,
+    decomposed_names_survive,
+    make_case_sensitive,
+    make_files,
+    names_fold_case,
+)
 
 from sysdelta.adapters import cli as cli_mod
 from sysdelta.adapters.fs.content import ContentReader
@@ -48,13 +54,27 @@ def tree(tmp_path: Path) -> Path:
     return root
 
 
+@pytest.fixture
+def two_name_tree(tmp_path: Path) -> Path:
+    """A tree that holds two files whose names differ in case or Unicode form; on Windows by the folder's own switch."""
+    root = tmp_path / "tree"
+    root.mkdir()
+    if not make_case_sensitive(root) or not decomposed_names_survive(root) or composed_name_finds_decomposed(root):
+        pytest.skip("this filesystem keeps names that differ in case or Unicode form as one file")
+    make_files(root, "keep.txt")
+    return root
+
+
 def _snap(runner: CliRunner, output: Path, *args: str, obj: Callable[[], AppServices] = build_testing) -> None:
     result = runner.invoke(cli_mod.cli, ["snap", "-o", str(output), *args], obj=obj)
     assert result.exit_code == 0, result.output
 
 
 def _rows(runner: CliRunner, before: Path, after: Path) -> dict[tuple[str, str], str]:
-    """The category of every row of the diff, by root label and path."""
+    """The category of every row of the diff, by root label and path.
+
+    Without the noise rows: Windows moves the access time of a file that the first snapshot read.
+    """
     output = after.with_suffix(".sddiff")
     result = runner.invoke(cli_mod.cli, ["diff", str(before), str(after), "-o", str(output)], obj=build_testing)
     assert result.exit_code == 0, result.output
@@ -65,26 +85,19 @@ def _rows(runner: CliRunner, before: Path, after: Path) -> dict[tuple[str, str],
         connection.close()
 
 
-_CATEGORIES = "SELECT root, rel_path, category FROM changes"
-
-
-def _need_two_names(folder: Path) -> None:
-    """Skip where names that differ in case or Unicode form are one file, so no user can own the other one."""
-    if names_fold_case(folder) or not decomposed_names_survive(folder) or composed_name_finds_decomposed(folder):
-        pytest.skip("this filesystem does not keep both names")
+_CATEGORIES = "SELECT root, rel_path, category FROM changes WHERE NOT noise"
 
 
 @pytest.mark.os_agnostic
 @pytest.mark.parametrize(("given", "variant"), _VARIANTS)
 def test_a_variant_of_the_output_s_name_created_by_the_user_is_added(
-    cli_runner: CliRunner, tree: Path, tmp_path: Path, given: str, variant: str
+    cli_runner: CliRunner, two_name_tree: Path, tmp_path: Path, given: str, variant: str
 ) -> None:
-    _need_two_names(tree)
-    _snap(cli_runner, tree / given, "--path", f"t={tree}", "--ignore-case")
-    (tree / variant).write_bytes(b"the user's\n")
-    _snap(cli_runner, tmp_path / "after.sdsnap", "--path", f"t={tree}", "--ignore-case")
+    _snap(cli_runner, two_name_tree / given, "--path", f"t={two_name_tree}", "--ignore-case")
+    (two_name_tree / variant).write_bytes(b"the user's\n")
+    _snap(cli_runner, tmp_path / "after.sdsnap", "--path", f"t={two_name_tree}", "--ignore-case")
 
-    rows = _rows(cli_runner, tree / given, tmp_path / "after.sdsnap")
+    rows = _rows(cli_runner, two_name_tree / given, tmp_path / "after.sdsnap")
 
     assert (rows["t", given], rows["t", variant]) == ("self", "added")
 
@@ -92,31 +105,29 @@ def test_a_variant_of_the_output_s_name_created_by_the_user_is_added(
 @pytest.mark.os_agnostic
 @pytest.mark.parametrize(("given", "variant"), _VARIANTS)
 def test_a_variant_of_the_output_s_name_deleted_by_the_user_is_deleted(
-    cli_runner: CliRunner, tree: Path, tmp_path: Path, given: str, variant: str
+    cli_runner: CliRunner, two_name_tree: Path, tmp_path: Path, given: str, variant: str
 ) -> None:
     """The variant is in the first snapshot only and the output in the second only; they are no rename."""
-    _need_two_names(tree)
-    (tree / variant).write_bytes(b"the user's\n")
-    _snap(cli_runner, tree / given, "--path", f"t={tree}", "--ignore-case")
-    (tree / variant).unlink()
-    _snap(cli_runner, tmp_path / "after.sdsnap", "--path", f"t={tree}", "--ignore-case")
+    (two_name_tree / variant).write_bytes(b"the user's\n")
+    _snap(cli_runner, two_name_tree / given, "--path", f"t={two_name_tree}", "--ignore-case")
+    (two_name_tree / variant).unlink()
+    _snap(cli_runner, tmp_path / "after.sdsnap", "--path", f"t={two_name_tree}", "--ignore-case")
 
-    rows = _rows(cli_runner, tree / given, tmp_path / "after.sdsnap")
+    rows = _rows(cli_runner, two_name_tree / given, tmp_path / "after.sdsnap")
 
     assert {path: rows.get(("t", path)) for path in (given, variant)} == {given: "self", variant: "deleted"}
 
 
 @pytest.mark.os_agnostic
 def test_only_the_leftover_partial_of_the_exact_output_name_is_self(
-    cli_runner: CliRunner, tree: Path, tmp_path: Path
+    cli_runner: CliRunner, two_name_tree: Path, tmp_path: Path
 ) -> None:
-    _need_two_names(tree)
-    _snap(cli_runner, tree / "out.sdsnap", "--path", f"t={tree}", "--ignore-case")
+    _snap(cli_runner, two_name_tree / "out.sdsnap", "--path", f"t={two_name_tree}", "--ignore-case")
     for name in ("out.sdsnap", "OUT.sdsnap"):
-        (tree / f"{name}{_PARTIAL_TAIL}").write_bytes(b"half a store")
-    _snap(cli_runner, tmp_path / "after.sdsnap", "--path", f"t={tree}", "--ignore-case")
+        (two_name_tree / f"{name}{_PARTIAL_TAIL}").write_bytes(b"half a store")
+    _snap(cli_runner, tmp_path / "after.sdsnap", "--path", f"t={two_name_tree}", "--ignore-case")
 
-    rows = _rows(cli_runner, tree / "out.sdsnap", tmp_path / "after.sdsnap")
+    rows = _rows(cli_runner, two_name_tree / "out.sdsnap", tmp_path / "after.sdsnap")
 
     assert rows["t", f"out.sdsnap{_PARTIAL_TAIL}"] == "self"
     assert rows["t", f"OUT.sdsnap{_PARTIAL_TAIL}"] == "added"
@@ -195,21 +206,52 @@ def _walker_not_listing(name: str) -> ReportingWalkFiles:
 
 
 @pytest.mark.os_agnostic
+def test_an_output_that_replaced_a_file_spelled_in_another_case_is_self(
+    cli_runner: CliRunner, tree: Path, tmp_path: Path
+) -> None:
+    """Whichever of the two spellings the disk keeps, both were recorded."""
+    if not names_fold_case(tree):
+        pytest.skip("this filesystem keeps names that differ in case as two files")
+    (tree / "OUT.sdsnap").write_bytes(b"an earlier output\n")
+    _snap(cli_runner, tree / "out.sdsnap", "--path", f"t={tree}", "--ignore-case", "--force")
+    _snap(cli_runner, tmp_path / "after.sdsnap", "--path", f"t={tree}", "--ignore-case")
+
+    rows = _rows(cli_runner, tree / "out.sdsnap", tmp_path / "after.sdsnap")
+
+    listed = {entry.name for entry in tree.iterdir() if entry.name != "keep.txt"}
+    assert {path: category for (_, path), category in rows.items() if path != "."} == dict.fromkeys(listed, "self")
+
+
+@pytest.mark.os_agnostic
+def test_a_file_created_beside_its_case_variant_in_a_folder_that_compares_case_is_added(
+    cli_runner: CliRunner, two_name_tree: Path, tmp_path: Path
+) -> None:
+    """The root ignores case, this one folder does not: Windows allows that per folder."""
+    make_files(two_name_tree, "a")
+    _snap(cli_runner, tmp_path / "before.sdsnap", "--path", f"t={two_name_tree}", "--ignore-case")
+    make_files(two_name_tree, "A")
+    _snap(cli_runner, tmp_path / "after.sdsnap", "--path", f"t={two_name_tree}", "--ignore-case")
+
+    rows = _rows(cli_runner, tmp_path / "before.sdsnap", tmp_path / "after.sdsnap")
+
+    assert {path: category for (_, path), category in rows.items() if path != "."} == {"A": "added"}
+
+
+@pytest.mark.os_agnostic
 @pytest.mark.parametrize(("given", "listed"), _VARIANTS)
 def test_an_output_the_disk_lists_under_another_spelling_is_self(
-    cli_runner: CliRunner, tree: Path, tmp_path: Path, given: str, listed: str
+    cli_runner: CliRunner, two_name_tree: Path, tmp_path: Path, given: str, listed: str
 ) -> None:
-    """HFS+ lists a composed name decomposed; Windows keeps the case an existing file was created with."""
-    _need_two_names(tree)
-    (tree / given).write_bytes(b"an earlier output\n")
-    (tree / listed).hardlink_to(tree / given)
+    """HFS+ lists a composed name decomposed; another filesystem may keep the case of the file it replaced."""
+    (two_name_tree / given).write_bytes(b"an earlier output\n")
+    (two_name_tree / listed).hardlink_to(two_name_tree / given)
     services = _services(_walker_not_listing(given))
-    args = ("--path", f"t={tree}", "--ignore-case")
-    _snap(cli_runner, tree / given, *args, "--force", obj=lambda: services)
-    (tree / given).replace(tree / listed)
+    args = ("--path", f"t={two_name_tree}", "--ignore-case")
+    _snap(cli_runner, two_name_tree / given, *args, "--force", obj=lambda: services)
+    (two_name_tree / given).replace(two_name_tree / listed)
     _snap(cli_runner, tmp_path / "after.sdsnap", *args)
 
-    rows = _rows(cli_runner, tree / listed, tmp_path / "after.sdsnap")
+    rows = _rows(cli_runner, two_name_tree / listed, tmp_path / "after.sdsnap")
 
     assert rows == {("t", "."): "self", ("t", listed): "self"}
 
@@ -254,14 +296,13 @@ def test_an_output_in_a_folder_the_first_snapshot_could_not_list_is_self(
 
 @pytest.mark.os_agnostic
 def test_a_hard_link_to_the_output_force_replaced_is_the_user_s(
-    cli_runner: CliRunner, tree: Path, tmp_path: Path
+    cli_runner: CliRunner, two_name_tree: Path, tmp_path: Path
 ) -> None:
-    _need_two_names(tree)
-    output, link = tree / "out.sdsnap", tree / "OUT.sdsnap"
+    output, link = two_name_tree / "out.sdsnap", two_name_tree / "OUT.sdsnap"
     output.write_bytes(b"an earlier output\n")
     link.hardlink_to(output)
-    _snap(cli_runner, output, "--path", f"t={tree}", "--ignore-case", "--force")
-    _snap(cli_runner, tmp_path / "after.sdsnap", "--path", f"t={tree}", "--ignore-case")
+    _snap(cli_runner, output, "--path", f"t={two_name_tree}", "--ignore-case", "--force")
+    _snap(cli_runner, tmp_path / "after.sdsnap", "--path", f"t={two_name_tree}", "--ignore-case")
 
     rows = _rows(cli_runner, output, tmp_path / "after.sdsnap")
 
@@ -290,16 +331,15 @@ def test_the_output_and_its_leftover_in_a_folder_whose_name_is_not_text_are_self
 
 @pytest.mark.os_agnostic
 def test_a_folder_renamed_in_case_is_shown_although_it_holds_the_output(
-    cli_runner: CliRunner, tree: Path, tmp_path: Path
+    cli_runner: CliRunner, two_name_tree: Path, tmp_path: Path
 ) -> None:
     """The rename is the user's; the output is only known under the folder's old name."""
-    _need_two_names(tree)
-    make_files(tree, "Out/keep.txt")
-    _snap(cli_runner, tree / "Out" / "before.sdsnap", "--path", f"t={tree}", "--ignore-case")
-    (tree / "Out").rename(tree / "OUT")
-    _snap(cli_runner, tmp_path / "after.sdsnap", "--path", f"t={tree}", "--ignore-case")
+    make_files(two_name_tree, "Out/keep.txt")
+    _snap(cli_runner, two_name_tree / "Out" / "before.sdsnap", "--path", f"t={two_name_tree}", "--ignore-case")
+    (two_name_tree / "Out").rename(two_name_tree / "OUT")
+    _snap(cli_runner, tmp_path / "after.sdsnap", "--path", f"t={two_name_tree}", "--ignore-case")
 
-    rows = _rows(cli_runner, tree / "OUT" / "before.sdsnap", tmp_path / "after.sdsnap")
+    rows = _rows(cli_runner, two_name_tree / "OUT" / "before.sdsnap", tmp_path / "after.sdsnap")
 
     assert (rows["t", "OUT"], rows["t", "OUT/before.sdsnap"]) == ("metadata", "added")
     assert ("t", "Out") not in rows
