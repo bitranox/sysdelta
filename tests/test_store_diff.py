@@ -314,7 +314,7 @@ def test_a_renamed_folder_is_one_row_that_names_its_old_path(tmp_path: Path) -> 
 
 
 @pytest.mark.os_agnostic
-def test_silent_below_a_renamed_folder_looks_at_the_own_name_only(tmp_path: Path) -> None:
+def test_a_replaced_file_below_a_renamed_folder_is_silent_unless_renamed_itself(tmp_path: Path) -> None:
     """A replaced file that kept its name and mtime is silent, whatever case the folder above it changed to."""
     info = root_info("data", ROOT, case_insensitive=True, capabilities=frozenset({Capability.FILE_ID}))
     old = [
@@ -336,6 +336,136 @@ def test_silent_below_a_renamed_folder_looks_at_the_own_name_only(tmp_path: Path
         ("d/x", "D/x", "silent", ["content_hash", "file_id"]),
         ("d/Y", "D/y", "modified", ["content_hash", "file_id", "name"]),
     ]
+
+
+_RAW_FOLDER = b"dir\xff"
+
+
+def _replaced(path: str, *, file_id: str | None = "new") -> FileRecord:
+    """The file at *path* in the second snapshot: other content, the time it had before, another file."""
+    return replace(_hashed(path, "bb"), file_id=file_id)
+
+
+def _before(path: str, *, file_id: str | None = "old") -> FileRecord:
+    return replace(_hashed(path, "aa"), file_id=file_id)
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("old", "new", "row"),
+    [
+        pytest.param(
+            [_dir("D", file_id="1"), _dir("d", file_id="2"), _before("D/x")],
+            [_dir("D", file_id="1"), _dir("d", file_id="2"), _replaced("d/x")],
+            ("d/x", "D/x", "modified"),
+            id="twin-folders",
+        ),
+        pytest.param(
+            [_dir("D", file_id="1"), _before("D/x")],
+            [_dir("d", file_id="1"), _replaced("d/x")],
+            ("d/x", "D/x", "silent"),
+            id="renamed-folder",
+        ),
+        pytest.param(
+            [_dir("D", file_id="1"), _before("D/x")],
+            [_dir("D", file_id="1"), _dir("d", file_id="2"), _replaced("d/x")],
+            ("d/x", "D/x", "modified"),
+            id="folder-that-stayed",
+        ),
+        pytest.param(
+            [_dir("D", file_id="1"), _dir("D/S", file_id="2"), _before("D/S/x")],
+            [_dir("d", file_id="1"), _dir("d/s", file_id="2"), _replaced("d/s/x")],
+            ("d/s/x", "D/S/x", "silent"),
+            id="both-levels-renamed",
+        ),
+        pytest.param(
+            [_dir("D", file_id="1"), _dir("D/s", file_id="2"), _before("D/s/x")],
+            [_dir("d", file_id="1"), _dir("d/s", file_id="2"), _replaced("d/s/x")],
+            ("d/s/x", "D/s/x", "silent"),
+            id="upper-level-renamed",
+        ),
+        pytest.param(
+            [
+                _dir("D", file_id="1"),
+                _dir("D/S", file_id="2"),
+                _dir("D/s", file_id="3"),
+                _before("D/S/x"),
+            ],
+            [
+                _dir("d", file_id="1"),
+                _dir("d/S", file_id="2"),
+                _dir("d/s", file_id="3"),
+                _replaced("d/s/x"),
+            ],
+            ("d/s/x", "D/S/x", "modified"),
+            id="twins-below-a-renamed-folder",
+        ),
+        pytest.param(
+            [
+                _dir("D", file_id="1"),
+                _dir("d", file_id="2"),
+                _dir("D/S", file_id="3"),
+                _before("D/S/x"),
+            ],
+            [
+                _dir("D", file_id="1"),
+                _dir("d", file_id="2"),
+                _dir("d/s", file_id="4"),
+                _replaced("d/s/x"),
+            ],
+            ("d/s/x", "D/S/x", "modified"),
+            id="renamed-folder-below-twins",
+        ),
+        pytest.param(
+            [_dir("D", file_id="1"), _dir("D-", file_id="3"), _before("D/x")],
+            [_dir("d", file_id="1"), _dir("d-", file_id="3"), _replaced("d/x")],
+            ("d/x", "D/x", "silent"),
+            id="another-renamed-folder-sorts-between",
+        ),
+        pytest.param(
+            [_dir("D", file_id="1"), _dir("d", file_id="2"), _before("D/x")],
+            [_dir("D", file_id="1"), _dir("d", file_id="2"), _replaced("d/x", file_id=None)],
+            ("d/x", "D/x", "silent"),
+            id="twin-folders-without-a-file-id",
+        ),
+        pytest.param(
+            [_dir("D", file_id="1"), _before("D/x")],
+            [_dir("D", file_id="1"), _replaced("D/x")],
+            ("D/x", None, "silent"),
+            id="same-path",
+        ),
+    ],
+)
+def test_a_replaced_file_is_silent_only_where_its_folder_is_the_same(
+    tmp_path: Path, old: Sequence[FileRecord], new: Sequence[FileRecord], row: tuple[str, str | None, str]
+) -> None:
+    """A folder in another case is the same folder when this comparison pairs the two as a rename."""
+    info = root_info("data", ROOT, case_insensitive=True, capabilities=frozenset({Capability.FILE_ID}))
+    output = tmp_path / "out.sddiff"
+
+    _diff(_snap(tmp_path / "old.sdsnap", {info: old}), _snap(tmp_path / "new.sdsnap", {info: new}), output)
+
+    (found,) = [change for change in _renames(output) if change[0] == row[0]]
+    assert found[:3] == row
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(("twins", "category"), [(False, "silent"), (True, "modified")])
+def test_a_folder_name_that_is_not_text_is_followed_too(tmp_path: Path, *, twins: bool, category: str) -> None:
+    def raw(record: FileRecord, name: bytes) -> FileRecord:
+        text = name.decode("utf-8", "backslashreplace").replace("\\xff", "\\udcff")
+        return replace(record, rel_path=text, name_key=name.hex())
+
+    upper, lower = _RAW_FOLDER.upper(), _RAW_FOLDER
+    info = root_info("data", ROOT, case_insensitive=True, capabilities=frozenset({Capability.FILE_ID}))
+    folders = [raw(_dir("", file_id="1"), upper), raw(_dir("", file_id="2" if twins else "1"), lower)]
+    old = [*(folders if twins else folders[:1]), raw(_before(""), upper + b"/x")]
+    new = [*(folders if twins else folders[1:]), raw(_replaced(""), lower + b"/x")]
+    output = tmp_path / "out.sddiff"
+
+    _diff(_snap(tmp_path / "old.sdsnap", {info: old}), _snap(tmp_path / "new.sdsnap", {info: new}), output)
+
+    assert _categories(output)["dir\\udcff/x"] == category
 
 
 @pytest.mark.os_agnostic
@@ -371,12 +501,12 @@ def _case_variants(count: int) -> list[str]:
     ]
 
 
-def _diff_peak(directory: Path, count: int) -> int:
-    """The peak traced memory of a diff whose sides hold *count* names of one folded path, none in common."""
-    names = _case_variants(2 * count)
+def _diff_peak(directory: Path, before: Sequence[FileRecord], after: Sequence[FileRecord], *, changes: int) -> int:
+    """The peak traced memory of a diff of the two sides, which gives *changes* rows."""
+    directory.mkdir()
     info = root_info("data", ROOT, case_insensitive=True)
-    old = _snap(directory / "old.sdsnap", {info: [_file(name) for name in names[:count]]})
-    new = _snap(directory / "new.sdsnap", {info: [_file(name) for name in names[count:]]})
+    old = _snap(directory / "old.sdsnap", {info: before})
+    new = _snap(directory / "new.sdsnap", {info: after})
     output = directory / "out.sddiff"
     _diff(old, new, directory / "warm.sddiff")
     tracemalloc.start()
@@ -385,18 +515,35 @@ def _diff_peak(directory: Path, count: int) -> int:
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
-    assert result.changes == 2 * count
+    assert result.changes == changes
     return peak
 
 
 @pytest.mark.os_agnostic
 def test_a_diff_holds_no_more_for_a_large_group_of_case_variants(tmp_path: Path) -> None:
     """One folded path shared by every entry of both sides is streamed like any other entries."""
-    (tmp_path / "small").mkdir()
-    (tmp_path / "large").mkdir()
-    small = _diff_peak(tmp_path / "small", 2_000)
-    large = _diff_peak(tmp_path / "large", 16_000)
+
+    def peak(directory: Path, count: int) -> int:
+        files = [_file(name) for name in _case_variants(2 * count)]
+        return _diff_peak(directory, files[:count], files[count:], changes=2 * count)
+
+    small, large = peak(tmp_path / "small", 2_000), peak(tmp_path / "large", 16_000)
     assert large - small <= 64 * 1024
+
+
+@pytest.mark.os_agnostic
+def test_a_diff_holds_no_more_for_many_renamed_folders(tmp_path: Path) -> None:
+    """A renamed folder is remembered only while rows below it can come."""
+
+    def side(letter: str, count: int) -> list[FileRecord]:
+        names = [f"{letter}{index:06}" for index in range(count)]
+        return [record for name in names for record in (_dir(name), _file(f"{name}/x"))]
+
+    def peak(directory: Path, count: int) -> int:
+        return _diff_peak(directory, side("D", count), side("d", count), changes=count)
+
+    small, large = peak(tmp_path / "small", 2_000), peak(tmp_path / "large", 16_000)
+    assert large - small <= 64 * 1024, (small, large)
 
 
 @pytest.mark.os_agnostic

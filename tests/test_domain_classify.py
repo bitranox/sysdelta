@@ -52,8 +52,15 @@ def classify(
     *,
     comparable: frozenset[Capability] = NO_CAPABILITIES,
     hashes_comparable: bool = True,
+    same_folder: bool = True,
 ) -> Classification | None:
-    return classify_pair(old, new, comparable=comparable, hashes_comparable=hashes_comparable)
+    return classify_pair(
+        old,
+        new,
+        comparable=comparable,
+        hashes_comparable=hashes_comparable,
+        same_folder=lambda _old, _new: same_folder,
+    )
 
 
 @pytest.mark.os_agnostic
@@ -280,6 +287,25 @@ def test_silent_under_another_name_needs_what_can_be_the_same_file(
 ) -> None:
     """Another file in the place of a case variant brings its own mtime; that is no sign of tampering."""
     result = classify(rec(file_id=old_id), rec(rel_path=rel_path, file_id=new_id, content_hash="bb"))
+    assert result is not None
+    assert result.category is category
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("old_id", "new_id", "category"),
+    [
+        ("1", "2", DiffCategory.MODIFIED),
+        ("1", "1", DiffCategory.SILENT),
+        (None, None, DiffCategory.SILENT),
+        ("1", None, DiffCategory.SILENT),
+    ],
+)
+def test_silent_in_another_folder_needs_what_can_be_the_same_file(
+    old_id: str | None, new_id: str | None, category: DiffCategory
+) -> None:
+    replaced = rec(rel_path="A/file.txt", file_id=new_id, content_hash="bb")
+    result = classify(rec(file_id=old_id), replaced, same_folder=False)
     assert result is not None
     assert result.category is category
 

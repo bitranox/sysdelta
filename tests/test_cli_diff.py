@@ -923,3 +923,27 @@ def test_a_replaced_file_below_a_renamed_folder_stays_silent(cli_runner: CliRunn
     rows = _folded_rows(cli_runner, tree, tmp_path, replace_below_a_rename)
 
     assert _renamed_changes(rows) == [("d", "D", "metadata", True), ("d/x", "D/x", "silent", False)]
+
+
+@pytest.mark.os_linux
+@pytest.mark.parametrize("both_before", [True, False], ids=["twins-before-and-after", "folder-that-stayed"])
+def test_an_unrelated_file_in_a_folder_that_differs_in_case_is_modified(
+    cli_runner: CliRunner, tmp_path: Path, *, both_before: bool
+) -> None:
+    """``D`` stays, ``D/x`` goes and another ``d/x`` with the same time comes: no sign of tampering."""
+    tree = _tree_of(tmp_path, "b")
+    for folder in ("D", "d") if both_before else ("D",):
+        (tree / folder).mkdir()
+    (tree / "D" / "x").write_text("before\n", encoding="utf-8")
+    before = (tree / "D" / "x").stat()
+
+    def replace_in_the_other_folder(root: Path) -> None:
+        (root / "d").mkdir(exist_ok=True)
+        # Made before the old one goes, so the two cannot get the same file id.
+        (root / "d" / "x").write_text("after\n", encoding="utf-8")
+        os.utime(root / "d" / "x", ns=(before.st_atime_ns, before.st_mtime_ns))
+        (root / "D" / "x").unlink()
+
+    rows = _folded_rows(cli_runner, tree, tmp_path, replace_in_the_other_folder)
+
+    assert ("d/x", "D/x", "modified", False) in _renamed_changes(rows)

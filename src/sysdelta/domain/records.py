@@ -286,6 +286,16 @@ def raw_path(entry: FileRecord | OwnEntry) -> bytes:
     return entry.rel_path.encode() if entry.name_key is None else bytes.fromhex(entry.name_key)
 
 
+def own_name(entry: FileRecord | OwnEntry) -> bytes:
+    """Return the last part of the entry's path, as bytes: its name without the folders above it.
+
+    Example:
+        >>> own_name(OwnEntry(rel_path="out/a.sdsnap", role=OwnRole.FILE))
+        b'a.sdsnap'
+    """
+    return raw_path(entry).rpartition(b"/")[2]
+
+
 __all__ = [
     "TIME_NS_MAX",
     "TIME_NS_MIN",
@@ -298,5 +308,6 @@ __all__ = [
     "differing_hash_options",
     "fits_signed_64",
     "hashes_comparable",
+    "own_name",
     "raw_path",
 ]

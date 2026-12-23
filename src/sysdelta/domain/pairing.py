@@ -18,11 +18,15 @@ Entries are paired independently of their directories: with old ``D/x`` and new 
 Contents:
     * :class:`EntryPair` - one row of the pairing
     * :func:`pair_entries` - pair two ascending streams
+    * :class:`RenamedFolders` - which folders of the rows seen so far were renamed in case
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, NamedTuple
+
+from .enums import EntryKind
+from .records import own_name, raw_path
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator
@@ -159,4 +163,62 @@ def pair_entries(
     yield from unpaired.close()
 
 
-__all__ = ["EntryPair", "pair_entries"]
+class RenamedFolders:
+    """The folders renamed in case, kept only while rows below them can still come.
+
+    A folder's row comes before the rows of what it holds, because its match key is a prefix of
+    theirs. Every folder kept has a match key that is a prefix of the next one's, so their number is
+    bounded by the length of a path, however many folders were renamed.
+
+    Example:
+        >>> from sysdelta.domain.records import FileRecord
+        >>> def at(rel_path: str, kind: EntryKind = EntryKind.FILE) -> FileRecord:
+        ...     return FileRecord(rel_path=rel_path, kind=kind)
+        >>> renamed = RenamedFolders()
+        >>> renamed.note(EntryPair("d", at("D", EntryKind.DIR), at("d", EntryKind.DIR)))
+        >>> renamed.same_folder(at("D/x"), at("d/x")), renamed.same_folder(at("E/x"), at("e/x"))
+        (True, False)
+    """
+
+    __slots__ = ("_kept",)
+
+    def __init__(self) -> None:
+        self._kept: list[tuple[str, bytes, bytes]] = []
+
+    def note(self, pair: EntryPair) -> None:
+        """Take the next row of :func:`pair_entries`; every row must come here, in order."""
+        while self._kept and not _can_come_below(self._kept[-1][0], pair.match_key):
+            self._kept.pop()
+        old, new = pair.old, pair.new
+        if old is None or new is None or old.kind is not EntryKind.DIR or new.kind is not EntryKind.DIR:
+            return
+        if own_name(old) != own_name(new):
+            self._kept.append((pair.match_key, raw_path(old), raw_path(new)))
+
+    def same_folder(self, old: FileRecord, new: FileRecord) -> bool:
+        """Tell whether the two records of the row noted last lie in the same folder.
+
+        They do when their folders have the same path, or when every part in which the two paths
+        differ is the name of a folder that was itself paired as renamed.
+        """
+        old_folder, new_folder = _folder_of(raw_path(old)), _folder_of(raw_path(new))
+        while old_folder != new_folder:
+            renamed = any((before, after) == (old_folder, new_folder) for _, before, after in self._kept)
+            if not renamed and old_folder.rpartition(b"/")[2] != new_folder.rpartition(b"/")[2]:
+                return False
+            old_folder, new_folder = _folder_of(old_folder), _folder_of(new_folder)
+        return True
+
+
+def _folder_of(path: bytes) -> bytes:
+    """The path of the folder holding *path*; empty for the root."""
+    return path.rpartition(b"/")[0]
+
+
+def _can_come_below(folder_key: str, key: str) -> bool:
+    """Tell whether *key*, or a later one, can be a match key below *folder_key*."""
+    below = folder_key + "/"
+    return key < below or key.startswith(below)
+
+
+__all__ = ["EntryPair", "RenamedFolders", "pair_entries"]

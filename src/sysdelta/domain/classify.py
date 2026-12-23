@@ -17,7 +17,11 @@ Example:
     >>> from sysdelta.domain.records import FileRecord
     >>> old = FileRecord(rel_path="a", kind=EntryKind.FILE, size=1, mtime_ns=1)
     >>> new = FileRecord(rel_path="a", kind=EntryKind.FILE, size=2, mtime_ns=2)
-    >>> result = classify_pair(old, new, comparable=frozenset(), hashes_comparable=True)
+    >>> def same_folder(old: FileRecord, new: FileRecord) -> bool:
+    ...     return True
+    >>> result = classify_pair(
+    ...     old, new, comparable=frozenset(), hashes_comparable=True, same_folder=same_folder
+    ... )
     >>> result.category.value, result.changed
     ('modified', ('mtime_ns', 'size'))
 """
@@ -30,10 +34,10 @@ from typing import TYPE_CHECKING, Final
 
 from .enums import Capability, DiffCategory, EntryKind, HashState, IncludeGroup, OwnRole
 from .paths import partial_owner
-from .records import raw_path
+from .records import own_name, raw_path
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Callable, Iterable, Mapping
 
     from .records import FileRecord, OwnEntry
 
@@ -90,6 +94,7 @@ def classify_pair(
     *,
     comparable: frozenset[Capability],
     hashes_comparable: bool,
+    same_folder: Callable[[FileRecord, FileRecord], bool],
 ) -> Classification | None:
     """Classify the records of one path in the old and the new snapshot.
 
@@ -98,6 +103,9 @@ def classify_pair(
         new: The record in the new snapshot, None when the path is gone.
         comparable: The capabilities both roots provide; other capability fields are ignored.
         hashes_comparable: Whether both snapshots hashed content with the same algorithm.
+        same_folder: Whether the two records lie in the same folder, also when the comparison found
+            that a folder above them changed its case
+            (:meth:`~sysdelta.domain.pairing.RenamedFolders.same_folder`).
 
     Returns:
         The classification, or None when nothing comparable differs. When either side is an
@@ -113,7 +121,9 @@ def classify_pair(
         >>> from sysdelta.domain.records import FileRecord
         >>> record = FileRecord(rel_path="a", kind=EntryKind.DIR, atime_ns=1)
         >>> later = FileRecord(rel_path="a", kind=EntryKind.DIR, atime_ns=2)
-        >>> classify_pair(record, later, comparable=frozenset(), hashes_comparable=True).noise
+        >>> classify_pair(
+        ...     record, later, comparable=frozenset(), hashes_comparable=True, same_folder=lambda old, new: True
+        ... ).noise
         True
     """
     if old is None or new is None:
@@ -124,7 +134,9 @@ def classify_pair(
         return Classification(
             category=DiffCategory.TYPE_CHANGED, changed=("kind", *_name_fields(old, new)), noise=False
         )
-    return _field_classification(old, new, comparable=comparable, hashes_comparable=hashes_comparable)
+    return _field_classification(
+        old, new, comparable=comparable, hashes_comparable=hashes_comparable, same_folder=same_folder
+    )
 
 
 def _one_sided(old: FileRecord | None, new: FileRecord | None) -> Classification:
@@ -137,7 +149,12 @@ def _one_sided(old: FileRecord | None, new: FileRecord | None) -> Classification
 
 
 def _field_classification(
-    old: FileRecord, new: FileRecord, *, comparable: frozenset[Capability], hashes_comparable: bool
+    old: FileRecord,
+    new: FileRecord,
+    *,
+    comparable: frozenset[Capability],
+    hashes_comparable: bool,
+    same_folder: Callable[[FileRecord, FileRecord], bool],
 ) -> Classification | None:
     """Classify two readable records of the same kind by the fields that differ."""
     content = _content_fields(old, new, hashes_comparable=hashes_comparable)
@@ -146,7 +163,7 @@ def _field_classification(
     if content:
         # An unknown mtime says nothing; two of them must not read as "unchanged".
         mtime_known_equal = old.mtime_ns is not None and old.mtime_ns == new.mtime_ns
-        silent = mtime_known_equal and _can_be_one_file(old, new)
+        silent = mtime_known_equal and _can_be_one_file(old, new, same_folder)
         category = DiffCategory.SILENT if silent else DiffCategory.MODIFIED
         return Classification(category=category, changed=changed, noise=False)
     if metadata:
@@ -154,27 +171,22 @@ def _field_classification(
     return None
 
 
-def _own_name(record: FileRecord) -> bytes:
-    """The last part of the entry's path, as bytes, so that a name that is not valid text compares too."""
-    return raw_path(record).rpartition(b"/")[2]
-
-
 def _name_fields(old: FileRecord, new: FileRecord) -> tuple[str, ...]:
     """Return ``name`` when the entry's own name differs, not when only a folder above it does."""
-    return () if _own_name(old) == _own_name(new) else (NAME_FIELD,)
+    return () if own_name(old) == own_name(new) else (NAME_FIELD,)
 
 
-def _can_be_one_file(old: FileRecord, new: FileRecord) -> bool:
+def _can_be_one_file(old: FileRecord, new: FileRecord, same_folder: Callable[[FileRecord, FileRecord], bool]) -> bool:
     """Tell whether both records can describe one file.
 
-    Two entries with the same name of their own are one entry whatever their file ids say: a program
-    that saves by replacing the file gives it a new one. That holds below a renamed folder too, whose
-    new case says nothing about the file. When the entry's own name differs, two known ids that differ
-    show another file, which brought its own times.
+    Two entries with the same name of their own in the same folder are one entry whatever their file
+    ids say: a program that saves by replacing the file gives it a new one. A folder renamed in case
+    is still the same folder. Everywhere else two known ids that differ show another file, which
+    brought its own times: one under another name, or one in a folder that only resembles the first.
     """
-    if _own_name(old) == _own_name(new):
+    if old.file_id is None or new.file_id is None or old.file_id == new.file_id:
         return True
-    return old.file_id is None or new.file_id is None or old.file_id == new.file_id
+    return own_name(old) == own_name(new) and same_folder(old, new)
 
 
 def _may_be_partial_file(record: FileRecord) -> bool:

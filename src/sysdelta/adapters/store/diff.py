@@ -3,7 +3,8 @@
 Both snapshots are read on their own read-only connection and never modified. Roots are paired
 by label; the entries of a paired root are paired by :func:`~sysdelta.domain.pairing.pair_entries`
 from two streams in ascending key order, so nothing is joined in SQL and memory holds two rows of
-each side and one batch of output rows, whatever the size of the snapshots. Several rows of one root
+each side, the renamed folders the current row can lie below and one batch of output rows, whatever
+the size of the snapshots. Several rows of one root
 can share a ``match_key``: names that differ only in case are entries of their own.
 
 The diff is written to a partial file of its own (see
@@ -29,7 +30,7 @@ from ...application.models import DiffResult, DiffRootSummary, Notice
 from ...domain.classify import OwnNames, classify_pair, explains_as_self
 from ...domain.enums import DiffCategory, EntrySetOption, HashOption, NoticeCode
 from ...domain.errors import RootMismatchError
-from ...domain.pairing import pair_entries
+from ...domain.pairing import RenamedFolders, pair_entries
 from ...domain.paths import display_path, is_filesystem_root, path_below_root, safe_text
 from ...domain.records import differing_entry_set_options, differing_hash_options, fits_signed_64, hashes_comparable
 from ...domain.volatile import is_volatile
@@ -42,6 +43,7 @@ if TYPE_CHECKING:
 
     from ...application.models import DiffRequest, StoredRoot
     from ...domain.enums import Capability
+    from ...domain.pairing import EntryPair
     from ...domain.records import FileRecord, OwnEntry, RootInfo, SnapshotMeta, SnapshotOptions
     from .snapshot import SnapshotReader
 
@@ -368,9 +370,16 @@ def _side_values(record: FileRecord | None) -> tuple[object, object, object, obj
     return record.kind.value, record.size, mtime_ns, record.content_hash
 
 
-def _change(pair: _RootPair, key: str, old: FileRecord | None, new: FileRecord | None) -> _Change | None:
+def _change(pair: _RootPair, entry: EntryPair, renamed: RenamedFolders) -> _Change | None:
     """The output row of one entry pair, or None when nothing comparable differs."""
-    classification = classify_pair(old, new, comparable=pair.comparable, hashes_comparable=pair.hashes_comparable)
+    key, old, new = entry
+    classification = classify_pair(
+        old,
+        new,
+        comparable=pair.comparable,
+        hashes_comparable=pair.hashes_comparable,
+        same_folder=renamed.same_folder,
+    )
     if classification is None:
         return None
     record, root = _present(pair, old, new)
@@ -406,9 +415,11 @@ def _root_changes(pair: _RootPair, old: SnapshotReader, new: SnapshotReader) -> 
     """The rows of one root label in ascending ``match_key`` order."""
     old_rows = _side_rows(old, pair.old)
     new_rows = _side_rows(new, pair.new)
+    renamed = RenamedFolders()
     try:
-        for key, old_record, new_record in pair_entries(old_rows, new_rows, is_own=pair.own.has_files):
-            change = _change(pair, key, old_record, new_record)
+        for entry in pair_entries(old_rows, new_rows, is_own=pair.own.has_files):
+            renamed.note(entry)
+            change = _change(pair, entry, renamed)
             if change is not None:
                 yield change
     finally:
