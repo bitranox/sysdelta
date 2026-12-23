@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from cli_text import flat
-from fs_walk_helpers import ignore_boundary, ignore_self_path, make_junction, set_far_future_times
+from fs_walk_helpers import ignore_boundary, ignore_own_entry, ignore_self_path, make_junction, set_far_future_times
 from lib_layered_config import Config, ConfigError
 
 from sysdelta.adapters import cli as cli_mod
@@ -37,7 +37,7 @@ if TYPE_CHECKING:
 
     from sysdelta.application.models import WalkedEntry, WalkPlan
     from sysdelta.application.ports import WalkFiles
-    from sysdelta.domain.records import FileRecord, RootInfo, SnapshotMeta
+    from sysdelta.domain.records import FileRecord, OwnEntry, RootInfo, SnapshotMeta
 
 DIGEST_LENGTHS = {"sha256": 64, "xxh3": 32, "blake3": 64}
 
@@ -67,6 +67,14 @@ def _snap(runner: CliRunner, *args: str, obj: Callable[[], AppServices] = build_
 def _envelope(result: Result) -> dict[str, Any]:
     data: dict[str, Any] = json.loads(result.stdout)
     return data
+
+
+def _own_names(path: Path) -> set[tuple[str, str]]:
+    """The names the snapshot at *path* records as the tool's own, over all its roots, with their roles."""
+    with open_snapshot(path) as reader:
+        return {
+            (entry.rel_path, entry.role.value) for root in reader.roots() for entry in reader.own_entries(root.root_id)
+        }
 
 
 def _meta(path: Path) -> SnapshotMeta:
@@ -511,6 +519,7 @@ def test_an_output_inside_the_root_warns_and_is_not_recorded(cli_runner: CliRunn
     assert self_paths[0] == str(inside)
     assert self_paths[1].startswith(str(inside) + ".")
     assert self_paths[1].endswith(".partial")
+    assert _own_names(inside) == {(".", "folder"), ("out.sdsnap", "file")}
 
 
 @pytest.mark.os_agnostic
@@ -818,8 +827,11 @@ def _walker_acting_after(rel_path: str, action: Callable[[], None]) -> WalkFiles
         plan: WalkPlan,
         on_boundary: Callable[[str], None] = ignore_boundary,
         on_self_path: Callable[[str, str], None] = ignore_self_path,
+        on_own_entry: Callable[[OwnEntry], None] = ignore_own_entry,
     ) -> Iterator[WalkedEntry]:
-        for item in inner(root, plan=plan, on_boundary=on_boundary, on_self_path=on_self_path):
+        for item in inner(
+            root, plan=plan, on_boundary=on_boundary, on_self_path=on_self_path, on_own_entry=on_own_entry
+        ):
             if item.record.rel_path == rel_path:
                 action()
             yield item
@@ -942,8 +954,11 @@ def _walker_moving_to_another_device(rel_path: str) -> WalkFiles:
         plan: WalkPlan,
         on_boundary: Callable[[str], None] = ignore_boundary,
         on_self_path: Callable[[str, str], None] = ignore_self_path,
+        on_own_entry: Callable[[OwnEntry], None] = ignore_own_entry,
     ) -> Iterator[WalkedEntry]:
-        for item in inner(root, plan=plan, on_boundary=on_boundary, on_self_path=on_self_path):
+        for item in inner(
+            root, plan=plan, on_boundary=on_boundary, on_self_path=on_self_path, on_own_entry=on_own_entry
+        ):
             if item.record.rel_path == rel_path and item.device is not None:
                 yield dataclasses.replace(item, device=item.device + 1)
             else:

@@ -34,10 +34,10 @@ from sysdelta.adapters.store.snapshot import (
     open_snapshot,
 )
 from sysdelta.application.models import SNAPSHOT_COLUMNS
-from sysdelta.domain.enums import Capability, EntryKind, ExeType, HashAlgorithm, HashState, SourceKind
+from sysdelta.domain.enums import Capability, EntryKind, ExeType, HashAlgorithm, HashState, OwnRole, SourceKind
 from sysdelta.domain.errors import OutputExistsError, SchemaVersionError, StoreAccessError, StoreFormatError
 from sysdelta.domain.paths import match_key, partial_owner, safe_text
-from sysdelta.domain.records import FileRecord, RootInfo, SnapshotMeta, SnapshotOptions
+from sysdelta.domain.records import FileRecord, OwnEntry, RootInfo, SnapshotMeta, SnapshotOptions
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
@@ -170,7 +170,7 @@ def test_a_finished_snapshot_has_the_pinned_schema(tmp_path: Path) -> None:
         assert connection.execute("PRAGMA application_id").fetchone()[0] == SNAPSHOT_APPLICATION_ID == 1396986673
         assert connection.execute("PRAGMA user_version").fetchone()[0] == SNAPSHOT_SCHEMA_VERSION == 3
         tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-        assert tables == {"meta", "roots", "files"}
+        assert tables == {"meta", "roots", "files", "own_entries"}
         files = tuple(row[1] for row in connection.execute("PRAGMA table_info(files)"))
         key = {row[5]: (row[1], row[3]) for row in connection.execute("PRAGMA table_info(files)") if row[5]}
         roots = tuple(row[1] for row in connection.execute("PRAGMA table_info(roots)"))
@@ -414,6 +414,56 @@ def test_every_read_is_in_the_order_the_pairing_needs(
         of_label = [(record.rel_path, record.name_key or "") for _, record in reader.files("data")]
     assert keyed == expected
     assert listed == of_label == [key[1:] for key in expected]
+
+
+_OWN = (
+    OwnEntry(rel_path=".", role=OwnRole.FOLDER),
+    OwnEntry(rel_path="out.sdsnap", role=OwnRole.FILE),
+    OwnEntry(rel_path="d\\udcff/out.sdsnap", name_key=b"d\xff/out.sdsnap".hex(), role=OwnRole.FILE),
+)
+_OTHER_OWN = OwnEntry(rel_path="other.sdsnap", role=OwnRole.FILE)
+
+
+def _snapshot_with_own_entries(path: Path) -> Path:
+    """A snapshot of the roots ``a`` (with the entries ``_OWN``, given twice) and ``b`` (with ``_OTHER_OWN``)."""
+    writer = create_snapshot(path, force=False)
+    first = writer.add_root(_root("a"))
+    second = writer.add_root(_root("b"))
+    writer.add_own_entries(second, (_OTHER_OWN,))
+    writer.add_own_entries(first, _OWN)
+    writer.add_own_entries(first, _OWN)
+    writer.finish(_meta())
+    return path
+
+
+@pytest.mark.os_agnostic
+def test_own_entries_are_stored_per_root_and_each_once(tmp_path: Path) -> None:
+    with open_snapshot(_snapshot_with_own_entries(tmp_path / "s.sdsnap")) as reader:
+        assert sorted(reader.own_entries(1), key=lambda entry: entry.rel_path) == sorted(
+            _OWN, key=lambda entry: entry.rel_path
+        )
+        assert list(reader.own_entries(2)) == [_OTHER_OWN]
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    "damage",
+    [
+        pytest.param("UPDATE own_entries SET role = 'disk'", id="role"),
+        pytest.param("UPDATE own_entries SET name_key = 'zz'", id="name-key"),
+        pytest.param("UPDATE own_entries SET rel_path = x'01'", id="path"),
+    ],
+)
+def test_a_damaged_own_entry_is_refused(tmp_path: Path, damage: str) -> None:
+    path = _snapshot_with_own_entries(tmp_path / "s.sdsnap")
+    connection = sqlite3.connect(path)
+    connection.execute("DELETE FROM own_entries WHERE rel_path <> '.'")
+    connection.execute(damage)
+    connection.commit()
+    connection.close()
+
+    with open_snapshot(path) as reader, pytest.raises(StoreFormatError, match="invalid own entry row"):
+        list(reader.own_entries(1))
 
 
 @pytest.mark.os_agnostic

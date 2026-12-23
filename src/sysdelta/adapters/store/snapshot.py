@@ -14,6 +14,10 @@ them, because which entry of one snapshot is which entry of another shows only w
 (:mod:`~sysdelta.domain.pairing`). Every read is ordered by all three columns, which is the order
 that pairing needs; SQLite compares text by its UTF-8 bytes, which orders it as Python does.
 
+Own entries. ``own_entries`` holds the exact names (``rel_path``, ``name_key``) under which a root
+holds the run's own output (``role`` ``file``) and the folder it lies in (``role`` ``folder``). A run
+records them because only it knows them; the names are a handful per root.
+
 One name listed twice. A directory that changes while it is read can list one name twice. The
 store keeps one row: a row without an error rather than one with, else the one that came later. So
 the entries and errors of a root are counted in the table, not while the records arrive.
@@ -42,13 +46,14 @@ import sqlite3
 from typing import TYPE_CHECKING, Final, Self, TypeVar, cast
 
 from ...application.models import RootCounts, StoredRoot
-from ...domain.enums import Capability, EntryKind, ExeType, HashAlgorithm, HashState, SourceKind
+from ...domain.enums import Capability, EntryKind, ExeType, HashAlgorithm, HashState, OwnRole, SourceKind
 from ...domain.errors import SchemaVersionError, StoreAccessError, StoreFormatError, SysdeltaError
 from ...domain.paths import match_key, safe_text
 from ...domain.records import (
     TIME_NS_MAX,
     TIME_NS_MIN,
     FileRecord,
+    OwnEntry,
     RootInfo,
     SnapshotMeta,
     SnapshotOptions,
@@ -132,10 +137,22 @@ CREATE TABLE files (
     exact_times TEXT,
     PRIMARY KEY (root_id, match_key, rel_path, name_key)
 ) WITHOUT ROWID;
+
+CREATE TABLE own_entries (
+    root_id INTEGER NOT NULL REFERENCES roots(root_id),
+    rel_path TEXT NOT NULL,
+    name_key TEXT NOT NULL,
+    role TEXT NOT NULL,
+    PRIMARY KEY (root_id, rel_path, name_key, role)
+) WITHOUT ROWID;
 """
 
 _INSERT_ROOT: Final = (
     "INSERT INTO roots (label, source_kind, os_path, fs_type, case_insensitive, capabilities) VALUES (?, ?, ?, ?, ?, ?)"
+)
+_INSERT_OWN_ENTRY: Final = "INSERT OR IGNORE INTO own_entries (root_id, rel_path, name_key, role) VALUES (?, ?, ?, ?)"
+_SELECT_OWN_ENTRIES: Final = (
+    "SELECT rel_path, name_key, role FROM own_entries WHERE root_id = ? ORDER BY rel_path, name_key, role"
 )
 _SELECT_CASE: Final = "SELECT case_insensitive FROM roots WHERE root_id = ?"
 #: A name listed twice keeps one row: one without an error rather than one with, else the later one.
@@ -383,6 +400,21 @@ class SnapshotWriter:
             # field (a size, a mode) from another producer of records can get here.
             raise StoreAccessError(f"{self._partial}: cannot access the store: {exc}") from exc
 
+    def add_own_entries(self, root_id: int, entries: Sequence[OwnEntry]) -> None:
+        """Store which names of root *root_id* are sysdelta's own; a name stored before stays once.
+
+        Raises:
+            StoreAccessError: An entry cannot be written.
+        """
+        connection = self._open()
+        try:
+            for entry in entries:
+                name = (bindable(safe_text(entry.rel_path)), entry.name_key or "")
+                connection.execute(_INSERT_OWN_ENTRY, (root_id, *name, entry.role.value))
+            connection.commit()
+        except sqlite3.Error as exc:
+            raise store_error(exc, self._partial) from exc
+
     def _case_insensitive(self, connection: sqlite3.Connection, root_id: int) -> bool:
         row = connection.execute(_SELECT_CASE, (root_id,)).fetchone()
         if row is None:
@@ -534,6 +566,13 @@ def _record_from_row(row: sqlite3.Row) -> FileRecord:
         hash_state=HashState(_text(row["hash_state"])),
         content_hash=_optional_text(row["content_hash"]),
         error=_optional_text(row["error"]),
+    )
+
+
+def _own_entry_from_row(row: sqlite3.Row) -> OwnEntry:
+    """The :class:`OwnEntry` of one ``own_entries`` row; ``ValueError`` for a value it cannot hold."""
+    return OwnEntry(
+        rel_path=_text(row["rel_path"]), name_key=_name_key(row["name_key"]), role=OwnRole(_text(row["role"]))
     )
 
 
@@ -744,6 +783,22 @@ class SnapshotReader:
         """
         for row in self._rows(_SELECT_ROOT_FILES, (root_id,)):
             yield _text(row["match_key"]), self._decode(row)
+
+    def own_entries(self, root_id: int) -> Iterator[OwnEntry]:
+        """Yield the names of one root that the snapshot's run recorded as sysdelta's own.
+
+        Raises:
+            StoreFormatError: A row holds a value it cannot hold.
+            StoreAccessError: The file cannot be read.
+        """
+        for row in self._rows(_SELECT_OWN_ENTRIES, (root_id,)):
+            yield self._decode_own_entry(row)
+
+    def _decode_own_entry(self, row: sqlite3.Row) -> OwnEntry:
+        try:
+            return _own_entry_from_row(row)
+        except ValueError as exc:
+            raise StoreFormatError(f"{self._path}: invalid own entry row: {exc}") from exc
 
     def _decode(self, row: sqlite3.Row) -> FileRecord:
         try:

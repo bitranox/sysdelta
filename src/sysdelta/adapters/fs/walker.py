@@ -38,9 +38,9 @@ from igittigitt import IgnoreParser
 
 from ...application.models import WalkedEntry
 from ...domain.acl import format_posix_acl
-from ...domain.enums import Capability, EntryKind
-from ...domain.paths import own_name_key, safe_text
-from ...domain.records import FileRecord
+from ...domain.enums import Capability, EntryKind, OwnRole
+from ...domain.paths import own_name_key, partial_owner, safe_text
+from ...domain.records import FileRecord, OwnEntry
 from ...domain.volatile import DEFAULT_EXCLUDE_PATTERNS, PSEUDO_FS_PATTERNS, PSEUDO_FS_TYPES
 from .mountinfo import devices_of_types, read_mount_table
 
@@ -102,12 +102,22 @@ class _SelfFile:
     ``name`` is compared (case-folded on a case-insensitive root); ``path`` is the skip path as
     the plan gives it and ``spelling`` its last part as given, for :func:`_report_self_paths` and
     for :func:`_names_the_own_file`, which takes only that exact name without a further look.
+    ``is_partial`` tells the run's partial file from the output it becomes.
     """
 
     name: str
     directory: tuple[int, int]
     path: str
     spelling: str
+    is_partial: bool
+
+
+@dataclass(slots=True)
+class _ListedOutput:
+    """What one listing shows of the output: how many of its entries are the output, and the last one's name."""
+
+    count: int = 0
+    raw_rel: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,6 +135,7 @@ class _Reports:
 
     on_boundary: Callable[[str], None]
     on_self_path: Callable[[str, str], None]
+    on_own_entry: Callable[[OwnEntry], None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,14 +192,15 @@ class _Walk:
     names: _NameCache
     on_boundary: Callable[[str], None]
     on_self_path: Callable[[str, str], None]
+    on_own_entry: Callable[[OwnEntry], None]
     self_files: tuple[_SelfFile, ...]
 
     def fold(self, name: str) -> str:
         """*name* as the root compares it: case-folded on a case-insensitive root."""
         return name.casefold() if self.root.case_insensitive else name
 
-    def is_self_file(self, os_path: str) -> bool:
-        """Whether the entry at *os_path* is one of the plan's skip paths, by name and identity.
+    def self_file_at(self, os_path: str) -> _SelfFile | None:
+        """The one of the plan's skip paths that the entry at *os_path* is, by name and identity, or None.
 
         The skip paths are the run's own output and its own partial file. Any other name, one
         shaped like a partial file of the output (``<output>.<16 hex>.partial``) included, is
@@ -206,13 +218,48 @@ class _Walk:
         folded = own_name_key(name, case_insensitive=self.root.case_insensitive)
         matches = [item for item in self.self_files if item.name == folded]
         if not matches:
-            return False
+            return None
         directory = _directory_identity(parent)
-        return any(item.directory == directory and _names_the_own_file(item, name, os_path) for item in matches)
+        found = (item for item in matches if item.directory == directory and _names_the_own_file(item, name, os_path))
+        return next(found, None)
+
+    def report_output_folder(self, raw_rel: str, identity: tuple[int, int]) -> None:
+        """Report the directory *raw_rel* and the output in it, when *identity* is the output's folder.
+
+        The output is reported under the name the caller gave: it may not exist yet, and a
+        directory that is not entered or cannot be listed never shows it.
+        """
+        for item in self.self_files:
+            if item.directory == identity and not item.is_partial:
+                self.on_own_entry(_own_entry(raw_rel, OwnRole.FOLDER))
+                self.on_own_entry(_own_entry(_raw_below(raw_rel, item.spelling), OwnRole.FILE))
+
+    def note_self_file(self, item: _SelfFile, raw_rel: str, listed: _ListedOutput) -> None:
+        """Take from a listing that shows the skip path *item* as *raw_rel* how it spells the output.
+
+        The partial file exists before the output does, so it shows the output's name in the
+        directory's own spelling. An entry that is an existing output is only noted in *listed*,
+        because its name says nothing until the listing has ended (:meth:`report_listed_output`).
+        """
+        if not item.is_partial:
+            listed.count += 1
+            listed.raw_rel = raw_rel
+            return
+        output = partial_owner(raw_rel)
+        if output is not None:
+            self.on_own_entry(_own_entry(output, OwnRole.FILE))
+
+    def report_listed_output(self, listed: _ListedOutput) -> None:
+        """Report the name under which a listing read to its end shows the existing output.
+
+        Two entries that are one file are two names, one of them a hard link of the user's: a
+        directory that ignores case or Unicode form cannot hold both. Then the given name, already
+        reported, is the only own one.
+        """
+        if listed.count == 1:
+            self.on_own_entry(_own_entry(listed.raw_rel, OwnRole.FILE))
 
     def is_excluded(self, os_path: str, raw_rel: str, *, is_dir: bool) -> bool:
-        if self.self_files and self.is_self_file(os_path):
-            return True
         # The root's own path is the base of every rule and is never folded; only the part
         # below it is, so a folded candidate still lies under the base.
         below = raw_rel.casefold() if self.root.case_insensitive else raw_rel
@@ -252,6 +299,10 @@ def _ignore_self_path(_skip_path: str, _spelled: str) -> None:
     """Drop a reported spelling of a skip path: the default of a walk called with the pinned signature."""
 
 
+def _ignore_own_entry(_entry: OwnEntry) -> None:
+    """Drop a reported own entry: the default of a walk called with the pinned signature."""
+
+
 def make_walker(
     *,
     device_of: DeviceOf | None = None,
@@ -275,7 +326,7 @@ def make_walker(
             inside a temporary directory.
 
     Returns:
-        A function satisfying the ``WalkFiles`` port that also takes both report keywords.
+        A function satisfying the ``WalkFiles`` port that also takes every report keyword.
 
     Example:
         >>> make_walker(device_of=lambda path, result: 0) is not None
@@ -293,6 +344,7 @@ def make_walker(
         plan: WalkPlan,
         on_boundary: Callable[[str], None] = _ignore_boundary,
         on_self_path: Callable[[str, str], None] = _ignore_self_path,
+        on_own_entry: Callable[[OwnEntry], None] = _ignore_own_entry,
     ) -> Iterator[WalkedEntry]:
         """Yield a :class:`WalkedEntry` for the root and every entry below it the plan keeps.
 
@@ -315,13 +367,18 @@ def make_walker(
                 every listing of the directory that holds it (by identity), before that
                 directory's entries; the file itself need not exist yet. By default nothing is
                 reported.
+            on_own_entry: Called with the output's folder as this walk names it and with the
+                output in it, once for every directory row that is that folder (by identity),
+                entered or not; the output need not exist yet. Called again after a listing that
+                shows the output under another name than the one given. By default nothing is
+                reported.
 
         Returns:
             A generator of entries: the real path as the operating system spells it, the record
             and the ``st_dev`` the walk read for it (None for an entry whose stat failed);
             nothing is read before the first item is requested.
         """
-        reports = _Reports(on_boundary=on_boundary, on_self_path=on_self_path)
+        reports = _Reports(on_boundary=on_boundary, on_self_path=on_self_path, on_own_entry=on_own_entry)
         return _walk_root(root, plan=plan, sources=sources, reports=reports)
 
     return walk
@@ -350,12 +407,14 @@ def _walk_root(
         names=_NameCache(),
         on_boundary=reports.on_boundary,
         on_self_path=reports.on_self_path,
+        on_own_entry=reports.on_own_entry,
         self_files=_self_files(plan.skip_paths, case_insensitive=root.case_insensitive),
     )
     record = _describe(walk, root.os_path, "", result)
     if record.kind is not EntryKind.DIR:
         yield WalkedEntry(os_path=root.os_path, record=record, device=result.st_dev)
         return
+    walk.report_output_folder("", _identity(result))
     stack = [_Pending(root.os_path, "", record, _identity(result))]
     while stack:
         yield from _list_directory(walk, stack.pop(), stack)
@@ -369,6 +428,7 @@ def _list_directory(walk: _Walk, pending: _Pending, stack: list[_Pending]) -> It
     ``_visit`` handles the errors of one entry.
     """
     error: str | None = None
+    listed = _ListedOutput()
     _report_self_paths(walk, pending)
     with contextlib.closing(walk.list_directory(pending.os_path, pending.identity)) as entries:
         while True:
@@ -379,9 +439,11 @@ def _list_directory(walk: _Walk, pending: _Pending, stack: list[_Pending]) -> It
             except OSError as exc:
                 error = type(exc).__name__
                 break
-            item = _visit(walk, entry, pending, stack)
+            item = _visit(walk, entry, pending, stack=stack, listed=listed)
             if item is not None:
                 yield item
+    if error is None:
+        walk.report_listed_output(listed)
     record = pending.record if error is None else replace(pending.record, error=error)
     yield WalkedEntry(os_path=pending.os_path, record=record, device=pending.identity[0])
 
@@ -433,14 +495,20 @@ def _identity(result: os.stat_result) -> tuple[int, int]:
     return (result.st_dev, result.st_ino)
 
 
-def _visit(walk: _Walk, entry: os.DirEntry[str], parent: _Pending, stack: list[_Pending]) -> WalkedEntry | None:
-    """The item of one entry, or None when it is excluded or waits on *stack* as a directory.
+def _visit(
+    walk: _Walk, entry: os.DirEntry[str], parent: _Pending, *, stack: list[_Pending], listed: _ListedOutput
+) -> WalkedEntry | None:
+    """The item of one entry, or None when it is left out or waits on *stack* as a directory.
 
     The entry's path is built from its parent's, because a listing through a descriptor
     gives entries whose ``path`` is only their name.
     """
     os_path = os.path.join(parent.os_path, entry.name)
-    raw_rel = f"{parent.raw_rel}/{entry.name}" if parent.raw_rel else entry.name
+    raw_rel = _raw_below(parent.raw_rel, entry.name)
+    own_file = walk.self_file_at(os_path) if walk.self_files else None
+    if own_file is not None:
+        walk.note_self_file(own_file, raw_rel, listed)
+        return None
     if walk.is_excluded(os_path, raw_rel, is_dir=_entry_is_dir(entry)):
         return None
     try:
@@ -448,9 +516,11 @@ def _visit(walk: _Walk, entry: os.DirEntry[str], parent: _Pending, stack: list[_
     except OSError as exc:
         return WalkedEntry(os_path=os_path, record=_error_record(safe_text(raw_rel), raw_rel, exc), device=None)
     record = _describe(walk, os_path, raw_rel, result)
-    if record.kind is EntryKind.DIR and walk.descends_into(os_path, result):
-        stack.append(_Pending(os_path, raw_rel, record, _identity(result)))
-        return None
+    if record.kind is EntryKind.DIR:
+        walk.report_output_folder(raw_rel, _identity(result))
+        if walk.descends_into(os_path, result):
+            stack.append(_Pending(os_path, raw_rel, record, _identity(result)))
+            return None
     return WalkedEntry(os_path=os_path, record=record, device=result.st_dev)
 
 
@@ -489,14 +559,20 @@ def _entry_identity(path: str) -> tuple[int, int] | None:
 
 
 def _self_files(paths: tuple[str, ...], *, case_insensitive: bool) -> tuple[_SelfFile, ...]:
-    """The skip paths whose directory exists, each as its name and its directory's identity."""
+    """The skip paths whose directory exists, each as its name and its directory's identity.
+
+    A name shaped like a partial file's is one only when the output it would become is a skip path
+    too: the user may give the output itself such a name.
+    """
+    names = {os.path.basename(path) for path in paths}
     files: list[_SelfFile] = []
     for path in paths:
         parent, name = os.path.split(path)
         directory = _directory_identity(parent)
         if directory is not None:
             folded = own_name_key(name, case_insensitive=case_insensitive)
-            files.append(_SelfFile(name=folded, directory=directory, path=path, spelling=name))
+            is_partial = partial_owner(name) in names
+            files.append(_SelfFile(name=folded, directory=directory, path=path, spelling=name, is_partial=is_partial))
     return tuple(files)
 
 
@@ -560,6 +636,17 @@ def _kind(mode: int) -> EntryKind:
     if stat.S_ISLNK(mode):
         return EntryKind.SYMLINK
     return EntryKind.OTHER
+
+
+def _raw_below(parent: str, name: str) -> str:
+    """The raw path of *name* in the directory *parent*, both relative to the root (``""`` is the root)."""
+    return f"{parent}/{name}" if parent else name
+
+
+def _own_entry(raw_rel: str, role: OwnRole) -> OwnEntry:
+    """The own entry of the raw path *raw_rel*, named as the row of that path would be."""
+    rel_path = safe_text(raw_rel) or _ROOT_REL_PATH
+    return OwnEntry(rel_path=rel_path, name_key=_name_key(raw_rel, rel_path), role=role)
 
 
 def _name_key(raw_rel: str, rel_path: str) -> str | None:

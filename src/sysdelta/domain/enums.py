@@ -334,6 +334,22 @@ class NoticeCode(StrEnum):
     LEFTOVER_PARTIALS = "leftover_partials"
 
 
+class OwnRole(StrEnum):
+    """What an entry of a root is to sysdelta itself (see :class:`~sysdelta.domain.records.OwnEntry`).
+
+    Attributes:
+        FILE: The snapshot's own output.
+        FOLDER: The folder that holds the output; writing the output changes its times.
+
+    Example:
+        >>> OwnRole("folder") is OwnRole.FOLDER
+        True
+    """
+
+    FILE = "file"
+    FOLDER = "folder"
+
+
 __all__ = [
     "Capability",
     "DeployTarget",
@@ -348,6 +364,7 @@ __all__ = [
     "IncludeGroup",
     "NoticeCode",
     "OutputFormat",
+    "OwnRole",
     "SourceKind",
     "StoreKind",
 ]

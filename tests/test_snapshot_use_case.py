@@ -9,7 +9,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, cast
 
 import pytest
-from fs_walk_helpers import ignore_boundary, ignore_self_path
+from fs_walk_helpers import ignore_boundary, ignore_own_entry, ignore_self_path
 
 from sysdelta.adapters.store.snapshot import create_snapshot, open_snapshot
 from sysdelta.application.models import (
@@ -29,9 +29,9 @@ from sysdelta.application.snapshot import (
     SnapshotPorts,
     take_snapshot,
 )
-from sysdelta.domain.enums import Capability, EntryKind, HashAlgorithm, NoticeCode, SourceKind
+from sysdelta.domain.enums import Capability, EntryKind, HashAlgorithm, NoticeCode, OwnRole, SourceKind
 from sysdelta.domain.errors import DuplicateRootLabelError, OutputExistsError
-from sysdelta.domain.records import FileRecord, RootInfo, SnapshotMeta
+from sysdelta.domain.records import FileRecord, OwnEntry, RootInfo, SnapshotMeta
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -57,6 +57,10 @@ class FakeSink:
     by_root: dict[int, list[FileRecord]] = field(default_factory=dict[int, list[FileRecord]])
     leftovers: tuple[Path, ...] = ()
     leftover_error: OSError | None = None
+    own: dict[int, tuple[OwnEntry, ...]] = field(default_factory=dict[int, "tuple[OwnEntry, ...]"])
+
+    def add_own_entries(self, root_id: int, entries: Sequence[OwnEntry]) -> None:
+        self.own[root_id] = tuple(entries)
 
     def leftover_partials(self) -> Iterator[Path]:
         yield from self.leftovers
@@ -119,6 +123,8 @@ class Harness:
     leftovers: tuple[Path, ...] = ()
     leftover_error: OSError | None = None
     self_spellings: tuple[tuple[str, str], ...] = ()
+    #: The own entries the walk of each root path reports.
+    own_reports: dict[str, tuple[OwnEntry, ...]] = field(default_factory=dict[str, "tuple[OwnEntry, ...]"])
 
     def describe_root(
         self, path: str, *, label: str | None, source_kind: SourceKind, ignore_case: bool | None
@@ -139,8 +145,11 @@ class Harness:
         plan: WalkPlan,
         on_boundary: Callable[[str], None] = ignore_boundary,
         on_self_path: Callable[[str, str], None] = ignore_self_path,
+        on_own_entry: Callable[[OwnEntry], None] = ignore_own_entry,
     ) -> Iterator[WalkedEntry]:
         self.walked.append(plan)
+        for own_entry in self.own_reports.get(root.os_path, ()):
+            on_own_entry(own_entry)
         for boundary in self.boundaries:
             on_boundary(f"{root.os_path}/{boundary}")
         for skip_path, spelled in self.self_spellings:
@@ -375,6 +384,19 @@ def test_meta_adds_the_spelling_a_walk_gave_the_output_once() -> None:
     meta = _sink(harness).meta
     assert meta is not None
     assert meta.self_paths == (OUTPUT, partial, inside)
+
+
+@pytest.mark.os_agnostic
+def test_the_own_entries_a_walk_reports_are_stored_per_root_each_once() -> None:
+    folder = OwnEntry(rel_path="out", role=OwnRole.FOLDER)
+    file = OwnEntry(rel_path="out/snap.sdsnap", role=OwnRole.FILE)
+    other = OwnEntry(rel_path="snap.sdsnap", role=OwnRole.FILE)
+    harness = Harness(own_reports={"/opt/tree": (folder, file, folder, file), "/opt/tree2": (other,)})
+    request = _request(*(RootRequest(path=path, label=path) for path in ("/opt/tree", "/opt/tree2", "/opt/tree3")))
+
+    take_snapshot(request, ports=harness.ports())
+
+    assert _sink(harness).own == {1: (folder, file), 2: (other,)}
 
 
 @pytest.mark.os_agnostic

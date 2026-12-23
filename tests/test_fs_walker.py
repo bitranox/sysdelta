@@ -22,6 +22,7 @@ from fs_walk_helpers import (
     make_files,
     make_junction,
     names_fold_case,
+    own_entries,
     root_of,
     set_far_future_times,
     walk_items,
@@ -30,7 +31,8 @@ from fs_walk_helpers import (
 
 from sysdelta.adapters.fs.walker import make_walker, walk_files
 from sysdelta.application.models import WalkPlan
-from sysdelta.domain.enums import EntryKind, HashState
+from sysdelta.domain.enums import EntryKind, HashState, OwnRole
+from sysdelta.domain.records import OwnEntry
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
@@ -566,6 +568,162 @@ def test_the_walk_keeps_the_given_case_of_a_skip_path_on_a_case_insensitive_root
     )
 
     assert seen == [(skip, str(Path(root.os_path) / "Out.SDSNAP"))]
+
+
+def _own_file(rel_path: str, name_key: str | None = None) -> OwnEntry:
+    return OwnEntry(rel_path=rel_path, name_key=name_key, role=OwnRole.FILE)
+
+
+def _own_folder(rel_path: str, name_key: str | None = None) -> OwnEntry:
+    return OwnEntry(rel_path=rel_path, name_key=name_key, role=OwnRole.FOLDER)
+
+
+@pytest.mark.os_agnostic
+def test_the_walk_reports_the_output_and_its_folder_as_own_entries(tmp_path: Path) -> None:
+    make_files(tmp_path, f"d/{_OWN_PARTIAL}", f"d/{_PARTIAL_NAME}", "d/e/keep.txt", "out.sdsnap")
+
+    found = own_entries(root_of(tmp_path), tmp_path / "d" / "out.sdsnap", tmp_path / "d" / _OWN_PARTIAL)
+
+    assert found == [_own_folder("d"), _own_file("d/out.sdsnap")]
+
+
+@pytest.mark.os_agnostic
+def test_the_root_itself_is_the_own_folder_of_an_output_directly_below_it(tmp_path: Path) -> None:
+    make_files(tmp_path, "keep.txt")
+
+    found = own_entries(root_of(tmp_path), tmp_path / "out.sdsnap", tmp_path / _OWN_PARTIAL)
+
+    assert found == [_own_folder("."), _own_file("out.sdsnap")]
+
+
+@pytest.mark.os_posix
+def test_an_output_through_a_link_is_an_own_entry_where_the_walk_finds_its_folder(tmp_path: Path) -> None:
+    # Creating a symlink on Windows needs a privilege a test cannot assume.
+    make_files(tmp_path, "real/keep.txt")
+    (tmp_path / "link").symlink_to(tmp_path / "real", target_is_directory=True)
+
+    assert own_entries(root_of(tmp_path), tmp_path / "link" / "out.sdsnap") == [
+        _own_folder("real"),
+        _own_file("real/out.sdsnap"),
+    ]
+
+
+@pytest.mark.os_agnostic
+def test_an_own_folder_that_is_not_entered_is_still_reported(tmp_path: Path) -> None:
+    make_files(tmp_path, "mnt/keep.txt")
+    mount = str(Path(root_of(tmp_path).os_path) / "mnt")
+
+    def device_of(path: str, result: os.stat_result) -> int:
+        return result.st_dev + 1 if path == mount else result.st_dev
+
+    found = own_entries(
+        root_of(tmp_path),
+        tmp_path / "mnt" / "out.sdsnap",
+        walker=make_walker(device_of=device_of),
+        one_file_system=True,
+    )
+
+    assert found == [_own_folder("mnt"), _own_file("mnt/out.sdsnap")]
+
+
+@pytest.mark.os_agnostic
+def test_an_own_folder_that_cannot_be_listed_is_still_reported(tmp_path: Path) -> None:
+    make_files(tmp_path, "keep.txt")
+
+    def denied(path: str, _identity: tuple[int, int]) -> Generator[os.DirEntry[str]]:
+        raise PermissionError(errno.EACCES, "denied", path)
+        yield
+
+    found = own_entries(root_of(tmp_path), tmp_path / "out.sdsnap", walker=make_walker(list_directory=denied))
+
+    assert found == [_own_folder("."), _own_file("out.sdsnap")]
+
+
+@pytest.mark.os_agnostic
+def test_an_excluded_folder_of_the_output_is_no_own_entry(tmp_path: Path) -> None:
+    make_files(tmp_path, "d/keep.txt")
+    found: list[OwnEntry] = []
+    plan = WalkPlan(excludes=("d/",), skip_paths=(str(tmp_path / "d" / "out.sdsnap"),))
+
+    list(walk_files(root_of(tmp_path), plan=plan, on_own_entry=found.append))
+
+    assert found == []
+
+
+@pytest.mark.os_linux
+def test_the_own_entries_of_a_folder_name_that_is_not_text_carry_the_raw_name(tmp_path: Path) -> None:
+    # Only Linux filesystems store a name that is not valid UTF-8.
+    folder = tmp_path / os.fsdecode(b"d\xff")
+    folder.mkdir()
+
+    assert own_entries(root_of(tmp_path), folder / "out.sdsnap") == [
+        _own_folder("d\\udcff", b"d\xff".hex()),
+        _own_file("d\\udcff/out.sdsnap", b"d\xff/out.sdsnap".hex()),
+    ]
+
+
+@pytest.mark.os_agnostic
+def test_an_output_named_like_a_partial_file_is_an_own_entry(tmp_path: Path) -> None:
+    make_files(tmp_path, "keep.txt")
+
+    assert own_entries(root_of(tmp_path), tmp_path / _PARTIAL_NAME) == [_own_folder("."), _own_file(_PARTIAL_NAME)]
+
+
+def _listing_without(*names: str, fail_after: bool = False) -> ReportingWalkFiles:
+    """A walker whose listings leave out *names*.
+
+    With a second name of a file (a hard link) it stands for a filesystem that ignores case or
+    Unicode form: the name asked for finds the file, and the listing gives only another spelling.
+    """
+
+    def list_directory(path: str, _identity: tuple[int, int]) -> Generator[os.DirEntry[str]]:
+        with os.scandir(path) as entries:
+            yield from sorted((entry for entry in entries if entry.name not in names), key=lambda entry: entry.name)
+        if fail_after:
+            raise PermissionError(errno.EACCES, "denied", path)
+
+    return make_walker(list_directory=list_directory)
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("given", "listed", "own"),
+    [
+        pytest.param(_OWN_PARTIAL, ("OUT" + _OWN_PARTIAL[3:],), ["OUT.sdsnap"], id="own-partial"),
+        pytest.param("out.sdsnap", ("Out.sdsnap",), ["Out.sdsnap"], id="replaced-output"),
+        pytest.param("out.sdsnap", ("Out.sdsnap", "out.sdsnap"), [], id="hard-link"),
+        pytest.param("out.sdsnap", ("OUT.sdsnap", "Out.sdsnap"), [], id="two-variants"),
+    ],
+)
+def test_the_name_the_disk_lists_the_output_under_is_an_own_entry_too(
+    tmp_path: Path, given: str, listed: tuple[str, ...], own: list[str]
+) -> None:
+    if names_fold_case(tmp_path):
+        pytest.skip("this filesystem ignores case, so the second name cannot be made")
+    make_files(tmp_path, given)
+    for name in listed:
+        if name != given:
+            (tmp_path / name).hardlink_to(tmp_path / given)
+    walker = _listing_without(*({given} - set(listed)))
+    root = root_of(tmp_path, ignore_case=True)
+
+    found = own_entries(root, tmp_path / "out.sdsnap", tmp_path / _OWN_PARTIAL, walker=walker)
+
+    assert found == [_own_folder("."), _own_file("out.sdsnap"), *map(_own_file, own)]
+
+
+@pytest.mark.os_agnostic
+def test_a_listing_that_fails_names_no_other_spelling_of_the_output(tmp_path: Path) -> None:
+    # The part that was not read may hold the exact name, and the other one then is a hard link.
+    if names_fold_case(tmp_path):
+        pytest.skip("this filesystem ignores case, so the second name cannot be made")
+    make_files(tmp_path, "out.sdsnap")
+    (tmp_path / "Out.sdsnap").hardlink_to(tmp_path / "out.sdsnap")
+    walker = _listing_without("out.sdsnap", fail_after=True)
+
+    found = own_entries(root_of(tmp_path, ignore_case=True), tmp_path / "out.sdsnap", walker=walker)
+
+    assert found == [_own_folder("."), _own_file("out.sdsnap")]
 
 
 @pytest.mark.os_agnostic

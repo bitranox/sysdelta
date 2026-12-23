@@ -21,7 +21,7 @@ if TYPE_CHECKING:
     from lib_layered_config import Config
 
     from ..domain.enums import DeployTarget, ExportFormat, OutputFormat, SourceKind, StoreKind
-    from ..domain.records import FileRecord, RootInfo, SnapshotMeta
+    from ..domain.records import FileRecord, OwnEntry, RootInfo, SnapshotMeta
     from .models import (
         ContentPlan,
         DiffRequest,
@@ -41,7 +41,8 @@ class SnapshotSink(Protocol):
 
     ``partial_path`` is the file the sink writes until ``finish`` puts it in place (unique to
     this run, so the walk can leave it out); ``add_root`` returns the root's number (1, 2, ...
-    in call order); ``add_files`` stores a batch of entries of that root; ``finish`` writes the
+    in call order); ``add_files`` stores a batch of entries of that root; ``add_own_entries``
+    stores which names of that root are sysdelta's own, each once; ``finish`` writes the
     metadata, puts the file in place and returns what it holds of each root, by the root number (a
     name listed twice is stored once, so only the sink can count); ``abort`` discards everything
     written so far and may be called twice or after ``finish``. When ``finish`` fails only at
@@ -59,6 +60,8 @@ class SnapshotSink(Protocol):
     def add_root(self, info: RootInfo) -> int: ...
 
     def add_files(self, root_id: int, records: Sequence[FileRecord]) -> None: ...
+
+    def add_own_entries(self, root_id: int, entries: Sequence[OwnEntry]) -> None: ...
 
     def finish(self, meta: SnapshotMeta) -> Mapping[int, RootCounts]: ...
 
@@ -87,13 +90,13 @@ class DescribeRoot(Protocol):
 
 
 #: The optional keywords a :class:`WalkFiles` walker may declare to report what it left out.
-WALK_REPORT_KEYWORDS: Final = ("on_boundary", "on_self_path")
+WALK_REPORT_KEYWORDS: Final = ("on_boundary", "on_self_path", "on_own_entry")
 
 
 class WalkFiles(Protocol):
     """Yield a :class:`WalkedEntry` for the root and every entry below it the plan keeps.
 
-    A walker may also declare two optional keywords; ``take_snapshot`` passes each one only to
+    A walker may also declare three optional keywords; ``take_snapshot`` passes each one only to
     a walker whose signature names it (see :data:`WALK_REPORT_KEYWORDS`), so a walker written to
     this signature alone reports nothing and works all the same:
 
@@ -104,13 +107,17 @@ class WalkFiles(Protocol):
       path the walk spells it as, each time the walk lists the directory that holds it (matched
       by identity, so a skip path given through a symbolic link is reported with the root's
       spelling).
+    - ``on_own_entry(entry)``: called with an :class:`~sysdelta.domain.records.OwnEntry` for each
+      directory row that is the folder of the output (matched by identity, entered or not) and for
+      the output in it: under the name given, and under the name the directory lists it by where
+      that is another one. An entry may be reported more than once.
     """
 
     def __call__(self, root: RootInfo, *, plan: WalkPlan) -> Iterator[WalkedEntry]: ...
 
 
 class ReportingWalkFiles(Protocol):
-    """A :class:`WalkFiles` walker that declares both optional report keywords, each a no-op by default."""
+    """A :class:`WalkFiles` walker that declares every optional report keyword, each a no-op by default."""
 
     def __call__(
         self,
@@ -119,6 +126,7 @@ class ReportingWalkFiles(Protocol):
         plan: WalkPlan,
         on_boundary: Callable[[str], None] = ...,
         on_self_path: Callable[[str, str], None] = ...,
+        on_own_entry: Callable[[OwnEntry], None] = ...,
     ) -> Iterator[WalkedEntry]: ...
 
 

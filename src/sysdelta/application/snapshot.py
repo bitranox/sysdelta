@@ -48,9 +48,12 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
     from concurrent.futures import Future
 
-    from ..domain.records import FileRecord, RootInfo
+    from ..domain.records import FileRecord, OwnEntry, RootInfo
     from .models import SnapshotRequest, WalkedEntry
     from .ports import CreateSnapshot, DescribeRoot, IsInsideRoot, MakeReadContent, SnapshotSink, WalkFiles
+
+    #: A callback of one of the optional report keywords of a walker.
+    _Report = Callable[[str], None] | Callable[[str, str], None] | Callable[[OwnEntry], None]
 
 #: A batch is written once its kept text reaches this many UTF-8 bytes, so it holds less than
 #: this plus one kept text. With ``keep_text_under`` up to 16 MiB, ``batch_rows`` such files
@@ -446,8 +449,13 @@ class _RootWalker:
         root_id = self._sink.add_root(info)
         writer = _BatchWriter(self._sink, root_id=root_id, max_rows=self._request.batch_rows)
         pending: ReadWindow[Future[FileRecord]] = ReadWindow(max_entries=self._window)
+        # A walk reports the output's folder and the output, so this holds a handful of names.
+        own_entries: list[OwnEntry] = []
         reports = _declared_reports(
-            self._ports.walk_files, on_boundary=self.boundaries.add, on_self_path=self.output_spellings.add
+            self._ports.walk_files,
+            on_boundary=self.boundaries.add,
+            on_self_path=self.output_spellings.add,
+            on_own_entry=own_entries.append,
         )
         walked = self._ports.walk_files(info, plan=self._walk_plan(), **reports)
         for entry in walked:
@@ -458,21 +466,27 @@ class _RootWalker:
         while len(pending):
             writer.add(_collect(pending))
         writer.flush()
+        if own_entries:
+            self._sink.add_own_entries(root_id, tuple(dict.fromkeys(own_entries)))
         return root_id
 
 
 def _declared_reports(
-    walk: WalkFiles, *, on_boundary: Callable[[str], None], on_self_path: Callable[[str, str], None]
-) -> dict[str, Callable[[str], None] | Callable[[str, str], None]]:
+    walk: WalkFiles,
+    *,
+    on_boundary: Callable[[str], None],
+    on_self_path: Callable[[str, str], None],
+    on_own_entry: Callable[[OwnEntry], None],
+) -> dict[str, _Report]:
     """The report callbacks *walk* declares, keyed by keyword, to pass on to it.
 
-    The port pins ``(root, *, plan)``; ``on_boundary`` and ``on_self_path`` are optional, so a
+    The port pins ``(root, *, plan)``; the report keywords are optional, so a
     walker written to the pinned signature is called without them instead of failing with a
-    ``TypeError``. A walker taking ``**kwargs`` gets both; one whose signature cannot be read
-    (a builtin) gets neither, which is the pinned call.
+    ``TypeError``. A walker taking ``**kwargs`` gets all; one whose signature cannot be read
+    (a builtin) gets none, which is the pinned call.
     """
-    offered: dict[str, Callable[[str], None] | Callable[[str, str], None]] = dict(
-        zip(WALK_REPORT_KEYWORDS, (on_boundary, on_self_path), strict=True)
+    offered: dict[str, _Report] = dict(
+        zip(WALK_REPORT_KEYWORDS, (on_boundary, on_self_path, on_own_entry), strict=True)
     )
     try:
         parameters = inspect.signature(walk).parameters.values()

@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
     from sysdelta.application.models import WalkedEntry
     from sysdelta.application.ports import ReportingWalkFiles
-    from sysdelta.domain.records import FileRecord, RootInfo
+    from sysdelta.domain.records import FileRecord, OwnEntry, RootInfo
 
 
 def ignore_boundary(_path: str) -> None:
@@ -27,6 +27,10 @@ def ignore_boundary(_path: str) -> None:
 
 def ignore_self_path(_skip_path: str, _seen_as: str) -> None:
     """Drop a reported spelling of a skip path; the tests that check them pass their own callback."""
+
+
+def ignore_own_entry(_entry: OwnEntry) -> None:
+    """Drop a reported own entry; the tests that check them pass their own callback."""
 
 
 def root_of(path: Path, *, ignore_case: bool | None = None) -> RootInfo:
@@ -50,6 +54,17 @@ def walk_items(
             on_self_path=ignore_self_path,
         )
     )
+
+
+def own_entries(
+    root: RootInfo, *skip_paths: Path, walker: ReportingWalkFiles = walk_files, one_file_system: bool = False
+) -> list[OwnEntry]:
+    """Walk *root* with the output and partial file *skip_paths* and return the own entries it reports, each once."""
+    found: list[OwnEntry] = []
+    plan = WalkPlan(skip_paths=tuple(str(path) for path in skip_paths), one_file_system=one_file_system)
+    for _ in walker(root, plan=plan, on_own_entry=found.append):
+        pass
+    return list(dict.fromkeys(found))
 
 
 def walk_records(
@@ -166,10 +181,12 @@ __all__ = [
     "composed_name_finds_decomposed",
     "decomposed_names_survive",
     "ignore_boundary",
+    "ignore_own_entry",
     "ignore_self_path",
     "make_files",
     "make_junction",
     "names_fold_case",
+    "own_entries",
     "root_of",
     "set_far_future_mtime_ns",
     "set_far_future_times",

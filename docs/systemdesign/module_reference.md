@@ -664,6 +664,17 @@ in the snapshot's `roots` table stops `show`, `export` and `diff`
   provide is NULL. `text_content` is written by `snap` only; `diff`, `show` and `export` never
   read it.
 
+- `own_entries`, primary key `(root_id, rel_path, name_key, role)`: the exact names under which a
+  root holds the run's own output (`role` `file`) and the folder it lies in (`role` `folder`),
+  spelled like the `files` rows (`rel_path`, `name_key`), a handful per root. The walk reports
+  them: every directory row that is the output's folder (device and inode), also one it does not
+  enter or cannot list, and the output in it under the name the user gave. A filesystem that
+  ignores case or Unicode form may list the output under another name; that name is recorded as
+  well, read from the run's own partial file, which exists before the walk, or from an existing
+  output `--force` replaces. The second counts only when the folder was listed to its end and
+  shows no other name of that file, since a second name is a hard link the user made. A folder
+  the excludes leave out has no row and no own entry.
+
 `match_key` is `rel_path`, case-folded on a case-insensitive root. Entries of one root can share it;
 each keeps its own row, told apart by `rel_path` and `name_key`. Every read is ordered by `match_key`,
 `rel_path`, `name_key`.
@@ -742,6 +753,12 @@ exists, or that the test replacing it is named below.
   tampering. Seen: `metadata /data/A [name] (was a)`.
   `test_a_case_insensitive_root_pairs_names_that_differ_in_case` keeps its name and expects the rows
   of the renamed entries.
+- **A snapshot records which entries are the tool's own.** Plan lines 777-821 (Task 4) have three
+  tables, and plan lines 684-686 give `SnapshotSink` no method for it. The table `own_entries`
+  (above), `SnapshotSink.add_own_entries` and the walker's `on_own_entry` keyword add it. Why:
+  only the run that writes an output knows its exact name; a later comparison of folded names
+  cannot tell it from a user's file whose name differs only in case. Seen:
+  `test_a_finished_snapshot_has_the_pinned_schema` expects the fourth table.
 - **A directory's row follows its own entries.** Plan line 993 (Task 5, rule 1): "The first
   item is the root itself". The walker yields a directory's row after the entries of its
   listing and before the subdirectories it descends into. Why: plan rule 5 covers a directory
@@ -780,7 +797,7 @@ exists, or that the test replacing it is named below.
   gives one `leftover_partials` warning, right after `output_inside_root`, naming the count of
   all of them and the first three paths; it deletes none (owner decision, 2026-12-22, Q2: keep
   the per-run names, mark and warn). The walker leaves out only the run's own output and its own
-  current partial file, by name and directory identity (`_Walk.is_self_file`; a name that
+  current partial file, by name and directory identity (`_Walk.self_file_at`; a name that
   matches only case-folded or normalised also by the entry's own identity), and records every
   other partial file inside a root as a normal row (owner decision, 2026-12-22, Q2 again: record
   other partials and group them as self). A directory that cannot be searched gives the same
@@ -812,7 +829,7 @@ exists, or that the test replacing it is named below.
   1340-1342 (Task 7) and Decision 15 pin `self_paths` at two entries, the output and the partial
   file name; Decision 45 makes every path absolute without resolving a symbolic link, and `diff`
   rule 8 recognises the tool's own files by `absolute_key` text. A walker may take the optional
-  keyword `on_self_path(skip_path, spelled)` ("A walker may declare two optional report
+  keyword `on_self_path(skip_path, spelled)` ("A walker may declare optional report
   keywords", below): when the walk lists the directory that
   holds a skip path (matched by device and inode), it reports the root's spelling of that path,
   and `snap` appends each spelling of the output that differs from the output's own text to
@@ -878,15 +895,15 @@ exists, or that the test replacing it is named below.
   2026-12-22, Q15: resolve for this lookup only). Why: the walk reads the target's filesystem,
   so the type of the filesystem holding the link described a disk that was not scanned. Seen:
   `fs_type` of such a root names the target's filesystem.
-- **A walker may declare two optional report keywords.** Plan lines 952-953 pin
+- **A walker may declare optional report keywords.** Plan lines 952-953 pin
   `WalkFiles(root, *, plan)`. The port keeps that signature; a walker may also declare
-  `on_boundary(path)` and `on_self_path(skip_path, spelled)` (`ReportingWalkFiles`, the type
-  `make_walker` returns, declares both with a no-op default), and `take_snapshot` passes each
+  `on_boundary(path)`, `on_self_path(skip_path, spelled)` and `on_own_entry(entry)`
+  (`ReportingWalkFiles`, the type `make_walker` returns, declares each with a no-op default), and `take_snapshot` passes each
   callback only to a walker whose signature names it (or takes `**kwargs`), read with
   `inspect.signature` (owner decision, 2026-12-22, Q8: an optional keyword with a no-op default).
-  Why: the two were required keywords, so a walker written to the pinned signature failed with
+  Why: they were required keywords, so a walker written to the pinned signature failed with
   `TypeError` when `snap` called it. Seen: such a walker snapshots its root, and `snap` then has
-  no `mounts_skipped` warning and no extra `self_paths` entry from it; the real walker reports as
+  no `mounts_skipped` warning, no extra `self_paths` entry and no `own_entries` row from it; the real walker reports as
   before, and called with `(root, plan=...)` alone it reports nothing.
 - **File times outside a signed 64-bit integer keep their exact value beside the column.**
   Plan line 808 (`mtime_ns INTEGER` holding `st_mtime_ns`) and plan line 197 (file times are

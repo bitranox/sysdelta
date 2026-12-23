@@ -49,6 +49,10 @@ and writes every difference; `show` and `export` read either result back. The st
   valid text, its raw name. Entries whose paths fold to one `match_key` are entries of their own, and
   the store decides nothing about them: a key that depended on the entries beside it would change
   when one of those came or went. A name that a changing directory lists twice is one entry.
+- **A snapshot names the entries that are sysdelta's own.** The run that writes an output is the
+  only one that knows its exact name, so it stores the name of its output and of the folder
+  holding it, per root (`own_entries`). A comparison by folded name could not tell the output
+  from a user's file whose name differs only in case.
 - **A diff pairs by name.** Two snapshots are paired root by root (by label) and entry by entry in
   one merge of two ordered streams. Among the entries that share a `match_key`, equal names are the
   same entry; if exactly one is then left on each side, it is one entry whose name changed only in

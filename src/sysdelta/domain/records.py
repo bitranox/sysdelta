@@ -27,7 +27,17 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Final
 
-from .enums import Capability, EntryKind, EntrySetOption, ExeType, HashAlgorithm, HashOption, HashState, SourceKind
+from .enums import (
+    Capability,
+    EntryKind,
+    EntrySetOption,
+    ExeType,
+    HashAlgorithm,
+    HashOption,
+    HashState,
+    OwnRole,
+    SourceKind,
+)
 
 #: The smallest time, in nanoseconds since the epoch, a store column holds (signed 64-bit minimum).
 TIME_NS_MIN: Final = -(2**63)
@@ -243,10 +253,34 @@ def differing_hash_options(old: SnapshotMeta, new: SnapshotMeta) -> tuple[HashOp
     return ()
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class OwnEntry:
+    """The exact name of one entry of a root that is sysdelta's own: its output, or the folder holding it.
+
+    A run knows which files it writes, so it records their names as the walk of the root spells
+    them. A comparison later takes only these exact names for sysdelta's own, never a name that
+    merely looks like one.
+
+    Attributes:
+        rel_path: The path relative to the root, as :attr:`FileRecord.rel_path` spells it.
+        name_key: The raw name, as :attr:`FileRecord.name_key` keeps it.
+        role: Whether the entry is the output or the folder holding it.
+
+    Example:
+        >>> OwnEntry(rel_path="out/a.sdsnap", role=OwnRole.FILE).name_key is None
+        True
+    """
+
+    rel_path: str
+    name_key: str | None = None
+    role: OwnRole
+
+
 __all__ = [
     "TIME_NS_MAX",
     "TIME_NS_MIN",
     "FileRecord",
+    "OwnEntry",
     "RootInfo",
     "SnapshotMeta",
     "SnapshotOptions",
