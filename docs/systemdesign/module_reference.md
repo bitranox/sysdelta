@@ -15,6 +15,7 @@ moves or removes a module, a CLI option or a public name.
 - `src/sysdelta/domain/errors.py`  -  Domain exceptions: ConfigurationError, and the SysdeltaError family (OutputExistsError, StoreFormatError, SchemaVersionError, StoreAccessError, RootMismatchError, DuplicateRootLabelError)
 - `src/sysdelta/domain/records.py`  -  Immutable snapshot records: FileRecord (one entry), RootInfo, SnapshotOptions, SnapshotMeta
 - `src/sysdelta/domain/paths.py`  -  String-only path rules: match keys, absolute keys, root labels, display paths, sizes, `LABEL=PATH` arguments, `safe_text` and `printable`
+- `src/sysdelta/domain/pairing.py`  -  Which entry of one snapshot is which entry of the other: same name first, then a rename that changed only case
 - `src/sysdelta/domain/exetype.py`  -  Executable type (PE, ELF, Mach-O, script) from the first bytes of a file
 - `src/sysdelta/domain/volatile.py`  -  Volatile-path rule and the default exclude patterns
 - `src/sysdelta/domain/acl.py`  -  Readable text of a Linux POSIX ACL extended attribute value
