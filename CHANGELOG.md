@@ -247,9 +247,9 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 - A rename that changed only the case shows as one row: `metadata` with the changed field `name`
   (unless something else changed too), with the old relative path in the new column
   `old_rel_path` of the diff file, of `export` and of `--json`, and as `(was <old path>)` in `show`.
-  The entries below a renamed folder get no row for it. A file whose content differs under the same
-  modification time is `silent` after such a rename only if it can be the same file; when the file
-  ids show another file it is `modified`.
+  The entries below a renamed folder get no row for it. A file whose own name
+  changed so, and whose content differs under the same modification time, is `silent` only if it can
+  be the same file; when the file ids show another file it is `modified`.
 - Snapshots are schema 3 and diffs schema 2; no older file is read. The message says to take the
   snapshot, or make the comparison, again.
 - A name that a changing directory lists twice is one row of the snapshot, the later one unless

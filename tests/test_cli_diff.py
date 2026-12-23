@@ -903,3 +903,23 @@ def test_another_file_in_the_place_of_a_case_variant_is_modified(cli_runner: Cli
     rows = _folded_rows(cli_runner, tree, tmp_path, replace_it)
 
     assert _renamed_changes(rows) == [("A", "a", "modified", True)]
+
+
+@pytest.mark.os_agnostic
+def test_a_replaced_file_below_a_renamed_folder_stays_silent(cli_runner: CliRunner, tmp_path: Path) -> None:
+    """The file kept its own name and its mtime; the new case of the folder above it does not explain that."""
+    tree = _tree_of(tmp_path, "b")
+    (tree / "D").mkdir()
+    (tree / "D" / "x").write_text("before\n", encoding="utf-8")
+    before = (tree / "D" / "x").stat()
+
+    def replace_below_a_rename(root: Path) -> None:
+        # Made before the old one goes, so the two cannot get the same file id.
+        (root / "D" / "other").write_text("after\n", encoding="utf-8")
+        (root / "D" / "other").replace(root / "D" / "x")
+        os.utime(root / "D" / "x", ns=(before.st_atime_ns, before.st_mtime_ns))
+        (root / "D").rename(root / "d")
+
+    rows = _folded_rows(cli_runner, tree, tmp_path, replace_below_a_rename)
+
+    assert _renamed_changes(rows) == [("d", "D", "metadata", True), ("d/x", "D/x", "silent", False)]

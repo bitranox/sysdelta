@@ -167,11 +167,12 @@ def _name_fields(old: FileRecord, new: FileRecord) -> tuple[str, ...]:
 def _can_be_one_file(old: FileRecord, new: FileRecord) -> bool:
     """Tell whether both records can describe one file.
 
-    Two entries under one name are the same entry whatever their file ids say: a program that saves
-    by replacing the file gives it a new one. Under names that differ, two known ids that differ
+    Two entries with the same name of their own are one entry whatever their file ids say: a program
+    that saves by replacing the file gives it a new one. That holds below a renamed folder too, whose
+    new case says nothing about the file. When the entry's own name differs, two known ids that differ
     show another file, which brought its own times.
     """
-    if (old.rel_path, old.name_key) == (new.rel_path, new.name_key):
+    if _own_name(old) == _own_name(new):
         return True
     return old.file_id is None or new.file_id is None or old.file_id == new.file_id
 

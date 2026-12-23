@@ -267,13 +267,13 @@ def test_a_renamed_entry_keeps_the_category_of_what_else_changed() -> None:
     ("rel_path", "old_id", "new_id", "category"),
     [
         ("a/FILE.txt", "1", "2", DiffCategory.MODIFIED),
-        ("A/file.txt", "1", "2", DiffCategory.MODIFIED),
+        ("A/file.txt", "1", "2", DiffCategory.SILENT),
         ("a/FILE.txt", "1", "1", DiffCategory.SILENT),
         ("a/FILE.txt", None, None, DiffCategory.SILENT),
         ("a/FILE.txt", "1", None, DiffCategory.SILENT),
         ("a/file.txt", "1", "2", DiffCategory.SILENT),
     ],
-    ids=["other-file", "other-file-below-renamed", "same-file", "no-ids", "one-id", "same-name-other-file"],
+    ids=["other-file", "same-name-below-renamed", "same-file", "no-ids", "one-id", "same-name-other-file"],
 )
 def test_silent_under_another_name_needs_what_can_be_the_same_file(
     rel_path: str, old_id: str | None, new_id: str | None, category: DiffCategory

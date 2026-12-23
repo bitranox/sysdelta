@@ -501,8 +501,8 @@ Compare snapshot OLD with snapshot NEW and write every difference to a `.sddiff`
 
 Every difference is stored in one category: `added`, `deleted`, `modified` (content differs,
 mtime too, or the mtime of either side is unknown), `silent` (content differs, mtime known on
-both sides and the same; under a name that differs only while the file ids do not show another
-file), `metadata`, `type_changed` or `self` (the tool's own output files,
+both sides and the same; when the file's own name differs, only while the file ids do not show
+another file), `metadata`, `type_changed` or `self` (the tool's own output files,
 their partial files `<output>.<16 lowercase hex>.partial` when every side of the row is a
 regular file or the error row of one that vanished while it was walked, and the times of their
 parent directories). Three groups are hidden
@@ -754,8 +754,9 @@ exists, or that the test replacing it is named below.
   `rel_path` and `name_key`, so on a case-insensitive root such a rename left no trace. The entry whose own name differs
   has `name` among its changed fields and, when nothing else changed, is `metadata`; an entry below a
   renamed folder has no row for that. `old_rel_path` (`show`: `(was ...)`) names the old path of
-  every row whose path differs. A content change under another name is `silent` only when the file
-  ids do not show another file. Why: owner decision, 2026-12-23 ("Show the renamed entry"); another
+  every row whose path differs. A content change of an entry whose own name differs is `silent` only
+  when the file ids do not show another file; a folder above it that changed its case does not count.
+  Why: owner decision, 2026-12-23 ("Show the renamed entry"); another
   file put in the place of a case variant brings its own modification time, which is no sign of
   tampering. Seen: `metadata /data/A [ctime_ns,name] (was a)`.
   `test_a_case_insensitive_root_pairs_names_that_differ_in_case` keeps its name and expects the rows

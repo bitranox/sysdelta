@@ -314,6 +314,31 @@ def test_a_renamed_folder_is_one_row_that_names_its_old_path(tmp_path: Path) -> 
 
 
 @pytest.mark.os_agnostic
+def test_silent_below_a_renamed_folder_looks_at_the_own_name_only(tmp_path: Path) -> None:
+    """A replaced file that kept its name and mtime is silent, whatever case the folder above it changed to."""
+    info = root_info("data", ROOT, case_insensitive=True, capabilities=frozenset({Capability.FILE_ID}))
+    old = [
+        _dir("D", file_id="1"),
+        replace(_hashed("D/x", "aa"), file_id="2"),
+        replace(_hashed("D/y", "aa"), file_id="3"),
+    ]
+    new = [
+        _dir("d", file_id="1"),
+        replace(_hashed("d/x", "bb"), file_id="4"),
+        replace(_hashed("d/Y", "bb"), file_id="5"),
+    ]
+    output = tmp_path / "out.sddiff"
+
+    _diff(_snap(tmp_path / "old.sdsnap", {info: old}), _snap(tmp_path / "new.sdsnap", {info: new}), output)
+
+    assert _renames(output) == [
+        ("d", "D", "metadata", ["name"]),
+        ("d/x", "D/x", "silent", ["content_hash", "file_id"]),
+        ("d/Y", "D/y", "modified", ["content_hash", "file_id", "name"]),
+    ]
+
+
+@pytest.mark.os_agnostic
 def test_a_rename_with_the_windows_fields_recorded_is_one_row(tmp_path: Path) -> None:
     info = root_info("data", ROOT, case_insensitive=True, capabilities=frozenset(Capability))
     windows = {"win_attributes": 0x20, "birth_ns": 5, "ctime_ns": 10, "file_id": "7", "nlink": 1}
