@@ -430,6 +430,42 @@ def _before(path: str, *, file_id: str | None = "old") -> FileRecord:
         ),
         pytest.param(
             [_dir("D", file_id="1"), _before("D/x")],
+            [_dir("d", file_id="2"), _replaced("d/x")],
+            ("d/x", "D/x", "modified"),
+            id="folder-replaced",
+        ),
+        pytest.param(
+            [_dir("D", file_id="1"), _before("D/x")],
+            [_dir("d"), _replaced("d/x")],
+            ("d/x", "D/x", "silent"),
+            id="new-folder-id-unknown",
+        ),
+        pytest.param(
+            [_dir("D"), _before("D/x")],
+            [_dir("d", file_id="2"), _replaced("d/x")],
+            ("d/x", "D/x", "silent"),
+            id="old-folder-id-unknown",
+        ),
+        pytest.param(
+            [_dir("D"), _before("D/x")],
+            [_dir("d"), _replaced("d/x")],
+            ("d/x", "D/x", "silent"),
+            id="folder-ids-unknown",
+        ),
+        pytest.param(
+            [_dir("D", file_id="1"), _dir("D/S", file_id="2"), _before("D/S/x")],
+            [_dir("d", file_id="1"), _dir("d/s", file_id="3"), _replaced("d/s/x")],
+            ("d/s/x", "D/S/x", "modified"),
+            id="replaced-below-renamed",
+        ),
+        pytest.param(
+            [_dir("D", file_id="1"), _dir("D/S", file_id="2"), _before("D/S/x")],
+            [_dir("d", file_id="3"), _dir("d/s", file_id="2"), _replaced("d/s/x")],
+            ("d/s/x", "D/S/x", "modified"),
+            id="renamed-below-replaced",
+        ),
+        pytest.param(
+            [_dir("D", file_id="1"), _before("D/x")],
             [_dir("D", file_id="1"), _replaced("D/x")],
             ("D/x", None, "silent"),
             id="same-path",
@@ -439,7 +475,7 @@ def _before(path: str, *, file_id: str | None = "old") -> FileRecord:
 def test_a_replaced_file_is_silent_only_where_its_folder_is_the_same(
     tmp_path: Path, old: Sequence[FileRecord], new: Sequence[FileRecord], row: tuple[str, str | None, str]
 ) -> None:
-    """A folder in another case is the same folder when this comparison pairs the two as a rename."""
+    """A folder in another case is the same folder when it is paired with it and the file ids allow it."""
     info = root_info("data", ROOT, case_insensitive=True, capabilities=frozenset({Capability.FILE_ID}))
     output = tmp_path / "out.sddiff"
 
@@ -447,6 +483,25 @@ def test_a_replaced_file_is_silent_only_where_its_folder_is_the_same(
 
     (found,) = [change for change in _renames(output) if change[0] == row[0]]
     assert found[:3] == row
+
+
+@pytest.mark.os_agnostic
+def test_a_replaced_folder_keeps_its_own_row_with_the_old_name(tmp_path: Path) -> None:
+    """Only what lies below it is judged by its file id; the folder is still paired by its name."""
+    info = root_info("data", ROOT, case_insensitive=True, capabilities=frozenset({Capability.FILE_ID}))
+    old = _snap(tmp_path / "old.sdsnap", {info: [_dir("D", file_id="1"), _before("D/x"), _before("D/y", file_id="7")]})
+    new = _snap(
+        tmp_path / "new.sdsnap", {info: [_dir("d", file_id="2"), _replaced("d/x"), _replaced("d/y", file_id="7")]}
+    )
+    output = tmp_path / "out.sddiff"
+
+    _diff(old, new, output)
+
+    assert _renames(output) == [
+        ("d", "D", "metadata", ["file_id", "name"]),
+        ("d/x", "D/x", "modified", ["content_hash", "file_id"]),
+        ("d/y", "D/y", "silent", ["content_hash"]),
+    ]
 
 
 @pytest.mark.os_agnostic

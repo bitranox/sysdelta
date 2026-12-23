@@ -296,6 +296,19 @@ def own_name(entry: FileRecord | OwnEntry) -> bytes:
     return raw_path(entry).rpartition(b"/")[2]
 
 
+def file_ids_differ(old: FileRecord, new: FileRecord) -> bool:
+    """Tell whether both file ids are known and differ, which shows two files or two folders.
+
+    Example:
+        >>> known = FileRecord(rel_path="a", kind=EntryKind.FILE, file_id="1")
+        >>> other = FileRecord(rel_path="a", kind=EntryKind.FILE, file_id="2")
+        >>> unknown = FileRecord(rel_path="a", kind=EntryKind.FILE)
+        >>> file_ids_differ(known, other), file_ids_differ(known, known), file_ids_differ(known, unknown)
+        (True, False, False)
+    """
+    return old.file_id is not None and new.file_id is not None and old.file_id != new.file_id
+
+
 __all__ = [
     "TIME_NS_MAX",
     "TIME_NS_MIN",
@@ -306,6 +319,7 @@ __all__ = [
     "SnapshotOptions",
     "differing_entry_set_options",
     "differing_hash_options",
+    "file_ids_differ",
     "fits_signed_64",
     "hashes_comparable",
     "own_name",

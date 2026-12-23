@@ -26,7 +26,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, NamedTuple
 
 from .enums import EntryKind
-from .records import own_name, raw_path
+from .records import file_ids_differ, own_name, raw_path
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator
@@ -166,6 +166,9 @@ def pair_entries(
 class RenamedFolders:
     """The folders renamed in case, kept only while rows below them can still come.
 
+    A folder counts as renamed when it is paired under another case and the two file ids do not show
+    two folders: ``d`` made anew in the place of a deleted ``D`` is another folder.
+
     A folder's row comes before the rows of what it holds, because its match key is a prefix of
     theirs. Every folder kept has a match key that is a prefix of the next one's, so their number is
     bounded by the length of a path, however many folders were renamed.
@@ -192,14 +195,14 @@ class RenamedFolders:
         old, new = pair.old, pair.new
         if old is None or new is None or old.kind is not EntryKind.DIR or new.kind is not EntryKind.DIR:
             return
-        if own_name(old) != own_name(new):
+        if own_name(old) != own_name(new) and not file_ids_differ(old, new):
             self._kept.append((pair.match_key, raw_path(old), raw_path(new)))
 
     def same_folder(self, old: FileRecord, new: FileRecord) -> bool:
         """Tell whether the two records of the row noted last lie in the same folder.
 
         They do when their folders have the same path, or when every part in which the two paths
-        differ is the name of a folder that was itself paired as renamed.
+        differ is the name of a folder that was itself renamed.
         """
         old_folder, new_folder = _folder_of(raw_path(old)), _folder_of(raw_path(new))
         while old_folder != new_folder:

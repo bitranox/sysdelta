@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import shutil
 import sqlite3
 import stat
 import sys
@@ -947,3 +948,30 @@ def test_an_unrelated_file_in_a_folder_that_differs_in_case_is_modified(
     rows = _folded_rows(cli_runner, tree, tmp_path, replace_in_the_other_folder)
 
     assert ("d/x", "D/x", "modified", False) in _renamed_changes(rows)
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("copied", [False, True], ids=["new-folder", "copied-folder"])
+def test_a_file_in_a_folder_made_anew_in_another_case_is_modified(
+    cli_runner: CliRunner, tmp_path: Path, *, copied: bool
+) -> None:
+    """``D`` is gone and ``d`` is another folder, whose ``x`` has other content under the same time."""
+    tree = _tree_of(tmp_path, "b")
+    (tree / "D").mkdir()
+    (tree / "D" / "x").write_text("before\n", encoding="utf-8")
+    before = (tree / "D" / "x").stat()
+
+    def replace_the_folder(root: Path) -> None:
+        # Made before the old one goes, so neither the folder nor the file can get the same file id.
+        if copied:
+            shutil.copytree(root / "D", root / "new")
+        else:
+            (root / "new").mkdir()
+        (root / "new" / "x").write_text("after\n", encoding="utf-8")
+        os.utime(root / "new" / "x", ns=(before.st_atime_ns, before.st_mtime_ns))
+        shutil.rmtree(root / "D")
+        (root / "new").rename(root / "d")
+
+    rows = _folded_rows(cli_runner, tree, tmp_path, replace_the_folder)
+
+    assert _renamed_changes(rows) == [("d", "D", "metadata", True), ("d/x", "D/x", "modified", False)]

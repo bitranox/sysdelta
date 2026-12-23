@@ -502,7 +502,8 @@ Compare snapshot OLD with snapshot NEW and write every difference to a `.sddiff`
 Every difference is stored in one category: `added`, `deleted`, `modified` (content differs,
 mtime too, or the mtime of either side is unknown), `silent` (content differs, mtime known on
 both sides and the same; when the file's own name differs, or a folder above it differs in case
-and was not itself paired as renamed, only while the file ids do not show another file), `metadata`, `type_changed` or `self` (the tool's own output files,
+and is not the same folder renamed, only while the file ids do not show another file), `metadata`,
+`type_changed` or `self` (the tool's own output files,
 their partial files `<output>.<16 lowercase hex>.partial` when every side of the row is a
 regular file or the error row of one that vanished while it was walked, and the times of their
 parent directories). Three groups are hidden
@@ -758,9 +759,12 @@ exists, or that the test replacing it is named below.
   renamed folder has no row for that. `old_rel_path` (`show`: `(was ...)`) names the old path of
   every row whose path differs. A content change of an entry whose own name differs is `silent` only
   when the file ids do not show another file. The same goes for a folder above it that differs in
-  case, unless this comparison paired that folder as renamed (`RenamedFolders` in
-  `domain/pairing.py`, which keeps a renamed folder only while rows below it can come).
-  Why: owner decisions, 2026-12-23 ("Show the renamed entry", "Only if folder was renamed"); another
+  case, unless this comparison paired that folder under both names and its own file ids are the same or
+  one is unknown (`RenamedFolders` in `domain/pairing.py`, which keeps a renamed folder only while
+  rows below it can come). A folder deleted and made anew, or copied, in another case is another folder;
+  its own row still shows `(was ...)`.
+  Why: owner decisions, 2026-12-23 ("Show the renamed entry", "Only if folder was renamed", "Compare
+  the folder's file id"); another
   file put in the place of a case variant, or into a folder that only resembles the first, brings its
   own modification time, which is no sign of tampering. Seen: `metadata /data/A [ctime_ns,name] (was a)`.
   Known limit: a name with an undecodable byte and a name that spells out its escape have the same

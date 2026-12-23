@@ -255,8 +255,9 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   The entries below a renamed folder get no row for it. A file whose own name
   changed so, and whose content differs under the same modification time, is `silent` only if it can
   be the same file; when the file ids show another file it is `modified`. The same holds for a file
-  whose folder differs in case, unless the same comparison shows that folder as renamed: with `D` and
-  `d` both present, an unrelated `d/x` that appears while `D/x` goes is `modified`, not `silent`.
+  whose folder differs in case, unless the same comparison shows that folder as renamed and the
+  folder's own file ids do not show another folder: with `D` and `d` both present, or with `D` deleted
+  and `d` made anew, an unrelated `d/x` that appears while `D/x` goes is `modified`, not `silent`.
 - Snapshots are schema 3 and diffs schema 2; no older file is read. The message says to take the
   snapshot, or make the comparison, again; for a file a newer sysdelta wrote it says to upgrade.
 - A name that a changing directory lists twice is one row of the snapshot, the later one unless

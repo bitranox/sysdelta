@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING, Final
 
 from .enums import Capability, DiffCategory, EntryKind, HashState, IncludeGroup, OwnRole
 from .paths import partial_owner
-from .records import own_name, raw_path
+from .records import file_ids_differ, own_name, raw_path
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
@@ -183,10 +183,11 @@ def _can_be_one_file(old: FileRecord, new: FileRecord, same_folder: Callable[[Fi
 
     Two entries with the same name of their own in the same folder are one entry whatever their file
     ids say: a program that saves by replacing the file gives it a new one. A folder renamed in case
-    is still the same folder. Everywhere else two known ids that differ show another file, which
-    brought its own times: one under another name, or one in a folder that only resembles the first.
+    is still the same folder; one replaced by another folder in another case is not. Everywhere else
+    two known ids that differ show another file, which brought its own times: one under another name,
+    or one in a folder that only resembles the first.
     """
-    if old.file_id is None or new.file_id is None or old.file_id == new.file_id:
+    if not file_ids_differ(old, new):
         return True
     return own_name(old) == own_name(new) and same_folder(old, new)
 
