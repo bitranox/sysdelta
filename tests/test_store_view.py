@@ -293,6 +293,7 @@ def test_a_corrupt_changed_value_is_a_format_error(tmp_path: Path) -> None:
     ("column", "damage"),
     [
         ("rel_path", "x'01'"),
+        ("old_rel_path", "x'01'"),
         ("path", "x'01'"),
         ("old_kind", "'bogus'"),
         ("new_kind", "'bogus'"),

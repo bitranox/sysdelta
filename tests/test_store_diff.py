@@ -9,6 +9,7 @@ import sqlite3
 import stat
 import sys
 import tracemalloc
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -40,6 +41,7 @@ PINNED_CHANGES_COLUMNS = (
     ("root", "TEXT", 1, 0),
     ("match_key", "TEXT", 1, 0),
     ("rel_path", "TEXT", 1, 0),
+    ("old_rel_path", "TEXT", 0, 0),
     ("path", "TEXT", 1, 0),
     ("category", "TEXT", 1, 0),
     ("noise", "INTEGER", 1, 0),
@@ -156,7 +158,7 @@ def test_the_pinned_diff_columns_are_columns_of_the_changes_table(tmp_path: Path
     columns = {name for name, _type, _notnull, _pk in _table_info(output, "changes")}
 
     assert set(DIFF_COLUMNS) <= columns
-    assert len(set(DIFF_COLUMNS)) == len(DIFF_COLUMNS) == 15
+    assert len(set(DIFF_COLUMNS)) == len(DIFF_COLUMNS) == 16
 
 
 @pytest.mark.os_agnostic
@@ -249,7 +251,10 @@ def test_rows_are_ordered_by_root_then_key(tmp_path: Path) -> None:
 @pytest.mark.os_agnostic
 @pytest.mark.parametrize(
     ("case_insensitive", "expected"),
-    [(True, {}), (False, {"Dir": "deleted", "Dir/File.txt": "deleted", "dir": "added", "dir/file.txt": "added"})],
+    [
+        (True, {"dir": "metadata", "dir/file.txt": "metadata"}),
+        (False, {"Dir": "deleted", "Dir/File.txt": "deleted", "dir": "added", "dir/file.txt": "added"}),
+    ],
     ids=["insensitive", "sensitive-control"],
 )
 def test_a_case_insensitive_root_pairs_names_that_differ_in_case(
@@ -280,6 +285,52 @@ def test_colliding_names_diff_without_a_key_clash(tmp_path: Path) -> None:
     assert rows == [
         ("strasse", SHARP_S, "modified", 2, 3),
         ("strasse", "strasse", "deleted", 1, None),
+    ]
+
+
+def _renames(path: Path) -> list[tuple[str, str | None, str, list[str]]]:
+    return [(r["rel_path"], r["old_rel_path"], r["category"], json.loads(r["changed"])) for r in _rows(path)]
+
+
+@pytest.mark.os_agnostic
+def test_a_renamed_folder_is_one_row_that_names_its_old_path(tmp_path: Path) -> None:
+    """What lies below it moved with it; only an entry that changed itself has a row, with its old path."""
+    info = root_info("data", ROOT, case_insensitive=True)
+    below = [_dir("{0}/sub"), _file("{0}/sub/same.txt"), _file("{0}/sub/grown.txt")]
+    old = [_dir("Dir"), *(replace(record, rel_path=record.rel_path.format("Dir")) for record in below)]
+    new = [_dir("dir"), *(replace(record, rel_path=record.rel_path.format("dir")) for record in below)]
+    new[-1] = replace(new[-1], size=2, mtime_ns=20)
+    output = tmp_path / "out.sddiff"
+
+    _diff(_snap(tmp_path / "old.sdsnap", {info: old}), _snap(tmp_path / "new.sdsnap", {info: new}), output)
+
+    assert _renames(output) == [
+        ("dir", "Dir", "metadata", ["name"]),
+        ("dir/sub/grown.txt", "Dir/sub/grown.txt", "modified", ["mtime_ns", "size"]),
+    ]
+
+
+@pytest.mark.os_agnostic
+def test_a_rename_with_the_windows_fields_recorded_is_one_row(tmp_path: Path) -> None:
+    info = root_info("data", ROOT, case_insensitive=True, capabilities=frozenset(Capability))
+    windows = {"win_attributes": 0x20, "birth_ns": 5, "ctime_ns": 10, "file_id": "7", "nlink": 1}
+    old = [_dir("Dir", file_id="6"), _file("Dir/a.exe", **windows), _file("B.exe", **windows)]
+    new = [_dir("dir", file_id="6"), _file("dir/a.exe", **windows), _file("b.exe", **windows)]
+    output = tmp_path / "out.sddiff"
+
+    _diff(_snap(tmp_path / "old.sdsnap", {info: old}), _snap(tmp_path / "new.sdsnap", {info: new}), output)
+
+    assert _renames(output) == [("b.exe", "B.exe", "metadata", ["name"]), ("dir", "Dir", "metadata", ["name"])]
+
+
+@pytest.mark.os_agnostic
+def test_a_row_without_a_rename_has_no_old_path(tmp_path: Path) -> None:
+    output = _pair(tmp_path, [_file("gone"), _file("grown")], [_file("grown", size=2), _file("made")])
+
+    assert [(row["rel_path"], row["old_rel_path"]) for row in _rows(output)] == [
+        ("gone", None),
+        ("grown", None),
+        ("made", None),
     ]
 
 

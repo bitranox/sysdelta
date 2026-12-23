@@ -552,3 +552,24 @@ def test_the_store_function_reports_kind_format_and_rows(diff: Path, tmp_path: P
     result = export_store(diff, output, fmt=ExportFormat.JSONL, force=False)
 
     assert (result.output, result.kind, result.fmt, result.rows) == (output, StoreKind.DIFF, ExportFormat.JSONL, 4)
+
+
+@pytest.mark.os_agnostic
+def test_a_renamed_entry_is_exported_with_its_old_path(cli_runner: CliRunner, tmp_path: Path) -> None:
+    """The CSV writes the old path like every other name: a formula-like one gets the apostrophe."""
+    info = root_info("data", ROOT, case_insensitive=True)
+    old = write_snapshot(tmp_path / "a.sdsnap", {info: [_file("=Old"), _file("same")]})
+    new = write_snapshot(tmp_path / "b.sdsnap", {info: [_file("=old"), _file("same", size=2)]})
+    diff = tmp_path / "d.sddiff"
+    diff_snapshots(DiffRequest(old=old, new=new, output=diff, tool_version="0.0.0"))
+    csv_out, jsonl_out = tmp_path / "out.csv", tmp_path / "out.jsonl"
+
+    results = [
+        _export(cli_runner, str(diff), "--format", "csv", "-o", str(csv_out)),
+        _export(cli_runner, str(diff), "--format", "jsonl", "-o", str(jsonl_out)),
+    ]
+
+    assert [result.exit_code for result in results] == [0, 0], [result.output for result in results]
+    with csv_out.open(encoding="utf-8-sig", newline="") as handle:
+        assert [row["old_rel_path"] for row in csv.DictReader(handle)] == ["'=Old", ""]
+    assert [row["old_rel_path"] for row in _read_jsonl(jsonl_out)] == ["=Old", None]

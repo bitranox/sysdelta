@@ -1146,3 +1146,15 @@ def test_a_malformed_exact_time_is_a_format_error(tmp_path: Path, mtime_ns: int,
         caught.value.__traceback__ = None
         del caught
     assert str(path) in message
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("damage", ["zz", "6", b"\x01"], ids=["not-hex", "half-byte", "blob"])
+def test_a_raw_name_that_is_not_hex_is_refused(tmp_path: Path, damage: str | bytes) -> None:
+    path = _snapshot(tmp_path / "s.sdsnap", (_root(), [_file("a")]))
+    connection = sqlite3.connect(path)
+    connection.execute("UPDATE files SET name_key = ?", (damage,))
+    connection.commit()
+    connection.close()
+    with open_snapshot(path) as reader, pytest.raises(StoreFormatError, match="invalid entry row"):
+        list(reader.root_files(1))

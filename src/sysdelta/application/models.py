@@ -309,6 +309,7 @@ DIFF_COLUMNS: Final = (
     "root",
     "path",
     "rel_path",
+    "old_rel_path",
     "category",
     "noise",
     "volatile",

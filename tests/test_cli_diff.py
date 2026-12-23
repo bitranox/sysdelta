@@ -827,17 +827,24 @@ def test_a_snapshot_of_an_older_schema_is_refused_saying_what_to_do(
     assert not output.exists()
 
 
-def _folded_changes(runner: CliRunner, tree: Path, directory: Path, change: Callable[[Path], None]) -> list[list[Any]]:
-    """Snapshot *tree* with ``--ignore-case`` before and after *change*; return its file rows."""
+def _folded_rows(runner: CliRunner, tree: Path, directory: Path, change: Callable[[Path], object]) -> list[sqlite3.Row]:
+    """Snapshot *tree* with ``--ignore-case`` before and after *change*; return the rows of the diff."""
     before, after, output = (directory / name for name in ("a.sdsnap", "b.sdsnap", "out.sddiff"))
     _snap(runner, before, "--path", f"t={tree}", "--ignore-case")
     change(tree)
     _snap(runner, after, "--path", f"t={tree}", "--ignore-case")
     result = _diff(runner, str(before), str(after), "-o", str(output))
     assert result.exit_code == 0, result.output
+    return _rows(output)
+
+
+def _folded_changes(
+    runner: CliRunner, tree: Path, directory: Path, change: Callable[[Path], object]
+) -> list[list[Any]]:
+    """The path and category of every row :func:`_folded_rows` gives below the root."""
     return [
         [row["rel_path"], row["category"]]
-        for row in _rows(output)
+        for row in _folded_rows(runner, tree, directory, change)
         if row["rel_path"] != "." and not _is_absent_or_atime_only(row)
     ]
 
@@ -871,3 +878,50 @@ def test_a_file_deleted_beside_its_case_variants_is_the_deleted_one(cli_runner: 
 
 def _write(path: Path) -> None:
     path.write_text("new\n", encoding="utf-8")
+
+
+def _renamed_changes(rows: list[sqlite3.Row]) -> list[tuple[str, str | None, str, bool]]:
+    """``(new path, old path, category, whether the name is a changed field)`` of the rows below the root."""
+    return [
+        (row["rel_path"], row["old_rel_path"], row["category"], "name" in json.loads(row["changed"]))
+        for row in rows
+        if row["rel_path"] != "." and not _is_absent_or_atime_only(row)
+    ]
+
+
+@pytest.mark.os_agnostic
+def test_a_case_only_rename_of_a_file_is_one_metadata_row(cli_runner: CliRunner, tmp_path: Path) -> None:
+    tree = _tree_of(tmp_path, "a", "b")
+
+    rows = _folded_rows(cli_runner, tree, tmp_path, lambda root: (root / "a").rename(root / "A"))
+
+    assert _renamed_changes(rows) == [("A", "a", "metadata", True)]
+
+
+@pytest.mark.os_agnostic
+def test_a_case_only_rename_of_a_folder_with_content_is_one_metadata_row(cli_runner: CliRunner, tmp_path: Path) -> None:
+    tree = _tree_of(tmp_path, "b")
+    (tree / "Dir" / "sub").mkdir(parents=True)
+    (tree / "Dir" / "sub" / "x").write_text("x\n", encoding="utf-8")
+
+    rows = _folded_rows(cli_runner, tree, tmp_path, lambda root: (root / "Dir").rename(root / "dir"))
+
+    assert _renamed_changes(rows) == [("dir", "Dir", "metadata", True)]
+
+
+@pytest.mark.os_agnostic
+def test_another_file_in_the_place_of_a_case_variant_is_modified(cli_runner: CliRunner, tmp_path: Path) -> None:
+    """The new file carries the mtime of the old one, as a copy tool leaves it; its file id tells it apart."""
+    tree = _tree_of(tmp_path, "a")
+    before = (tree / "a").stat()
+
+    def replace_it(root: Path) -> None:
+        # Made before the old one goes, so the two cannot get the same file id.
+        _write(root / "other")
+        (root / "a").unlink()
+        (root / "other").rename(root / "A")
+        os.utime(root / "A", ns=(before.st_atime_ns, before.st_mtime_ns))
+
+    rows = _folded_rows(cli_runner, tree, tmp_path, replace_it)
+
+    assert _renamed_changes(rows) == [("A", "a", "modified", True)]

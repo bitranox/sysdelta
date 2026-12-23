@@ -52,7 +52,7 @@ and writes every difference; `show` and `export` read either result back. The st
 - **A diff pairs by name.** Two snapshots are paired root by root (by label) and entry by entry in
   one merge of two ordered streams. Among the entries that share a `match_key`, equal names are the
   same entry; if exactly one is then left on each side, it is one entry whose name changed only in
-  case; every other one was added or deleted, because nothing says which belongs to which. Memory
+  case (its row says so and names the old path); every other one was added or deleted, because nothing says which belongs to which. Memory
   holds at most one unpaired entry a side, however many names share a `match_key`. A label held case-insensitive
   in one snapshot and case-sensitive in the other is refused.
 - **Capabilities decide what a diff may compare.** Each root records the capabilities its

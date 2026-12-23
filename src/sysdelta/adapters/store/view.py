@@ -48,8 +48,9 @@ if TYPE_CHECKING:
     from .snapshot import SnapshotReader
 
 _SELECT_CHANGES: Final = (
-    "SELECT changes.root, changes.path, changes.rel_path, changes.category, changes.noise, changes.volatile, "
-    "changes.changed, changes.old_kind, changes.new_kind, changes.old_size, changes.new_size, "
+    "SELECT changes.root, changes.path, changes.rel_path, changes.old_rel_path, changes.category, "
+    "changes.noise, changes.volatile, changes.changed, "
+    "changes.old_kind, changes.new_kind, changes.old_size, changes.new_size, "
     "changes.old_mtime_ns, changes.new_mtime_ns, changes.old_hash, changes.new_hash, "
     "roots.label AS root_label, roots.case_insensitive AS root_case_insensitive "
     "FROM changes LEFT JOIN roots ON roots.label = changes.root "
@@ -268,6 +269,7 @@ class _DiffView:
             "root": _text(stored["root"], "root", path),
             "path": _text(stored["path"], "path", path),
             "rel_path": _text(stored["rel_path"], "rel_path", path),
+            "old_rel_path": _optional_text(stored["old_rel_path"], "old_rel_path", path),
             "category": category.value,
             "noise": _flag(stored["noise"], "noise", path),
             "volatile": _flag(stored["volatile"], "volatile", path),

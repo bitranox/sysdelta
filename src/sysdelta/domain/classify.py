@@ -8,6 +8,10 @@ row of an entry the walk could not stat: kind ``other`` with an error and nothin
 compared by its error alone, before its kind: the entry was not read, so neither its kind nor any
 other field of it says anything.
 
+The two records can carry names that differ only in case (see :mod:`~sysdelta.domain.pairing`). The
+entry whose own name changed has ``name`` among its changed fields; what lies below a renamed folder
+moved with it and says nothing about that.
+
 Example:
     >>> from sysdelta.domain.enums import EntryKind
     >>> from sysdelta.domain.records import FileRecord
@@ -49,6 +53,9 @@ CAPABILITY_FIELDS: Final[Mapping[Capability, tuple[str, ...]]] = MappingProxyTyp
 
 #: Metadata fields every root provides, compared on every pair.
 ALWAYS_METADATA_FIELDS: Final = ("mtime_ns", "atime_ns", "error")
+
+#: The changed field of an entry whose own name differs, which it can only do in case.
+NAME_FIELD: Final = "name"
 
 #: The fields a directory changes when the tool writes a file into it.
 SELF_DIRECTORY_FIELDS: Final = frozenset({"mtime_ns", "ctime_ns", "atime_ns"})
@@ -93,8 +100,9 @@ def classify_pair(
 
     Returns:
         The classification, or None when nothing comparable differs. When either side is an
-        error placeholder the result is ``metadata`` with ``changed == ("error",)``, or None for
-        two placeholders with the same error.
+        error placeholder the result is ``metadata`` with ``error`` changed, or None for two
+        placeholders with the same error. A name of its own that differs adds ``name``, alone a
+        ``metadata`` change.
 
     Raises:
         ValueError: Both records are None.
@@ -112,7 +120,9 @@ def classify_pair(
     if _is_error_placeholder(old) or _is_error_placeholder(new):
         return _placeholder_classification(old, new)
     if old.kind != new.kind:
-        return Classification(category=DiffCategory.TYPE_CHANGED, changed=("kind",), noise=False)
+        return Classification(
+            category=DiffCategory.TYPE_CHANGED, changed=("kind", *_name_fields(old, new)), noise=False
+        )
     return _field_classification(old, new, comparable=comparable, hashes_comparable=hashes_comparable)
 
 
@@ -130,16 +140,40 @@ def _field_classification(
 ) -> Classification | None:
     """Classify two readable records of the same kind by the fields that differ."""
     content = _content_fields(old, new, hashes_comparable=hashes_comparable)
-    metadata = _metadata_fields(old, new, comparable)
+    metadata = _metadata_fields(old, new, comparable) + _name_fields(old, new)
     changed = tuple(sorted(content + metadata))
     if content:
         # An unknown mtime says nothing; two of them must not read as "unchanged".
         mtime_known_equal = old.mtime_ns is not None and old.mtime_ns == new.mtime_ns
-        category = DiffCategory.SILENT if mtime_known_equal else DiffCategory.MODIFIED
+        silent = mtime_known_equal and _can_be_one_file(old, new)
+        category = DiffCategory.SILENT if silent else DiffCategory.MODIFIED
         return Classification(category=category, changed=changed, noise=False)
     if metadata:
         return Classification(category=DiffCategory.METADATA, changed=changed, noise=changed == _NOISE_ONLY)
     return None
+
+
+def _own_name(record: FileRecord) -> bytes:
+    """The last part of the entry's path, as bytes, so that a name that is not valid text compares too."""
+    path = record.rel_path.encode() if record.name_key is None else bytes.fromhex(record.name_key)
+    return path.rpartition(b"/")[2]
+
+
+def _name_fields(old: FileRecord, new: FileRecord) -> tuple[str, ...]:
+    """Return ``name`` when the entry's own name differs, not when only a folder above it does."""
+    return () if _own_name(old) == _own_name(new) else (NAME_FIELD,)
+
+
+def _can_be_one_file(old: FileRecord, new: FileRecord) -> bool:
+    """Tell whether both records can describe one file.
+
+    Two entries under one name are the same entry whatever their file ids say: a program that saves
+    by replacing the file gives it a new one. Under names that differ, two known ids that differ
+    show another file, which brought its own times.
+    """
+    if (old.rel_path, old.name_key) == (new.rel_path, new.name_key):
+        return True
+    return old.file_id is None or new.file_id is None or old.file_id == new.file_id
 
 
 def _may_be_partial_file(record: FileRecord) -> bool:
@@ -159,13 +193,13 @@ def _is_error_placeholder(record: FileRecord) -> bool:
 def _placeholder_classification(old: FileRecord, new: FileRecord) -> Classification | None:
     """Classify a pair at least one side of which is an error placeholder.
 
-    Only the error is compared: the placeholder's kind and every other field are unknown, not
-    different. Two placeholders with the same error carry nothing that changed.
+    Only the error and the name are compared: the placeholder's kind and every other field are
+    unknown, not different. Two placeholders with the same error and name carry nothing that changed.
     """
     both_unread = _is_error_placeholder(old) and _is_error_placeholder(new)
-    if both_unread and old.error == new.error:
-        return None
-    return Classification(category=DiffCategory.METADATA, changed=("error",), noise=False)
+    error = () if both_unread and old.error == new.error else ("error",)
+    changed = error + _name_fields(old, new)
+    return Classification(category=DiffCategory.METADATA, changed=changed, noise=False) if changed else None
 
 
 def _content_fields(old: FileRecord, new: FileRecord, *, hashes_comparable: bool) -> tuple[str, ...]:
@@ -292,6 +326,7 @@ def _is_visible(category: DiffCategory, *, noise: bool, volatile: bool, include:
 __all__ = [
     "ALWAYS_METADATA_FIELDS",
     "CAPABILITY_FIELDS",
+    "NAME_FIELD",
     "SELF_DIRECTORY_FIELDS",
     "Classification",
     "classify_pair",

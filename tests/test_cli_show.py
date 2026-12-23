@@ -115,6 +115,31 @@ def test_include_shows_a_hidden_row(cli_runner: CliRunner, diff: Path) -> None:
     assert result.stdout.splitlines() == [f"metadata {ROOT}/noisy.txt [atime_ns]", "1 of 1 rows"]
 
 
+def _renamed(directory: Path) -> Path:
+    """A diff in which ``=Old.txt`` became ``=old.txt`` and a file below a renamed folder grew."""
+    info = root_info("data", ROOT, case_insensitive=True)
+    old = write_snapshot(directory / "a.sdsnap", {info: [_file("=Old.txt"), _file("D\x1b/x")]})
+    new = write_snapshot(directory / "b.sdsnap", {info: [_file("=old.txt"), _file("d\x1b/x", size=2)]})
+    output = directory / "renamed.sddiff"
+    diff_snapshots(DiffRequest(old=old, new=new, output=output, tool_version="0.0.0"))
+    return output
+
+
+@pytest.mark.os_agnostic
+def test_a_renamed_entry_is_listed_with_its_old_path(cli_runner: CliRunner, tmp_path: Path) -> None:
+    diff = _renamed(tmp_path)
+
+    human = _show(cli_runner, str(diff))
+    as_json = _show(cli_runner, str(diff), "--json")
+
+    assert human.stdout.splitlines() == [
+        f"metadata {ROOT}/=old.txt [name] (was =Old.txt)",
+        f"silent {ROOT}/d\\x1b/x [size] (was D\\x1b/x)",
+        "2 of 2 rows",
+    ]
+    assert [row["old_rel_path"] for row in _envelope(as_json)["data"]["rows"]] == ["=Old.txt", "D\x1b/x"]
+
+
 @pytest.mark.os_agnostic
 def test_limit_cuts_the_rows_but_not_the_total(cli_runner: CliRunner, snapshot: Path) -> None:
     human = _show(cli_runner, str(snapshot), "--limit", "2")

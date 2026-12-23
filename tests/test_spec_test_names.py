@@ -303,6 +303,7 @@ REWRITTEN: Final = (
     "test_root_files_yields_the_stored_key",
     "test_an_unknown_schema_version_is_refused",
     "test_colliding_names_diff_without_a_key_clash",
+    "test_a_case_insensitive_root_pairs_names_that_differ_in_case",
 )
 
 

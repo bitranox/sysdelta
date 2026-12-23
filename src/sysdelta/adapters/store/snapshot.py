@@ -477,6 +477,13 @@ def _text(value: object) -> str:
     return value
 
 
+def _name_key(value: object) -> str | None:
+    """The hex of a raw name, None for the empty text of every other entry; ``ValueError`` for no hex."""
+    text = _text(value)
+    bytes.fromhex(text)
+    return text or None
+
+
 def _optional_text(value: object) -> str | None:
     return None if value is None else _text(value)
 
@@ -514,7 +521,7 @@ def _record_from_row(row: sqlite3.Row) -> FileRecord:
         reparse_tag=_optional_int(row["reparse_tag"]),
         link_target=_optional_text(row["link_target"]),
         file_id=_optional_text(row["file_id"]),
-        name_key=_text(row["name_key"]) or None,
+        name_key=_name_key(row["name_key"]),
         nlink=_optional_int(row["nlink"]),
         mtime_ns=mtime_ns,
         ctime_ns=ctime_ns,

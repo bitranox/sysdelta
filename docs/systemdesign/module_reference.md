@@ -499,7 +499,8 @@ Compare snapshot OLD with snapshot NEW and write every difference to a `.sddiff`
 
 Every difference is stored in one category: `added`, `deleted`, `modified` (content differs,
 mtime too, or the mtime of either side is unknown), `silent` (content differs, mtime known on
-both sides and the same), `metadata`, `type_changed` or `self` (the tool's own output files,
+both sides and the same; under a name that differs only while the file ids do not show another
+file), `metadata`, `type_changed` or `self` (the tool's own output files,
 their partial files `<output>.<16 lowercase hex>.partial` when every side of the row is a
 regular file or the error row of one that vanished while it was walked, and the times of their
 parent directories). Three groups are hidden
@@ -583,7 +584,8 @@ one line per row.
 
 `--category` and `--include` apply to a diff only; given for a snapshot they are a usage error.
 `--path` is matched case-folded on a case-insensitive root. A snapshot line is `<kind> <path>`, a
-diff line `<category> <path> [<changed fields>]`; the last line counts the rows shown and the
+diff line `<category> <path> [<changed fields>]`, followed by ` (was <old relative path>)` when the
+entry had another path in the old snapshot, which only a rename in case gives; the last line counts the rows shown and the
 rows that pass the filters:
 
 ```text
@@ -682,8 +684,10 @@ listed later. `entries` and `errors` count the rows, and `snap` prints these cou
   `content_hash`).
 - `changes`, indexed by `(root, match_key)` (several rows can share it: names that differ only in
   case) and by `category`: `change_id`, `root`,
-  `match_key`, `rel_path`, `path` (the full path in the root's spelling), `category`, `noise`,
-  `volatile`, `changed` (JSON list of the differing field names), `old_kind`, `new_kind`,
+  `match_key`, `rel_path`, `old_rel_path` (the relative path in the old snapshot when it differs
+  from `rel_path`, else NULL), `path` (the full path in the root's spelling), `category`, `noise`,
+  `volatile`, `changed` (JSON list of the differing field names; `name` when the entry's own name
+  differs), `old_kind`, `new_kind`,
   `old_size`, `new_size`, `old_mtime_ns`, `new_mtime_ns` (NULL for a side without the entry or
   for a time outside the signed 64-bit range: `changed` still names the field, and the
   snapshots keep the exact value), `old_hash`, `new_hash`.
@@ -695,7 +699,7 @@ listed later. `entries` and `errors` count the rows, and `snap` prints these cou
 `mode`, `uid`, `gid`, `owner`, `group`, `win_attributes`, `reparse_tag`, `link_target`,
 `file_id`, `nlink`, `mtime_ns`, `ctime_ns`, `atime_ns`, `birth_ns`, `acl_hash`, `acl_text`,
 `exe_type`, `signature`, `hash_state`, `content_hash`, `error`. A diff row: `root`, `path`,
-`rel_path`, `category`, `noise`, `volatile`, `changed`, `old_kind`, `new_kind`, `old_size`,
+`rel_path`, `old_rel_path`, `category`, `noise`, `volatile`, `changed`, `old_kind`, `new_kind`, `old_size`,
 `new_size`, `old_mtime_ns`, `new_mtime_ns`, `old_hash`, `new_hash`.
 
 ---
@@ -710,8 +714,8 @@ exists, or that the test replacing it is named below.
 
 ### Walk and snapshot
 
-- **An entry is stored under its own name, and entries are paired by it.** Plan lines 695-734 (Task 4)
-  key a row by `match_key` alone and give an entry whose key is taken a longer key made of its name.
+- **An entry is stored under its own name, and entries are paired by it.** Plan lines 737-745 and
+  820 key a row by `match_key` alone and give an entry whose key is taken a longer key made of its name.
   A row's key is `(root_id, match_key, rel_path, name_key)`; `match_key` is only the folded path, and
   the schema is 3, the only one read. `diff` pairs the entries that share a `match_key` by exact name
   first, then the one left on each side as a rename that changed only the case; every other one was
@@ -728,6 +732,16 @@ exists, or that the test replacing it is named below.
   `test_entries_with_one_rel_path_and_no_distinct_file_id_are_all_kept`,
   `test_root_files_yields_the_stored_key`, `test_an_unknown_schema_version_is_refused`,
   `test_colliding_names_diff_without_a_key_clash`.
+- **A rename that changed only the case is a row.** Plan line 591 never compares
+  `rel_path` and `name_key`, so on a case-insensitive root such a rename left no trace. The entry whose own name differs
+  has `name` among its changed fields and, when nothing else changed, is `metadata`; an entry below a
+  renamed folder has no row for that. `old_rel_path` (`show`: `(was ...)`) names the old path of
+  every row whose path differs. A content change under another name is `silent` only when the file
+  ids do not show another file. Why: owner decision, 2026-12-23 ("Show the renamed entry"); another
+  file put in the place of a case variant brings its own modification time, which is no sign of
+  tampering. Seen: `metadata /data/A [name] (was a)`.
+  `test_a_case_insensitive_root_pairs_names_that_differ_in_case` keeps its name and expects the rows
+  of the renamed entries.
 - **A directory's row follows its own entries.** Plan line 993 (Task 5, rule 1): "The first
   item is the root itself". The walker yields a directory's row after the entries of its
   listing and before the subdirectories it descends into. Why: plan rule 5 covers a directory

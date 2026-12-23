@@ -36,6 +36,15 @@ def rec(**overrides: object) -> FileRecord:
     return replace(base, **overrides)
 
 
+#: The path a name with one undecodable byte is stored under, and also a valid name of its own.
+ESCAPED = "a/x\\xff"
+
+
+def _unread(rel_path: str = "a/file.txt", error: str = "PermissionError") -> FileRecord:
+    """Return the row of an entry that could not be read at all."""
+    return FileRecord(rel_path=rel_path, kind=EntryKind.OTHER, error=error)
+
+
 def classify(
     old: FileRecord | None,
     new: FileRecord | None,
@@ -197,8 +206,81 @@ def test_identical_records_are_unchanged() -> None:
 
 @pytest.mark.os_agnostic
 def test_fields_that_are_never_compared_do_not_count() -> None:
-    new = rec(rel_path="A/FILE.TXT", name_key="ff", acl_text="u::rw-", text_content="x")
+    new = rec(rel_path="A/file.txt", acl_text="u::rw-", text_content="x")
     assert classify(rec(), new, comparable=frozenset(Capability)) is None
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("old", "new", "changed"),
+    [
+        (rec(), rec(rel_path="a/FILE.txt"), ("name",)),
+        (rec(), rec(rel_path="A/FILE.txt"), ("name",)),
+        (rec(), rec(rel_path="a/FILE.txt", atime_ns=5), ("atime_ns", "name")),
+        (rec(rel_path=ESCAPED), rec(rel_path=ESCAPED, name_key=b"a/x\xff".hex()), ("name",)),
+        (
+            rec(rel_path=ESCAPED, name_key=b"a/x\xff".hex()),
+            rec(rel_path="A/X\\xff", name_key=b"A/X\xff".hex()),
+            ("name",),
+        ),
+        (_unread(), _unread(rel_path="A/FILE.TXT"), ("name",)),
+        (_unread(), rec(rel_path="A/FILE.TXT"), ("error", "name")),
+    ],
+    ids=["file", "file-and-folder", "atime-too", "escaped-to-one-path", "undecodable", "unread", "unread-then-read"],
+)
+def test_a_name_that_changed_only_in_case_is_metadata_and_never_noise(
+    old: FileRecord, new: FileRecord, changed: tuple[str, ...]
+) -> None:
+    result = classify(old, new)
+    assert result == Classification(category=DiffCategory.METADATA, changed=changed, noise=False)
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (rec(), rec(rel_path="A/file.txt")),
+        (rec(rel_path="A/x\\xff", name_key=b"A/x\xff".hex()), rec(rel_path="a/x\\xff", name_key=b"a/x\xff".hex())),
+        (_unread(), _unread(rel_path="A/file.txt")),
+    ],
+    ids=["text", "undecodable", "unread"],
+)
+def test_an_entry_below_a_renamed_folder_is_unchanged(old: FileRecord, new: FileRecord) -> None:
+    assert classify(old, new, comparable=frozenset(Capability)) is None
+
+
+@pytest.mark.os_agnostic
+def test_a_renamed_entry_keeps_the_category_of_what_else_changed() -> None:
+    renamed = rec(rel_path="a/FILE.txt", content_hash="bb", mtime_ns=2_000)
+    folder = FileRecord(rel_path="a/FILE.txt", kind=EntryKind.DIR)
+    assert classify(rec(), renamed) == Classification(
+        category=DiffCategory.MODIFIED, changed=("content_hash", "mtime_ns", "name"), noise=False
+    )
+    assert classify(rec(), folder) == Classification(
+        category=DiffCategory.TYPE_CHANGED, changed=("kind", "name"), noise=False
+    )
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("rel_path", "old_id", "new_id", "category"),
+    [
+        ("a/FILE.txt", "1", "2", DiffCategory.MODIFIED),
+        ("A/file.txt", "1", "2", DiffCategory.MODIFIED),
+        ("a/FILE.txt", "1", "1", DiffCategory.SILENT),
+        ("a/FILE.txt", None, None, DiffCategory.SILENT),
+        ("a/FILE.txt", "1", None, DiffCategory.SILENT),
+        ("a/file.txt", "1", "2", DiffCategory.SILENT),
+    ],
+    ids=["other-file", "other-file-below-renamed", "same-file", "no-ids", "one-id", "same-name-other-file"],
+)
+def test_silent_under_another_name_needs_what_can_be_the_same_file(
+    rel_path: str, old_id: str | None, new_id: str | None, category: DiffCategory
+) -> None:
+    """Another file in the place of a case variant brings its own mtime; that is no sign of tampering."""
+    result = classify(rec(file_id=old_id), rec(rel_path=rel_path, file_id=new_id, content_hash="bb"))
+    assert result is not None
+    assert result.category is category
 
 
 @pytest.mark.os_agnostic

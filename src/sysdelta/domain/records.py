@@ -11,8 +11,8 @@ Field rules every producer follows:
   signed 64-bit integer).
 * ``FileRecord.name_key`` is None when every path component below the root is valid text; else
   the lower-case hex of the raw names below the root joined with ``/``. It tells apart two
-  entries whose ``rel_path`` came out equal, so it is part of the name a diff pairs entries by, and
-  it is never reported as a changed field.
+  entries whose ``rel_path`` came out equal, so it is part of the name a diff pairs entries by. A
+  diff names two raw names that differ as the changed field ``name``, never as ``name_key``.
 * ``FileRecord.error`` is the class name of the exception that made the entry unreadable.
 * The times ``mtime_ns``, ``ctime_ns``, ``atime_ns`` and ``birth_ns`` are the exact
   nanosecond counts ``os.stat`` reports, also outside the signed 64-bit range (a time before

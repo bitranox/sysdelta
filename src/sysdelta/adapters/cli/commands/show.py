@@ -63,6 +63,8 @@ def _line(kind: StoreKind, row: Mapping[str, object]) -> str:
     changed = _changed(row["changed"])
     if changed:
         line += f" [{display_text(','.join(changed))}]"
+    if row["old_rel_path"] is not None:
+        line += f" (was {display_text(_text(row['old_rel_path']))})"
     return line
 
 

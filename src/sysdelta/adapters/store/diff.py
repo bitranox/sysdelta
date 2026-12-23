@@ -73,6 +73,7 @@ CREATE TABLE changes (
     root TEXT NOT NULL REFERENCES roots(label),
     match_key TEXT NOT NULL,
     rel_path TEXT NOT NULL,
+    old_rel_path TEXT,
     path TEXT NOT NULL,
     category TEXT NOT NULL,
     noise INTEGER NOT NULL,
@@ -97,9 +98,9 @@ _INSERT_ROOT: Final = (
     "INSERT INTO roots (label, old_os_path, new_os_path, case_insensitive, not_comparable) VALUES (?, ?, ?, ?, ?)"
 )
 _INSERT_CHANGE: Final = (
-    "INSERT INTO changes (root, match_key, rel_path, path, category, noise, volatile, changed, old_kind, "
-    "new_kind, old_size, new_size, old_mtime_ns, new_mtime_ns, old_hash, new_hash) "
-    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    "INSERT INTO changes (root, match_key, rel_path, old_rel_path, path, category, noise, volatile, changed, "
+    "old_kind, new_kind, old_size, new_size, old_mtime_ns, new_mtime_ns, old_hash, new_hash) "
+    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 )
 
 _TallyKey = tuple[DiffCategory, bool, bool]
@@ -334,6 +335,11 @@ def _present(pair: _RootPair, old: FileRecord | None, new: FileRecord | None) ->
     raise ValueError(msg)  # pragma: no cover - the merge never yields one
 
 
+def _old_rel_path(old: FileRecord | None, new: FileRecord | None) -> str | None:
+    """The path the entry had in the old snapshot when it differs from the row's; None otherwise."""
+    return None if old is None or new is None or old.rel_path == new.rel_path else old.rel_path
+
+
 def _side_values(record: FileRecord | None) -> tuple[object, object, object, object]:
     """``(kind, size, mtime_ns, content_hash)`` of one side; all None for a missing side.
 
@@ -381,6 +387,7 @@ def _change(pair: _RootPair, key: str, old: FileRecord | None, new: FileRecord |
         pair.label,
         key,
         record.rel_path,
+        _old_rel_path(old, new),
         path,
         category.value,
         int(classification.noise),
