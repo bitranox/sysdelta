@@ -133,8 +133,9 @@ def make_junction(link: Path, target: Path) -> None:
 def make_case_sensitive(folder: Path) -> bool:
     """Try to turn on NTFS's per-folder case sensitivity for the empty *folder*; whether names in it now differ by case.
 
-    Windows needs an administrator and the Windows Subsystem for Linux feature or a recent build for
-    it; where it refuses, the folder stays as it was. On every other system the filesystem decides.
+    On Windows this runs ``fsutil file setCaseSensitiveInfo``, seen to work there on an empty folder.
+    The answer comes from trying two names in the folder, not from the command, so a refusal reads as
+    False. On every other system the filesystem decides.
     """
     if sys.platform == "win32":
         subprocess.run(

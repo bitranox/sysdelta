@@ -776,7 +776,9 @@ exists, or that the test replacing it is named below.
   design note), so the two are two rows. Seen: a file created or deleted beside the output under a
   case or Unicode variant of its name is `added` or `deleted`. The output itself is `added` when its
   folder was renamed in case between the two snapshots, or when the excludes of the first snapshot
-  alone left that folder out. `test_self_keys_follow_each_root_s_case_setting` is replaced by
+  alone left that folder out. Known limit: a hard link to an output that `--force` replaced, under a
+  case or Unicode variant of its name, is left out of that snapshot (the walk takes it for the
+  output), so the next diff calls it `added` although it was there. `test_self_keys_follow_each_root_s_case_setting` is replaced by
   `test_an_own_entry_counts_in_its_own_root_and_by_its_exact_name`; these keep their names and take
   records: `test_a_self_path_is_explained_as_self`,
   `test_the_parent_directory_of_a_self_path_is_self_when_only_its_times_changed`,
