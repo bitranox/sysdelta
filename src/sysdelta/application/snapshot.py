@@ -370,8 +370,8 @@ def _self_paths(request: SnapshotRequest, sink: SnapshotSink) -> tuple[str, str]
 class _OutputSpellings:
     """The other paths the walks spelled the output as, in the order first seen, each once.
 
-    They are kept in ``SnapshotMeta.self_paths`` for whoever reads the snapshot; a ``diff`` decides
-    by the own entries instead (:class:`~sysdelta.domain.records.OwnEntry`). An output given
+    They are kept in ``SnapshotMeta.self_paths``, by which a ``diff`` knows the output where no walk
+    recorded it as an own entry (:class:`~sysdelta.domain.records.OwnEntry`). An output given
     through a link into a root is listed under the root's spelling as well. Only the output is
     kept, not its partial file: one spelling per directory listing that holds the output, so the
     list stays as short as the number of ways a root reaches it.

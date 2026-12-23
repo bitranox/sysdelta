@@ -562,14 +562,66 @@ def test_an_own_entry_counts_in_its_own_root_and_by_its_exact_name(tmp_path: Pat
 
 
 @pytest.mark.os_agnostic
-def test_the_paths_a_snapshot_lists_for_people_do_not_make_a_row_self(tmp_path: Path) -> None:
-    old = _one_root(tmp_path / "old.sdsnap", [], self_paths=(ROOT + "/before.sdsnap",))
-    new = _one_root(tmp_path / "new.sdsnap", [_file("before.sdsnap")])
+@pytest.mark.parametrize("case_insensitive", [False, True])
+def test_a_file_at_an_output_path_a_snapshot_stored_is_self(tmp_path: Path, *, case_insensitive: bool) -> None:
+    info = root_info("data", ROOT, case_insensitive=case_insensitive)
+    old = _snap(tmp_path / "old.sdsnap", {info: []}, self_paths=(ROOT + "/before.sdsnap",))
+    new = _snap(tmp_path / "new.sdsnap", {info: [_file("BEFORE.sdsnap"), _file("before.sdsnap")]})
     output = tmp_path / "out.sddiff"
 
     _diff(old, new, output)
 
-    assert _categories(output) == {"before.sdsnap": "added"}
+    assert _categories(output) == {"before.sdsnap": "self", "BEFORE.sdsnap": "added"}
+
+
+@pytest.mark.os_agnostic
+def test_a_user_file_never_becomes_the_new_name_of_an_output_known_by_its_path(tmp_path: Path) -> None:
+    info = root_info("data", ROOT, case_insensitive=True)
+    old = _snap(tmp_path / "old.sdsnap", {info: [_file("out.sdsnap")]}, self_paths=(ROOT + "/out.sdsnap",))
+    new = _snap(tmp_path / "new.sdsnap", {info: [_file("OUT.sdsnap")]})
+    output = tmp_path / "out.sddiff"
+
+    _diff(old, new, output)
+
+    assert _categories(output) == {"out.sdsnap": "self", "OUT.sdsnap": "added"}
+
+
+@pytest.mark.os_agnostic
+def test_a_label_that_names_two_folders_knows_the_output_in_the_folder_it_lies_in(tmp_path: Path) -> None:
+    before, after = root_info("data", "/opt/before"), root_info("data", "/opt/after")
+    old = _snap(tmp_path / "old.sdsnap", {before: [_file("b")]}, self_paths=("/opt/after/a", "/opt/after/b"))
+    new = _snap(tmp_path / "new.sdsnap", {after: [_file("a")]})
+    output = tmp_path / "out.sddiff"
+
+    _diff(old, new, output)
+
+    assert _categories(output) == {"a": "self", "b": "deleted"}
+
+
+@pytest.mark.os_agnostic
+def test_a_stored_output_path_is_split_the_way_its_root_is_written(tmp_path: Path) -> None:
+    info = root_info("data", "C:\\data", case_insensitive=True)
+    old = _snap(tmp_path / "old.sdsnap", {info: []}, self_paths=("C:\\data\\out\\run.sdsnap",))
+    new = _snap(tmp_path / "new.sdsnap", {info: [_file("out/run.sdsnap")]})
+    output = tmp_path / "out.sddiff"
+
+    _diff(old, new, output)
+
+    assert _categories(output) == {"out/run.sdsnap": "self"}
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("root", ["/opt/d\\udcff", "/opt"])
+def test_a_stored_output_path_that_can_mean_two_files_makes_neither_self(tmp_path: Path, root: str) -> None:
+    rel_path = "/opt/d\\udcff/run.sdsnap".removeprefix(root + "/")
+    info = root_info("data", root)
+    old = _snap(tmp_path / "old.sdsnap", {info: []}, self_paths=("/opt/d\\udcff/run.sdsnap",))
+    new = _snap(tmp_path / "new.sdsnap", {info: [_file(rel_path)]})
+    output = tmp_path / "out.sddiff"
+
+    _diff(old, new, output)
+
+    assert _categories(output) == {rel_path: "added"}
 
 
 @pytest.mark.os_agnostic

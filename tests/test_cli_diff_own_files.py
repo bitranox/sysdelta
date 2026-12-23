@@ -6,6 +6,7 @@ sysdelta's own by its exact name; a file of the user whose name only resembles i
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import functools
 import os
@@ -343,3 +344,151 @@ def test_a_folder_renamed_in_case_is_shown_although_it_holds_the_output(
 
     assert (rows["t", "OUT"], rows["t", "OUT/before.sdsnap"]) == ("metadata", "added")
     assert ("t", "Out") not in rows
+
+
+@dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
+class _Unrecorded:
+    """A first snapshot whose walk never saw its output's folder, and a second one that does.
+
+    Attributes:
+        folder: The output's folder below the tree.
+        first: The first snapshot's arguments; ``{tree}`` stands for the tree.
+        second: The second snapshot's arguments.
+        found: The root label and the path under which the second snapshot finds the folder.
+        mount: The folder that is another filesystem while the first snapshot runs.
+        locked: The folder the first snapshot may enter and not list.
+    """
+
+    folder: str
+    first: tuple[str, ...]
+    second: tuple[str, ...]
+    found: tuple[str, str]
+    mount: str | None = None
+    locked: str | None = None
+
+    def row(self, name: str) -> tuple[str, str]:
+        """The key of the row of *name* in the output's folder."""
+        label, folder = self.found
+        return label, name if folder == "." else f"{folder}/{name}"
+
+
+_WHOLE_TREE = ("--path", "t={tree}")
+
+_UNRECORDED = [
+    pytest.param(
+        _Unrecorded(
+            folder="mnt/sub",
+            first=(*_WHOLE_TREE, "--one-file-system"),
+            second=_WHOLE_TREE,
+            found=("t", "mnt/sub"),
+            mount="mnt",
+        ),
+        id="below-a-mount",
+    ),
+    pytest.param(
+        _Unrecorded(
+            folder="locked/sub", first=_WHOLE_TREE, second=_WHOLE_TREE, found=("t", "locked/sub"), locked="locked"
+        ),
+        id="below-an-unlisted-folder",
+        marks=pytest.mark.os_posix,
+    ),
+    pytest.param(
+        _Unrecorded(
+            folder="b",
+            first=("--path", "a={tree}/a"),
+            second=("--path", "a={tree}/a", "--path", "b={tree}/b"),
+            found=("b", "."),
+        ),
+        id="outside-the-first-roots",
+    ),
+    pytest.param(
+        _Unrecorded(folder="b", first=_WHOLE_TREE, second=("--path", "q={tree}"), found=("q", "b")),
+        id="under-another-label",
+    ),
+    pytest.param(
+        _Unrecorded(folder="b", first=(*_WHOLE_TREE, "--exclude", "b/"), second=_WHOLE_TREE, found=("t", "b")),
+        id="excluded-from-the-first",
+    ),
+]
+
+
+@contextlib.contextmanager
+def _unlisted(folder: Path | None) -> Generator[None]:
+    """Let nobody list *folder* inside the block; its entries can still be opened by name."""
+    if folder is None:
+        yield
+        return
+    folder.chmod(0o300)
+    try:
+        if os.access(folder, os.R_OK):
+            pytest.skip("this user may read every folder")
+        yield
+    finally:
+        folder.chmod(0o700)
+
+
+def _first_snapshot(runner: CliRunner, tree: Path, case: _Unrecorded, name: str) -> Path:
+    """Take the first snapshot of *case* into *name* in the output's folder."""
+    make_files(tree, "a/one.txt", f"{case.folder}/keep.txt")
+    output = tree / case.folder / name
+    services = build_testing() if case.mount is None else _services(_walker_with_a_mount_at(tree / case.mount))
+    with _unlisted(None if case.locked is None else tree / case.locked):
+        _snap(runner, output, *_arguments(case.first, tree), obj=lambda: services)
+    return output
+
+
+def _arguments(arguments: tuple[str, ...], tree: Path) -> tuple[str, ...]:
+    return ("--ignore-case", *(argument.replace("{tree}", str(tree)) for argument in arguments))
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("case", _UNRECORDED)
+def test_an_output_in_a_folder_the_first_snapshot_did_not_record_is_self(
+    cli_runner: CliRunner, tree: Path, tmp_path: Path, case: _Unrecorded
+) -> None:
+    """Its full path is the output path the first snapshot stored; what lies beside it is the user's."""
+    before = _first_snapshot(cli_runner, tree, case, "out.sdsnap")
+    (before.parent / f"out.sdsnap{_PARTIAL_TAIL}").write_bytes(b"half a store")
+    _snap(cli_runner, tmp_path / "after.sdsnap", *_arguments(case.second, tree))
+
+    rows = _rows(cli_runner, before, tmp_path / "after.sdsnap")
+
+    names = ("out.sdsnap", f"out.sdsnap{_PARTIAL_TAIL}", "keep.txt")
+    assert [rows[case.row(name)] for name in names] == ["self", "self", "added"]
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("names", [pytest.param(variant.values, id=variant.id) for variant in _VARIANTS])
+@pytest.mark.parametrize("case", _UNRECORDED)
+def test_a_variant_of_an_output_known_by_its_path_is_the_user_s(
+    cli_runner: CliRunner, two_name_tree: Path, tmp_path: Path, case: _Unrecorded, names: tuple[str, str]
+) -> None:
+    given, variant = names
+    (two_name_tree / case.folder).mkdir(parents=True)
+    if not make_case_sensitive(two_name_tree / case.folder):
+        pytest.skip("this folder keeps names that differ in case as one file")
+    before = _first_snapshot(cli_runner, two_name_tree, case, given)
+    for name in (variant, f"{variant}{_PARTIAL_TAIL}"):
+        (before.parent / name).write_bytes(b"the user's\n")
+    _snap(cli_runner, tmp_path / "after.sdsnap", *_arguments(case.second, two_name_tree))
+
+    rows = _rows(cli_runner, before, tmp_path / "after.sdsnap")
+
+    found = (given, variant, f"{variant}{_PARTIAL_TAIL}")
+    assert [rows[case.row(name)] for name in found] == ["self", "added", "added"]
+
+
+@pytest.mark.os_linux
+def test_an_output_path_that_is_not_text_makes_no_file_self(cli_runner: CliRunner, tree: Path, tmp_path: Path) -> None:
+    """The stored path spells the undecodable byte as an escape, which another folder can really be named."""
+    raw, literal = tree / os.fsdecode(b"d\xff"), tree / "d\\udcff"
+    for folder in (raw, literal):
+        folder.mkdir()
+    before = raw / "out.sdsnap"
+    _snap(cli_runner, before, "--path", f"t={tree}", "--exclude", "d*/")
+    (literal / "out.sdsnap").write_bytes(b"the user's\n")
+    _snap(cli_runner, tmp_path / "after.sdsnap", "--path", f"q={tree}")
+
+    rows = _rows(cli_runner, before, tmp_path / "after.sdsnap")
+
+    assert rows["q", "d\\udcff/out.sdsnap"] == "added"

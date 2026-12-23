@@ -25,6 +25,8 @@ _LABEL_RE: Final = re.compile(LABEL_PATTERN)
 _SIZE_RE: Final = re.compile(r"([0-9]+)([KMG]?)", re.IGNORECASE | re.ASCII)
 _DRIVE_ROOT_RE: Final = re.compile(r"^[A-Za-z]:[\\/]?$")
 _SIZE_FACTORS: Final = {"": 1, "K": 1024, "M": 1024**2, "G": 1024**3}
+# What safe_text writes for a lone surrogate, which a name can also hold as ordinary characters.
+_ESCAPE_RE: Final = re.compile(r"\\ud[89a-f][0-9a-f]{2}")
 # C0 controls, DEL and C1 controls: the characters that can drive a terminal.
 _CONTROL_RE: Final = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
@@ -165,8 +167,46 @@ def display_path(os_path: str, rel_path: str) -> str:
     """
     if rel_path == ".":
         return os_path
-    sep = "\\" if "\\" in os_path and "/" not in os_path else "/"
+    sep = _separator(os_path)
     return os_path.rstrip(sep) + sep + rel_path.replace("/", sep)
+
+
+def _separator(os_path: str) -> str:
+    """The separator of the operating system *os_path* was written on."""
+    return "\\" if "\\" in os_path and "/" not in os_path else "/"
+
+
+def path_below_root(os_path: str, path: str) -> str | None:
+    r"""Return the relative path under which a root holds *path*; the reverse of :func:`display_path`.
+
+    Both paths are compared as text, exactly: another case, another Unicode form or a way through a
+    link is another path. Both are stored paths (:func:`safe_text`), in which an undecodable byte and
+    a name that spells out its escape look alike. Such a *path* could mean two different files, so it
+    has no answer. On Windows that also covers a name like ``udc80`` right after a separator.
+
+    Args:
+        os_path: The root's absolute path as stored.
+        path: The absolute path of a file as stored.
+
+    Returns:
+        The relative path with ``/`` separators, or None when *path* is not below the root or can
+        mean more than one file.
+
+    Example:
+        >>> path_below_root("C:\\data", "C:\\data\\a\\out.sdsnap")
+        'a/out.sdsnap'
+        >>> path_below_root("/", "/tmp/out.sdsnap")
+        'tmp/out.sdsnap'
+        >>> path_below_root("/opt/t", "/opt/tree/out.sdsnap") is None
+        True
+        >>> path_below_root("/opt/t", safe_text("/opt/t/d" + chr(0xDCFF) + "/out.sdsnap")) is None
+        True
+    """
+    sep = _separator(os_path)
+    root = os_path.rstrip(sep) + sep
+    if not path.startswith(root) or path == root or _ESCAPE_RE.search(path) is not None:
+        return None
+    return path[len(root) :].replace(sep, "/")
 
 
 def parse_size(text: str) -> int:
@@ -327,6 +367,7 @@ __all__ = [
     "parse_root_argument",
     "parse_size",
     "partial_owner",
+    "path_below_root",
     "printable",
     "safe_text",
 ]

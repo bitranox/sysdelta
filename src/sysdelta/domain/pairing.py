@@ -115,7 +115,7 @@ def pair_entries(
     old: Iterable[tuple[str, FileRecord]],
     new: Iterable[tuple[str, FileRecord]],
     *,
-    is_own: Callable[[FileRecord], bool],
+    is_own: Callable[[FileRecord | None, FileRecord | None], bool],
 ) -> Iterator[EntryPair]:
     r"""Pair the entries of one root in two snapshots; see the module docstring for the rules.
 
@@ -126,8 +126,9 @@ def pair_entries(
         old: The earlier snapshot's ``(match_key, record)`` rows, strictly ascending by match key,
             relative path and name key (None counting as empty).
         new: The later snapshot's rows, in the same order.
-        is_own: Whether an entry is sysdelta's own, by its exact name. Such an entry pairs only
-            with the entry of the same name.
+        is_own: Whether an entry, given as its old and its new record, is sysdelta's own
+            (:meth:`~sysdelta.domain.classify.OwnNames.has_files`). Such an entry pairs only with
+            the entry of the same name.
 
     Yields:
         Every entry of both streams exactly once, groups ascending by match key. Rows inside a
@@ -140,9 +141,9 @@ def pair_entries(
         ...     return [(name.casefold(), FileRecord(rel_path=name, kind=EntryKind.FILE)) for name in names]
         >>> def names(pairs: Iterable[EntryPair]) -> list[tuple[str | None, str | None]]:
         ...     return [(old and old.rel_path, new and new.rel_path) for _, old, new in pairs]
-        >>> names(pair_entries(rows("a"), rows("A"), is_own=lambda record: False))
+        >>> names(pair_entries(rows("a"), rows("A"), is_own=lambda old, new: False))
         [('a', 'A')]
-        >>> names(pair_entries(rows("a"), rows("A", "a"), is_own=lambda record: False))
+        >>> names(pair_entries(rows("a"), rows("A", "a"), is_own=lambda old, new: False))
         [('a', 'a'), (None, 'A')]
     """
     group: str | None = None
@@ -151,8 +152,7 @@ def pair_entries(
         if pair.match_key != group:
             yield from unpaired.close()
             group, unpaired = pair.match_key, _Unpaired(pair.match_key)
-        entry = pair.old or pair.new
-        if (pair.old and pair.new) or (entry and is_own(entry)):
+        if (pair.old and pair.new) or is_own(pair.old, pair.new):
             yield pair
         else:
             yield from unpaired.add(pair)

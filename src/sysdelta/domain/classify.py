@@ -228,37 +228,54 @@ def _metadata_fields(old: FileRecord, new: FileRecord, comparable: frozenset[Cap
 class OwnNames:
     """The exact names under which one root holds sysdelta's own files, and the folders they lie in.
 
-    The names are raw bytes (:func:`~sysdelta.domain.records.raw_path`). They are compared as they
-    are, also on a root that ignores case: a user's ``OUT.sdsnap`` beside the output ``out.sdsnap``
-    is another file. A run on a filesystem that lists its output under another spelling has recorded
-    that spelling too.
+    There are two sources. A run records its output as an own entry of the root that holds it, under
+    the raw bytes of its name (:func:`~sysdelta.domain.records.raw_path`) and under the spelling the
+    filesystem lists. It cannot do so for a folder it did not scan, by whatever cause; there the full
+    path of the output, which every snapshot stores, still names the file.
+
+    Names are compared as they are, also on a root that ignores case: a user's ``OUT.sdsnap`` beside
+    the output ``out.sdsnap`` is another file.
 
     Attributes:
-        files: The outputs.
-        folders: The folders holding them.
+        files: The outputs recorded as own entries.
+        folders: The folders recorded as holding them.
+        old_paths: The outputs known by their full path, relative to the root of the old snapshot.
+        new_paths: The same, relative to the root of the new one; one label can name two folders.
 
     Example:
         >>> from sysdelta.domain.records import FileRecord, OwnEntry
         >>> own = OwnNames.of([OwnEntry(rel_path="out.sdsnap", role=OwnRole.FILE)])
-        >>> own.has_file(FileRecord(rel_path="out.sdsnap", kind=EntryKind.FILE))
+        >>> own.has_files(None, FileRecord(rel_path="out.sdsnap", kind=EntryKind.FILE))
         True
-        >>> own.has_file(FileRecord(rel_path="OUT.sdsnap", kind=EntryKind.FILE))
+        >>> own.has_files(None, FileRecord(rel_path="OUT.sdsnap", kind=EntryKind.FILE))
         False
     """
 
     files: frozenset[bytes] = frozenset()
     folders: frozenset[bytes] = frozenset()
+    old_paths: frozenset[str] = frozenset()
+    new_paths: frozenset[str] = frozenset()
 
     @classmethod
-    def of(cls, entries: Iterable[OwnEntry]) -> OwnNames:
-        """Collect the names of *entries*, which are a handful per root."""
+    def of(
+        cls, entries: Iterable[OwnEntry], *, old_paths: Iterable[str] = (), new_paths: Iterable[str] = ()
+    ) -> OwnNames:
+        """Collect the names of *entries* and the relative paths, which are a handful per root."""
         names: dict[OwnRole, set[bytes]] = {role: set() for role in OwnRole}
         for entry in entries:
             names[entry.role].add(raw_path(entry))
-        return cls(files=frozenset(names[OwnRole.FILE]), folders=frozenset(names[OwnRole.FOLDER]))
+        return cls(
+            files=frozenset(names[OwnRole.FILE]),
+            folders=frozenset(names[OwnRole.FOLDER]),
+            old_paths=frozenset(old_paths),
+            new_paths=frozenset(new_paths),
+        )
 
-    def has_file(self, record: FileRecord) -> bool:
-        """Tell whether *record* is an output, or a partial file a run left beside one.
+    def has_files(self, old: FileRecord | None, new: FileRecord | None) -> bool:
+        """Tell whether every side an entry has is an output, or a partial file a run left beside one.
+
+        This is the one answer to "is it sysdelta's own file", for the pairing and for the grouping.
+        An output known by its full path is a regular file, or a placeholder of one that vanished.
 
         A run that stopped leaves ``<output>.<16 hex>.partial`` (see
         :func:`~sysdelta.domain.paths.partial_owner`), and a run still writing has one. sysdelta
@@ -266,16 +283,39 @@ class OwnNames:
         a name is someone else's; a partial file that vanished while it was walked is stored as an
         error placeholder and counts.
         """
+        return (old is None or self._has_file(old, self.old_paths)) and (
+            new is None or self._has_file(new, self.new_paths)
+        )
+
+    def _has_file(self, record: FileRecord, paths: frozenset[str]) -> bool:
         name = raw_path(record)
         if name in self.files:
             return True
+        if not _may_be_partial_file(record):
+            return False
         # latin-1 maps every byte to one character and back, so the raw name survives the text rule.
-        output = partial_owner(name.decode("latin-1")) if _may_be_partial_file(record) else None
-        return output is not None and output.encode("latin-1") in self.files
+        output = partial_owner(name.decode("latin-1"))
+        if output is not None and output.encode("latin-1") in self.files:
+            return True
+        # A name that is not valid text equals none of the paths: they hold no escape of a byte.
+        return record.rel_path in paths or partial_owner(record.rel_path) in paths
 
-    def has_folder(self, record: FileRecord) -> bool:
-        """Tell whether *record* is a folder that holds an output."""
-        return record.kind is EntryKind.DIR and raw_path(record) in self.folders
+    def has_folder(self, old: FileRecord | None, new: FileRecord | None) -> bool:
+        """Tell whether an entry is a folder that holds an output.
+
+        By full path the new side decides: what a write did to a folder is seen by the later snapshot.
+        """
+        sides = [record for record in (old, new) if record is not None]
+        if any(record.kind is not EntryKind.DIR for record in sides):
+            return False
+        if new is not None and any(new.rel_path == _folder_of(path) for path in self.new_paths):
+            return True
+        return all(raw_path(record) in self.folders for record in sides)
+
+
+def _folder_of(rel_path: str) -> str:
+    """The relative path of the folder holding *rel_path*; ``"."`` for the root itself."""
+    return rel_path.rpartition("/")[0] or "."
 
 
 def explains_as_self(
@@ -292,7 +332,7 @@ def explains_as_self(
         new: The entry's record in the new snapshot, None when the entry is gone.
         classification: The entry's classification.
         own: The own names of this root, of both snapshots together: the first snapshot's output
-            is a file the second one finds.
+            is a file the second one finds. The pairing must use the same ones.
 
     Returns:
         True when the difference is explained by sysdelta's own writes.
@@ -307,16 +347,15 @@ def explains_as_self(
         >>> explains_as_self(old=folder, new=folder, classification=times, own=OwnNames(folders=frozenset({b"out"})))
         True
     """
-    sides = tuple(record for record in (old, new) if record is not None)
-    if not sides:
+    if old is None and new is None:
         msg = "cannot explain a pair whose both sides are missing"
         raise ValueError(msg)
-    if all(own.has_file(record) for record in sides):
+    if own.has_files(old, new):
         return True
     only_times = classification.category is DiffCategory.METADATA and SELF_DIRECTORY_FIELDS.issuperset(
         classification.changed
     )
-    return only_times and all(own.has_folder(record) for record in sides)
+    return only_times and own.has_folder(old, new)
 
 
 def summarise(

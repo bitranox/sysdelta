@@ -80,8 +80,13 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   root that holds it, also when it was given through a symbolic link, when the second snapshot
   spells the root another way, and when it lies on a mount the first snapshot did not enter. A
   user's file whose name differs from the output's only in case or Unicode form is `added`,
-  `deleted` or `modified` like any other. Two cases show the output as `added`: its folder was
-  renamed in case between the two snapshots, or only the first one's `--exclude` left the folder out.
+  `deleted` or `modified` like any other. A file at exactly the full path a snapshot stores for its
+  output is `self` too, which covers an output in a folder the first snapshot did not record: outside
+  its roots, under another label, left out by `--exclude`, below a mount or not listable. The output
+  still shows as `added` when its folder was renamed between the two snapshots. It also does when the
+  first snapshot did not record the folder and the stored path cannot be matched: the second one
+  reaches it by another spelling (a link, another spelling of the root), the disk lists the output in
+  another case or Unicode form than the one given, or the path is not valid text.
 - `snap` recognises its own output and its partial file when a filesystem lists the name in
   another Unicode form than the one given (HFS+ lists `cafe` with a combining accent for a composed
   `-o` name), or in another case on a case-insensitive root, and only when it is the same file: on a

@@ -648,8 +648,8 @@ in the snapshot's `roots` table stops `show`, `export` and `diff`
   `max_hash_size`, `keep_text_under`, `one_file_system`, `signatures`, `excludes`, `system`),
   `self_paths` (JSON list: the output, this run's partial file name, then every other path a
   walk spelled the output as, such as the root's spelling of an output given through a
-  symbolic link into a root, each once in the order first seen; for whoever reads the snapshot,
-  `diff` does not decide by it).
+  symbolic link into a root, each once in the order first seen; `diff` knows the output by it
+  where no walk recorded an own entry).
 - `roots`: `root_id`, `label` (unique), `source_kind` (`live` or `path`), `os_path`, `fs_type`,
   `case_insensitive`, `capabilities` (JSON list), `entries`, `errors`.
 - `files`, primary key `(root_id, match_key, rel_path, name_key)`: `match_key`,
@@ -695,7 +695,8 @@ listed later. `entries` and `errors` count the rows, and `snap` prints these cou
   `hash_algorithm`, `tool_version`), `self_paths` (JSON list: the union of both snapshots'
   `self_paths`).
   A row is `self` when every side it has is an entry `own_entries` of either snapshot names in that
-  root, or a leftover partial file of one (`OwnNames` in `domain/classify.py`); a folder holding the
+  root, or a regular file (or the error row of one) at exactly a full path in `self_paths`, or a
+  leftover partial file of either (`OwnNames` in `domain/classify.py`); a folder holding the
   output counts only when nothing but its times changed. Names are compared exactly, also on a
   root that ignores case.
 - `roots`: `label` (primary key), `old_os_path`, `new_os_path` (NULL on the side that lacks the
@@ -771,17 +772,25 @@ exists, or that the test replacing it is named below.
 - **`diff` decides `self` by these entries.** Plan lines 569-571 and 600-602 give
   `explains_as_self` the entry's `absolute_key` and `self_keys` made of `self_paths`, folded on a
   case-insensitive root. It takes the two records and the root's `OwnNames` instead: a row is `self`
-  only when every side it has is an own entry by its exact name. Why: a user's `OUT.sdsnap` beside
+  only when every side it has is an own entry by its exact name, or lies at exactly a full path in
+  `self_paths` (owner decision, 2026-12-23: "Also accept the full path"). Why: a user's `OUT.sdsnap` beside
   the output `out.sdsnap` was hidden as `self`, and an output was `added` when the two snapshots
-  spelled its root differently. An own file is never paired with one that is not (owner decision, the
-  design note), so the two are two rows. Seen: a file created or deleted beside the output under a
-  case or Unicode variant of its name is `added` or `deleted`. The output itself is `added` when its
-  folder was renamed in case between the two snapshots, or when the excludes of the first snapshot
-  alone left that folder out. Known limit: a hard link to an output that `--force` replaced, under a
+  spelled its root differently; the full path covers a folder the first walk did not record (outside
+  its roots, under another label, excluded, below a mount, not listable). An own file is never
+  paired with one that is not (owner decision, the design note), so the two are two rows; pairing and
+  grouping ask the same `OwnNames.has_files`. Seen: a file created or deleted beside the output under a
+  case or Unicode variant of its name is `added` or `deleted`. Known limits: the output
+  itself is `added` when its folder was renamed between the two snapshots; and, where the first walk
+  did not record the output's folder, when the second one reaches it by another spelling (a link,
+  another spelling of the root), when the disk lists the output in another case or Unicode form than
+  the one given, or when the stored path holds the escape of an undecodable byte: that text can also
+  be a name spelled out, so it decides nothing (on Windows a folder named like `udc80` reads the
+  same). A hard link to an output that `--force` replaced, under a
   case or Unicode variant of its name, is left out of that snapshot (the walk takes it for the
   output), so the next diff calls it `added` although it was there.
   `test_self_keys_follow_each_root_s_case_setting` is replaced by
-  `test_an_own_entry_counts_in_its_own_root_and_by_its_exact_name`; these keep their names and take
+  `test_an_own_entry_counts_in_its_own_root_and_by_its_exact_name` and
+  `test_a_file_at_an_output_path_a_snapshot_stored_is_self`; these keep their names and take
   records: `test_a_self_path_is_explained_as_self`,
   `test_the_parent_directory_of_a_self_path_is_self_when_only_its_times_changed`,
   `test_a_parent_directory_with_a_mode_change_is_not_self`,

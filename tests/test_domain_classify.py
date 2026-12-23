@@ -438,9 +438,54 @@ def test_own_names_that_are_not_valid_text_are_compared_by_their_bytes() -> None
     partial = raw + b".0123456789abcdef.partial"
     spelled = "d\\udcff/run.sdsnap"
 
-    assert own.has_file(FileRecord(rel_path=spelled, name_key=raw.hex(), kind=EntryKind.FILE))
-    assert own.has_file(FileRecord(rel_path="p", name_key=partial.hex(), kind=EntryKind.FILE))
-    assert not own.has_file(FileRecord(rel_path=spelled, kind=EntryKind.FILE))
+    assert own.has_files(None, FileRecord(rel_path=spelled, name_key=raw.hex(), kind=EntryKind.FILE))
+    assert own.has_files(None, FileRecord(rel_path="p", name_key=partial.hex(), kind=EntryKind.FILE))
+    assert not own.has_files(None, FileRecord(rel_path=spelled, kind=EntryKind.FILE))
+
+
+@pytest.mark.os_agnostic
+def test_a_full_path_names_a_file_only_on_the_side_whose_root_holds_it() -> None:
+    own = OwnNames(new_paths=frozenset({"out/run.sdsnap"}))
+    output = FileRecord(rel_path="out/run.sdsnap", kind=EntryKind.FILE)
+
+    assert own.has_files(None, output)
+    assert not own.has_files(output, None)
+    assert not own.has_files(output, output)
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("kind", "error", "expected"),
+    [
+        (EntryKind.FILE, None, True),
+        (EntryKind.OTHER, "FileNotFoundError", True),
+        (EntryKind.OTHER, None, False),
+        (EntryKind.DIR, None, False),
+        (EntryKind.SYMLINK, None, False),
+    ],
+)
+@pytest.mark.parametrize("tail", ["", ".0123456789abcdef.partial"])
+def test_only_what_can_be_the_output_is_own_by_its_full_path(
+    kind: EntryKind, error: str | None, expected: bool, tail: str
+) -> None:
+    own = OwnNames(new_paths=frozenset({"run.sdsnap"}))
+
+    assert own.has_files(None, FileRecord(rel_path="run.sdsnap" + tail, kind=kind, error=error)) is expected
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("path", "folder", "expected"),
+    [("out/run.sdsnap", "out", True), ("run.sdsnap", ".", True), ("out/run.sdsnap", ".", False), ("a/b/c", "a", False)],
+)
+def test_the_times_of_the_folder_of_an_output_known_by_its_full_path_are_self(
+    path: str, folder: str, expected: bool
+) -> None:
+    times = Classification(category=DiffCategory.METADATA, changed=("mtime_ns",), noise=False)
+    record = FileRecord(rel_path=folder, kind=EntryKind.DIR)
+    own = OwnNames(new_paths=frozenset({path}))
+
+    assert explains_as_self(old=record, new=record, classification=times, own=own) is expected
 
 
 Tally = dict[tuple[DiffCategory, bool, bool], int]

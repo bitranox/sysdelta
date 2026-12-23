@@ -30,7 +30,7 @@ from ...domain.classify import OwnNames, classify_pair, explains_as_self
 from ...domain.enums import DiffCategory, EntrySetOption, HashOption, NoticeCode
 from ...domain.errors import RootMismatchError
 from ...domain.pairing import pair_entries
-from ...domain.paths import display_path, is_filesystem_root, safe_text
+from ...domain.paths import display_path, is_filesystem_root, path_below_root, safe_text
 from ...domain.records import differing_entry_set_options, differing_hash_options, fits_signed_64, hashes_comparable
 from ...domain.volatile import is_volatile
 from .connection import bindable, create_store, prepare_output, refuse_output_among, store_error, write_via_partial
@@ -210,14 +210,29 @@ def _own_entries(reader: SnapshotReader, root: StoredRoot | None) -> Iterator[Ow
         yield from reader.own_entries(root.root_id)
 
 
-def _pair_roots(old: SnapshotReader, new: SnapshotReader, *, hashes_comparable: bool) -> tuple[_RootPair, ...]:
+def _paths_below(root: StoredRoot | None, self_paths: tuple[str, ...]) -> Iterator[str]:
+    """The relative paths at which one side of a root label holds *self_paths*."""
+    if root is not None:
+        for path in self_paths:
+            rel_path = path_below_root(root.info.os_path, path)
+            if rel_path is not None:
+                yield rel_path
+
+
+def _pair_roots(
+    old: SnapshotReader, new: SnapshotReader, *, self_paths: tuple[str, ...], hashes_comparable: bool
+) -> tuple[_RootPair, ...]:
     """Every label of either snapshot in ascending order, each paired with its two sides."""
     old_roots = {root.info.label: root for root in old.roots()}
     new_roots = {root.info.label: root for root in new.roots()}
     pairs: list[_RootPair] = []
     for label in sorted(old_roots.keys() | new_roots.keys()):
         old_root, new_root = old_roots.get(label), new_roots.get(label)
-        own = OwnNames.of(chain(_own_entries(old, old_root), _own_entries(new, new_root)))
+        own = OwnNames.of(
+            chain(_own_entries(old, old_root), _own_entries(new, new_root)),
+            old_paths=_paths_below(old_root, self_paths),
+            new_paths=_paths_below(new_root, self_paths),
+        )
         pairs.append(_pair_root(label, old_root, new_root, own=own, hashes_comparable=hashes_comparable))
     return tuple(pairs)
 
@@ -392,7 +407,7 @@ def _root_changes(pair: _RootPair, old: SnapshotReader, new: SnapshotReader) -> 
     old_rows = _side_rows(old, pair.old)
     new_rows = _side_rows(new, pair.new)
     try:
-        for key, old_record, new_record in pair_entries(old_rows, new_rows, is_own=pair.own.has_file):
+        for key, old_record, new_record in pair_entries(old_rows, new_rows, is_own=pair.own.has_files):
             change = _change(pair, key, old_record, new_record)
             if change is not None:
                 yield change
@@ -492,7 +507,7 @@ def diff_snapshots(request: DiffRequest) -> DiffResult:
     """
     with open_snapshot(request.old) as old, open_snapshot(request.new) as new:
         self_paths = tuple(sorted(set(old.meta.self_paths) | set(new.meta.self_paths)))
-        pairs = _pair_roots(old, new, hashes_comparable=hashes_comparable(old.meta, new.meta))
+        pairs = _pair_roots(old, new, self_paths=self_paths, hashes_comparable=hashes_comparable(old.meta, new.meta))
         refuse_output_among(request.output, (request.old, request.new), message="the output path is one of the inputs")
         tally = _write_output(request, _Inputs(old=old, new=new, pairs=pairs, self_paths=self_paths))
         options_notices = _options_notices(old.meta, new.meta)

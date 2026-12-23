@@ -17,6 +17,7 @@ from sysdelta.domain.records import FileRecord
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator
+    from collections.abc import Set as AbstractSet
 
 SHARP_S = chr(0xDF)
 UNIT_SEPARATOR = chr(0x1F)
@@ -40,6 +41,15 @@ def _record(rel_path: str, name_key: str | None = None) -> FileRecord:
 
 def _identity(record: FileRecord) -> Identity:
     return record.rel_path, record.name_key
+
+
+def _owned(own: AbstractSet[Identity]) -> Callable[[FileRecord | None, FileRecord | None], bool]:
+    """The answer to "is it sysdelta's own" for an entry whose every side is among *own*."""
+
+    def is_own(old: FileRecord | None, new: FileRecord | None) -> bool:
+        return all(_identity(record) in own for record in (old, new) if record is not None)
+
+    return is_own
 
 
 def _stream(names: Iterable[Identity], *, case_insensitive: bool = True) -> list[tuple[str, FileRecord]]:
@@ -71,7 +81,7 @@ def _paired(
         pair_entries(
             _stream(identities(old), case_insensitive=case_insensitive),
             _stream(identities(new), case_insensitive=case_insensitive),
-            is_own=lambda record: _identity(record) in own,
+            is_own=_owned(own),
         )
     )
 
@@ -185,7 +195,7 @@ def test_a_root_that_respects_case_pairs_only_equal_names() -> None:
 def test_the_streamed_pairing_equals_the_rule_stated_over_sets(
     old: set[Identity], new: set[Identity], own: set[Identity]
 ) -> None:
-    rows = _rows(pair_entries(_stream(old), _stream(new), is_own=lambda record: _identity(record) in own))
+    rows = _rows(pair_entries(_stream(old), _stream(new), is_own=_owned(own)))
 
     assert set(rows) == _by_the_rule(old, new, own)
     assert len(rows) == len(set(rows))
@@ -200,9 +210,11 @@ def _case_variants(count: int, *, odd: bool) -> Iterator[tuple[str, FileRecord]]
         yield folded, _record("".join("a" if bit == "1" else "A" for bit in bits))
 
 
-def _peak_of_pairing(count: int, *, is_own: Callable[[FileRecord], bool]) -> int:
+def _peak_of_pairing(count: int, *, own: bool) -> int:
     """Peak traced bytes of pairing one group with *count* unmatched names on each side."""
-    pairs = pair_entries(_case_variants(count, odd=False), _case_variants(count, odd=True), is_own=is_own)
+    pairs = pair_entries(
+        _case_variants(count, odd=False), _case_variants(count, odd=True), is_own=lambda _old, _new: own
+    )
     tracemalloc.start()
     try:
         rows = sum(1 for _ in pairs)
@@ -217,10 +229,10 @@ def _peak_of_pairing(count: int, *, is_own: Callable[[FileRecord], bool]) -> int
 @pytest.mark.parametrize("own", [False, True])
 def test_the_memory_of_one_large_group_does_not_grow_with_its_size(*, own: bool) -> None:
     # The first call loads what the loop needs, so neither measured run pays for it.
-    _peak_of_pairing(10, is_own=lambda _: own)
+    _peak_of_pairing(10, own=own)
 
-    small = _peak_of_pairing(SMALL_GROUP, is_own=lambda _: own)
-    large = _peak_of_pairing(LARGE_GROUP, is_own=lambda _: own)
+    small = _peak_of_pairing(SMALL_GROUP, own=own)
+    large = _peak_of_pairing(LARGE_GROUP, own=own)
 
     # Holding the group would add 38,000 records a side, several MiB.
     assert large - small <= 16 * 1024, (small, large)
