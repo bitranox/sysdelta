@@ -674,9 +674,10 @@ in the snapshot's `roots` table stops `show`, `export` and `diff`
   enter or cannot list, and the output in it under the name the user gave. A filesystem that
   ignores case or Unicode form may list the output under another name; that name is recorded as
   well, read from the run's own partial file, which exists before the walk, or from an existing
-  output `--force` replaces (Windows lists it under the new name; macOS was not measured). The second counts only when the folder was listed to its end and
-  shows no other name of that file, since a second name is a hard link the user made. A folder
-  the excludes leave out has no row and no own entry.
+  output `--force` replaces (Windows lists it under the new name; macOS was not measured). The
+  second counts only when the folder was listed to its end and shows no other name of that file,
+  since a second name is a hard link the user made. A folder the excludes leave out has no row and
+  no own entry.
 
 `match_key` is `rel_path`, case-folded on a case-insensitive root. Entries of one root can share it;
 each keeps its own row, told apart by `rel_path` and `name_key`. Every read is ordered by `match_key`,
@@ -778,7 +779,8 @@ exists, or that the test replacing it is named below.
   folder was renamed in case between the two snapshots, or when the excludes of the first snapshot
   alone left that folder out. Known limit: a hard link to an output that `--force` replaced, under a
   case or Unicode variant of its name, is left out of that snapshot (the walk takes it for the
-  output), so the next diff calls it `added` although it was there. `test_self_keys_follow_each_root_s_case_setting` is replaced by
+  output), so the next diff calls it `added` although it was there.
+  `test_self_keys_follow_each_root_s_case_setting` is replaced by
   `test_an_own_entry_counts_in_its_own_root_and_by_its_exact_name`; these keep their names and take
   records: `test_a_self_path_is_explained_as_self`,
   `test_the_parent_directory_of_a_self_path_is_self_when_only_its_times_changed`,
