@@ -105,8 +105,8 @@ def classify_pair(
         new: The record in the new snapshot, None when the path is gone.
         comparable: The capabilities both roots provide; other capability fields are ignored.
         hashes_comparable: Whether both snapshots hashed content with the same algorithm.
-        same_folder: Whether the two records lie in the same folder, also when the comparison found
-            that a folder above them changed its case
+        same_folder: Whether the two records lie in the same folder. A folder renamed in case is the
+            same one; a folder deleted and made anew in another case is not
             (:meth:`~sysdelta.domain.pairing.RenamedFolders.same_folder`).
 
     Returns:

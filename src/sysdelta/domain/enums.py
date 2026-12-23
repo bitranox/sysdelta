@@ -193,7 +193,8 @@ class DiffCategory(StrEnum):
         ADDED: The entry exists only in the new snapshot.
         DELETED: The entry exists only in the old snapshot.
         MODIFIED: The content changed.
-        SILENT: The content changed while size and modification time stayed the same.
+        SILENT: The content changed while the modification time stayed the same, in what can be the
+            same file (see :func:`~sysdelta.domain.classify.classify_pair`).
         METADATA: Only metadata changed.
         TYPE_CHANGED: The entry kind changed (for example file to directory).
         SELF: The change is the tool's own footprint.

@@ -588,8 +588,9 @@ one line per row.
 `--category` and `--include` apply to a diff only; given for a snapshot they are a usage error.
 `--path` is matched case-folded on a case-insensitive root. A snapshot line is `<kind> <path>`, a
 diff line `<category> <path> [<changed fields>]`, followed by ` (was <old relative path>)` when the
-entry had another path in the old snapshot, which only a rename in case gives; the last line counts the rows shown and the
-rows that pass the filters:
+entry is paired with one whose path in the old snapshot differs in case: the entry or a folder above
+it was renamed so, or another one took its place. The last line counts the rows shown and the rows
+that pass the filters:
 
 ```text
 modified /tmp/demo/data/a.txt [content_hash,ctime_ns,mtime_ns,size]
@@ -762,7 +763,8 @@ exists, or that the test replacing it is named below.
   case, unless this comparison paired that folder under both names and its own file ids are the same or
   one is unknown (`RenamedFolders` in `domain/pairing.py`, which keeps a renamed folder only while
   rows below it can come). A folder deleted and made anew, or copied, in another case is another folder;
-  its own row still shows `(was ...)`.
+  its own row still shows `(was ...)`. Known limit: a file system can give a new folder the file id the
+  deleted one just freed; the two then count as one folder.
   Why: owner decisions, 2026-12-23 ("Show the renamed entry", "Only if folder was renamed", "Compare
   the folder's file id"); another
   file put in the place of a case variant, or into a folder that only resembles the first, brings its
