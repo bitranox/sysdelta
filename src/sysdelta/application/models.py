@@ -8,7 +8,7 @@ Example:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, NamedTuple
 
 from ..domain.enums import HashAlgorithm, SourceKind
 
@@ -256,6 +256,18 @@ class SnapshotRequest:
     read_chunk_bytes: int = 1048576
 
 
+class RootCounts(NamedTuple):
+    """How many entries of one root a store holds, and how many of them carry an error.
+
+    Example:
+        >>> RootCounts(entries=3, errors=1).errors
+        1
+    """
+
+    entries: int
+    errors: int
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class RootSummary:
     """One root of a finished snapshot run with its counters.
@@ -419,6 +431,7 @@ __all__ = [
     "DiffRootSummary",
     "ExportResult",
     "Notice",
+    "RootCounts",
     "RootRequest",
     "RootSummary",
     "RowQuery",

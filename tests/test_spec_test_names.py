@@ -284,6 +284,9 @@ REPLACED: Final = {
         "test_a_directory_row_follows_its_own_entries_and_precedes_its_subdirectories"
     ),
     "test_skip_keys_remove_an_entry": "test_skip_paths_remove_an_entry",
+    "test_two_entries_with_one_rel_path_are_both_kept": (
+        "test_a_name_listed_twice_keeps_the_later_row_that_could_be_read"
+    ),
 }
 
 #: Plan-named tests kept under their name whose assertion follows a stated departure.
@@ -293,6 +296,13 @@ REWRITTEN: Final = (
     "test_nothing_but_the_partial_file_exists_before_finish",
     "test_meta_carries_the_options_and_self_paths",
     "test_an_output_inside_the_root_warns_and_is_not_recorded",
+    "test_two_names_folding_to_one_key_are_both_kept",
+    "test_colliding_keys_do_not_depend_on_arrival_order",
+    "test_three_names_folding_to_one_key_are_all_kept",
+    "test_entries_with_one_rel_path_and_no_distinct_file_id_are_all_kept",
+    "test_root_files_yields_the_stored_key",
+    "test_an_unknown_schema_version_is_refused",
+    "test_colliding_names_diff_without_a_key_clash",
 )
 
 

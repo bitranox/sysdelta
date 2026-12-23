@@ -7,7 +7,6 @@ import hashlib
 import itertools
 import json
 import os
-import shutil
 import sqlite3
 import stat
 import sys
@@ -16,6 +15,8 @@ from typing import TYPE_CHECKING, cast
 
 import pytest
 from fs_walk_helpers import decomposed_names_survive, names_fold_case
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from sysdelta.adapters.store.connection import (
     CACHE_SIZE_KIB,
@@ -35,7 +36,7 @@ from sysdelta.adapters.store.snapshot import (
 from sysdelta.application.models import SNAPSHOT_COLUMNS
 from sysdelta.domain.enums import Capability, EntryKind, ExeType, HashAlgorithm, HashState, SourceKind
 from sysdelta.domain.errors import OutputExistsError, SchemaVersionError, StoreAccessError, StoreFormatError
-from sysdelta.domain.paths import partial_owner, safe_text
+from sysdelta.domain.paths import match_key, partial_owner, safe_text
 from sysdelta.domain.records import FileRecord, RootInfo, SnapshotMeta, SnapshotOptions
 
 if TYPE_CHECKING:
@@ -47,7 +48,6 @@ if TYPE_CHECKING:
     # Static conformance: the adapter satisfies the port it implements.
     _assert_create_snapshot: CreateSnapshot = create_snapshot
 
-SEP = "\x1f"
 
 PINNED_FILES_COLUMNS = (
     "root_id",
@@ -148,9 +148,14 @@ def _snapshot(path: Path, *groups: tuple[RootInfo, Sequence[FileRecord]], self_p
     return path
 
 
-def _stored_keys(path: Path) -> dict[str, FileRecord]:
+def _stored(path: Path) -> list[tuple[str, FileRecord]]:
+    """The entries of root 1 as ``(match_key, record)``, in the order the store reads them."""
     with open_snapshot(path) as reader:
-        return dict(reader.root_files(1))
+        return list(reader.root_files(1))
+
+
+def _stored_names(path: Path) -> list[tuple[str, str]]:
+    return [(key, record.rel_path) for key, record in _stored(path)]
 
 
 def _sha256(path: Path) -> str:
@@ -163,14 +168,16 @@ def test_a_finished_snapshot_has_the_pinned_schema(tmp_path: Path) -> None:
     connection = sqlite3.connect(path)
     try:
         assert connection.execute("PRAGMA application_id").fetchone()[0] == SNAPSHOT_APPLICATION_ID == 1396986673
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == SNAPSHOT_SCHEMA_VERSION == 2
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == SNAPSHOT_SCHEMA_VERSION == 3
         tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         assert tables == {"meta", "roots", "files"}
         files = tuple(row[1] for row in connection.execute("PRAGMA table_info(files)"))
+        key = {row[5]: (row[1], row[3]) for row in connection.execute("PRAGMA table_info(files)") if row[5]}
         roots = tuple(row[1] for row in connection.execute("PRAGMA table_info(roots)"))
     finally:
         connection.close()
     assert files == PINNED_FILES_COLUMNS
+    assert key == {1: ("root_id", 1), 2: ("match_key", 1), 3: ("rel_path", 1), 4: ("name_key", 1)}
     assert roots == PINNED_ROOTS_COLUMNS
 
 
@@ -184,7 +191,7 @@ def test_meta_holds_exactly_the_pinned_keys(tmp_path: Path) -> None:
         connection.close()
     assert set(meta) == PINNED_META_KEYS
     assert meta["format"] == "sdsnap"
-    assert meta["schema_version"] == "2"
+    assert meta["schema_version"] == "3"
     options: object = json.loads(meta["options"])
     assert isinstance(options, dict)
     assert set(cast("dict[str, object]", options)) == {
@@ -258,9 +265,7 @@ def test_the_reader_orders_by_label_then_match_key(tmp_path: Path) -> None:
 @pytest.mark.os_agnostic
 def test_a_case_insensitive_root_stores_the_folded_key(tmp_path: Path) -> None:
     path = _snapshot(tmp_path / "s.sdsnap", (_root(case_insensitive=True), [_file("Dir/File.TXT")]))
-    keys = _stored_keys(path)
-    assert list(keys) == ["dir/file.txt"]
-    assert keys["dir/file.txt"].rel_path == "Dir/File.TXT"
+    assert _stored_names(path) == [("dir/file.txt", "Dir/File.TXT")]
 
 
 SHARP = "stra" + chr(0xDF) + "e"
@@ -269,53 +274,109 @@ SHARP = "stra" + chr(0xDF) + "e"
 @pytest.mark.os_agnostic
 def test_two_names_folding_to_one_key_are_both_kept(tmp_path: Path) -> None:
     path = _snapshot(tmp_path / "s.sdsnap", (_root(case_insensitive=True), [_file("strasse"), _file(SHARP)]))
-    keys = _stored_keys(path)
-    assert {key: record.rel_path for key, record in keys.items()} == {
-        "strasse": "strasse",
-        "strasse" + SEP + SHARP: SHARP,
-    }
+    assert _stored_names(path) == [("strasse", "strasse"), ("strasse", SHARP)]
 
 
 @pytest.mark.os_agnostic
 def test_colliding_keys_do_not_depend_on_arrival_order(tmp_path: Path) -> None:
     root = _root(case_insensitive=True)
-    forward = _stored_keys(_snapshot(tmp_path / "f.sdsnap", (root, [_file("strasse"), _file(SHARP)])))
-    backward = _stored_keys(_snapshot(tmp_path / "b.sdsnap", (root, [_file(SHARP), _file("strasse")])))
+    forward = _stored_names(_snapshot(tmp_path / "f.sdsnap", (root, [_file("strasse"), _file(SHARP)])))
+    backward = _stored_names(_snapshot(tmp_path / "b.sdsnap", (root, [_file(SHARP), _file("strasse")])))
     writer = create_snapshot(tmp_path / "two.sdsnap", force=False)
     root_id = writer.add_root(root)
     writer.add_files(root_id, [_file(SHARP)])
     writer.add_files(root_id, [_file("strasse")])
     writer.finish(_meta())
-    split = _stored_keys(tmp_path / "two.sdsnap")
+    split = _stored_names(tmp_path / "two.sdsnap")
     assert forward == backward == split
-    assert set(forward) == {"strasse", "strasse" + SEP + SHARP}
+    assert forward == [("strasse", "strasse"), ("strasse", SHARP)]
+
+
+UNREAD = "PermissionError"
 
 
 @pytest.mark.os_agnostic
-def test_two_entries_with_one_rel_path_are_both_kept(tmp_path: Path) -> None:
-    path = _snapshot(tmp_path / "s.sdsnap", (_root(), [_file("x", file_id="9"), _file("x", file_id="7")]))
-    keys = _stored_keys(path)
-    assert {key: record.file_id for key, record in keys.items()} == {"x": "7", "x" + SEP + "x": "9"}
+@pytest.mark.parametrize(
+    ("listed", "kept"),
+    [
+        ([("1", None), ("2", None)], ("2", None)),
+        ([("1", None), ("2", UNREAD)], ("1", None)),
+        ([("1", UNREAD), ("2", None)], ("2", None)),
+        ([("1", UNREAD), ("2", UNREAD)], ("2", UNREAD)),
+        ([("1", UNREAD), ("2", None), ("3", UNREAD)], ("2", None)),
+    ],
+    ids=["good-good", "good-error", "error-good", "error-error", "error-good-error"],
+)
+@pytest.mark.parametrize("batches", ["one", "each"])
+def test_a_name_listed_twice_keeps_the_later_row_that_could_be_read(
+    tmp_path: Path, listed: list[tuple[str, str | None]], kept: tuple[str, str | None], batches: str
+) -> None:
+    """The whole row wins, not single columns, and the counters count what is stored."""
+    records = [_file("x", file_id=file_id, error=error) for file_id, error in listed]
+    writer = create_snapshot(tmp_path / "s.sdsnap", force=False)
+    root_id = writer.add_root(_root())
+    for batch in [records] if batches == "one" else [[record] for record in records]:
+        writer.add_files(root_id, batch)
+    writer.finish(_meta())
+
+    assert [(record.file_id, record.error) for _, record in _stored(tmp_path / "s.sdsnap")] == [kept]
+    with open_snapshot(tmp_path / "s.sdsnap") as reader:
+        (root,) = reader.roots()
+    assert (root.entries, root.errors) == (1, int(kept[1] is not None))
+
+
+@pytest.mark.os_agnostic
+def test_the_later_listing_replaces_every_column(tmp_path: Path) -> None:
+    """Nothing of the first listing is left in the row, not even where the second one has no value."""
+    first = FileRecord(
+        rel_path="x",
+        kind=EntryKind.FILE,
+        size=10,
+        mode=0o100644,
+        uid=1,
+        gid=2,
+        owner="user",
+        group="staff",
+        win_attributes=32,
+        reparse_tag=1,
+        link_target="c",
+        file_id="7",
+        nlink=2,
+        mtime_ns=2**63,
+        ctime_ns=4,
+        atime_ns=5,
+        birth_ns=6,
+        acl_hash="abc",
+        acl_text="user::rw-",
+        exe_type=ExeType.ELF,
+        signature="signed",
+        hash_state=HashState.HASHED,
+        content_hash="deadbeef",
+        text_content="hello",
+        error="PermissionError",
+    )
+    second = FileRecord(rel_path="x", kind=EntryKind.DIR)
+    path = _snapshot(tmp_path / "s.sdsnap", (_root(), [first, second]))
+    assert _stored(path) == [("x", second)]
+    assert _stored_texts(path) == {"x": None}
 
 
 @pytest.mark.os_agnostic
 def test_three_names_folding_to_one_key_are_all_kept(tmp_path: Path) -> None:
-    records = [_file("x", file_id=file_id) for file_id in ("9", "7", "8")]
-    expected = {"x": "7", "x" + SEP + "x": "8", "x" + SEP + "x" + SEP + "9": "9"}
-    for number, order in enumerate(itertools.permutations(records)):
-        path = _snapshot(tmp_path / f"s{number}.sdsnap", (_root(), list(order)))
-        assert {key: record.file_id for key, record in _stored_keys(path).items()} == expected, order
+    names = ["STRASSE", "strasse", SHARP]
+    for number, order in enumerate(itertools.permutations(names)):
+        path = _snapshot(tmp_path / f"s{number}.sdsnap", (_root(case_insensitive=True), [_file(n) for n in order]))
+        assert _stored_names(path) == [("strasse", name) for name in names], order
 
 
 @pytest.mark.os_agnostic
 @pytest.mark.parametrize("file_id", [None, "5"])
 def test_entries_with_one_rel_path_and_no_distinct_file_id_are_all_kept(tmp_path: Path, file_id: str | None) -> None:
+    """Names that are not valid text can escape to one path; the raw name keeps them apart."""
     records = [_file("x", file_id=file_id, name_key=name_key) for name_key in (None, "61ff", "62ff")]
-    double = "x" + SEP + "x" + SEP + (file_id or "") + SEP + "62ff"
-    expected = {"x": None, "x" + SEP + "x": "61ff", double: "62ff"}
     for number, order in enumerate(itertools.permutations(records)):
         path = _snapshot(tmp_path / f"s{number}.sdsnap", (_root(), list(order)))
-        assert {key: record.name_key for key, record in _stored_keys(path).items()} == expected, order
+        assert _stored(path) == [("x", record) for record in records], order
 
 
 @pytest.mark.os_agnostic
@@ -323,7 +384,36 @@ def test_root_files_yields_the_stored_key(tmp_path: Path) -> None:
     path = _snapshot(tmp_path / "s.sdsnap", (_root(case_insensitive=True), [_file(SHARP), _file("strasse")]))
     with open_snapshot(path) as reader:
         pairs = [(key, record.rel_path) for key, record in reader.root_files(1)]
-    assert pairs == [("strasse", "strasse"), ("strasse" + SEP + SHARP, SHARP)]
+    assert pairs == [("strasse", "strasse"), ("strasse", SHARP)]
+
+
+#: A separator byte, case pairs, one letter that folds to two, and characters on both sides of the
+#: surrogate range, where UTF-16 and code point order differ.
+_NAME_PARTS = st.sampled_from(["a", "A", "\x1f", "/", "ss", chr(0xDF), chr(0xFFFD), chr(0x1F600)])
+
+
+@pytest.mark.os_agnostic
+@settings(max_examples=60, deadline=None)
+@given(
+    names=st.sets(
+        st.tuples(st.lists(_NAME_PARTS, min_size=1, max_size=4).map("".join), st.sampled_from([None, "61ff", "62"])),
+        max_size=12,
+    )
+)
+def test_every_read_is_in_the_order_the_pairing_needs(
+    tmp_path_factory: pytest.TempPathFactory, names: set[tuple[str, str | None]]
+) -> None:
+    directory = tmp_path_factory.mktemp("order")
+    records = [_file(name, name_key=name_key) for name, name_key in names]
+    path = _snapshot(directory / "s.sdsnap", (_root(case_insensitive=True), records))
+
+    expected = sorted((match_key(name, case_insensitive=True), name, name_key or "") for name, name_key in names)
+    with open_snapshot(path) as reader:
+        keyed = [(key, record.rel_path, record.name_key or "") for key, record in reader.root_files(1)]
+        listed = [(record.rel_path, record.name_key or "") for _, record in reader.files()]
+        of_label = [(record.rel_path, record.name_key or "") for _, record in reader.files("data")]
+    assert keyed == expected
+    assert listed == of_label == [key[1:] for key in expected]
 
 
 @pytest.mark.os_agnostic
@@ -776,17 +866,20 @@ def test_a_sqlite_file_of_another_application_is_not_a_snapshot(tmp_path: Path) 
 
 
 @pytest.mark.os_agnostic
-def test_an_unknown_schema_version_is_refused(tmp_path: Path) -> None:
-    original = _snapshot(tmp_path / "s.sdsnap", (_root(), [_file("a")]))
-    copy = tmp_path / "copy.sdsnap"
-    shutil.copyfile(original, copy)
-    connection = sqlite3.connect(copy)
-    connection.execute("PRAGMA user_version = 99")
+@pytest.mark.parametrize("version", [1, 2, 99])
+def test_an_unknown_schema_version_is_refused(tmp_path: Path, version: int) -> None:
+    """Only the written schema is read; the message says what to do about an older or newer file."""
+    path = _snapshot(tmp_path / "s.sdsnap", (_root(), [_file("a")]))
+    connection = sqlite3.connect(path)
+    connection.execute(f"PRAGMA user_version = {version}")
     connection.commit()
     connection.close()
     with pytest.raises(SchemaVersionError) as caught:
-        open_snapshot(copy)
-    assert str(copy) in str(caught.value)
+        open_snapshot(path)
+    assert str(caught.value) == (
+        f"{path}: snapshot schema version {version} is not supported (this release reads version 3); "
+        "take the snapshot again"
+    )
 
 
 @pytest.mark.os_agnostic
@@ -942,7 +1035,7 @@ def test_times_beyond_64_bits_are_read_back_exactly(tmp_path: Path) -> None:
         rel_path="a", kind=EntryKind.FILE, mtime_ns=2**63, ctime_ns=10**22, atime_ns=-(2**63) - 1, birth_ns=-(10**22)
     )
     path = _snapshot(tmp_path / "s.sdsnap", (_root(), [record, _file("b")]))
-    stored = _stored_keys(path)
+    stored = dict(_stored(path))
     assert stored["a"] == record
     assert (stored["b"].mtime_ns, stored["b"].atime_ns) == (None, None)
 
@@ -1053,29 +1146,3 @@ def test_a_malformed_exact_time_is_a_format_error(tmp_path: Path, mtime_ns: int,
         caught.value.__traceback__ = None
         del caught
     assert str(path) in message
-
-
-def _as_schema_1(path: Path) -> None:
-    """Turn a snapshot of this release into one of schema 1, which had no ``exact_times``."""
-    connection = sqlite3.connect(path)
-    try:
-        connection.execute("ALTER TABLE files DROP COLUMN exact_times")
-        connection.execute("UPDATE meta SET value = '1' WHERE key = 'schema_version'")
-        connection.execute("PRAGMA user_version = 1")
-        connection.commit()
-    finally:
-        connection.close()
-
-
-@pytest.mark.os_agnostic
-def test_a_snapshot_of_schema_1_is_still_read(tmp_path: Path) -> None:
-    record = FileRecord(rel_path="a", kind=EntryKind.FILE, mtime_ns=5, atime_ns=None)
-    path = _snapshot(tmp_path / "s.sdsnap", (_root(), [record]))
-    _as_schema_1(path)
-    with open_snapshot(path) as reader:
-        files = list(reader.files())
-        keyed = list(reader.root_files(1))
-        only = list(reader.files("data"))
-    assert [stored for _, stored in files] == [record]
-    assert [stored for _, stored in keyed] == [record]
-    assert [stored for _, stored in only] == [record]

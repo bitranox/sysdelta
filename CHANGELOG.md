@@ -172,9 +172,7 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 - A file time outside the signed 64-bit nanosecond range (before 1678 or after 2262) is kept
   exactly: the snapshot stores the nearest bound in the time column and the exact value in the
   new `files.exact_times` column, so `diff` reports a change between two such times. It was
-  stored as NULL, and two such times were never compared. Snapshots are now schema 2; this
-  release still reads schema 1, while a release that knows only schema 1 refuses schema 2 with
-  `SchemaVersionError`. Beside a schema 1 snapshot's NULL such a time is no change. The
+  stored as NULL, and two such times were never compared. The
   `.sddiff` mtime columns stay 64-bit integers and are NULL for such a time.
 - `diff` reports an entry that one snapshot could not stat (stored as kind `other` with its
   error, for example a file in a directory without search permission, or one deleted between
@@ -240,8 +238,18 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   roots), known behaviour without a warning of its own (an owner or group name that cannot be
   looked up in one snapshot makes every file of that owner or group a `metadata` row; on Windows the
   times of a FAT or exFAT disk may move by an hour across a daylight saving change), and the
-  three questions still open: the pairing keys on case-insensitive roots, which wait for a
-  redesign of the key scheme, and the two exit codes below.
+  two questions still open, the two exit codes below.
+- `diff` pairs the entries whose paths differ only in case by their exact names first, on a root
+  that ignores case (Windows, macOS, or `--ignore-case`). A file created or deleted beside a case
+  variant is now the one reported: with `a` present, a new `A` is `added` and nothing else. It was
+  reported as a change of `a` beside a false `added` or `deleted`, and a name holding the
+  separator byte 0x1F could change the row of another file. When one name is left on each side it
+  is one entry renamed only in case.
+- Snapshots are schema 3 and diffs schema 2; no older file is read. The message says to take the
+  snapshot, or make the comparison, again.
+- A name that a changing directory lists twice is one row of the snapshot, the later one unless
+  only the earlier one could be read, and the entries and errors `snap` prints are the counts the
+  snapshot holds.
 - Ctrl+C (SIGINT) ends a command with exit code 1 and `Abort:` on stderr, not 130, and removes
   the partial output file. A command whose stdout reader goes away early
   (`sysdelta show FILE | head -1`) prints `Error: [Errno 32] Broken pipe` and ends with exit

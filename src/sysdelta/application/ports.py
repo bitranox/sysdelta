@@ -27,6 +27,7 @@ if TYPE_CHECKING:
         DiffRequest,
         DiffResult,
         ExportResult,
+        RootCounts,
         RowQuery,
         SnapshotRequest,
         SnapshotResult,
@@ -41,9 +42,10 @@ class SnapshotSink(Protocol):
     ``partial_path`` is the file the sink writes until ``finish`` puts it in place (unique to
     this run, so the walk can leave it out); ``add_root`` returns the root's number (1, 2, ...
     in call order); ``add_files`` stores a batch of entries of that root; ``finish`` writes the
-    metadata and puts the file in place; ``abort`` discards everything written so far and may
-    be called twice or after ``finish``. When ``finish`` fails only at putting the complete file
-    in place, the file is kept and named in the error, and ``abort`` leaves it.
+    metadata, puts the file in place and returns what it holds of each root, by the root number (a
+    name listed twice is stored once, so only the sink can count); ``abort`` discards everything
+    written so far and may be called twice or after ``finish``. When ``finish`` fails only at
+    putting the complete file in place, the file is kept and named in the error, and ``abort`` leaves it.
     ``leftover_partials`` yields the other partial files of the same output found in its
     directory, each a leftover of a run that stopped or the file of a run still writing; it
     removes none and raises ``OSError`` when the directory cannot be listed to the end.
@@ -58,7 +60,7 @@ class SnapshotSink(Protocol):
 
     def add_files(self, root_id: int, records: Sequence[FileRecord]) -> None: ...
 
-    def finish(self, meta: SnapshotMeta) -> None: ...
+    def finish(self, meta: SnapshotMeta) -> Mapping[int, RootCounts]: ...
 
     def abort(self) -> None: ...
 

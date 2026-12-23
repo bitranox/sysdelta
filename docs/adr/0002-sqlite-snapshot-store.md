@@ -21,7 +21,7 @@ and writes every difference; `show` and `export` read either result back. The st
 
 - **One SQLite file per snapshot (`.sdsnap`) and one per diff (`.sddiff`).** Each carries its
   own `PRAGMA application_id` (`SDS1` for a snapshot, `SDD1` for a diff) and
-  `PRAGMA user_version` (the schema version: 2 for a snapshot, 1 for a diff), and a `meta`
+  `PRAGMA user_version` (the schema version: 3 for a snapshot, 2 for a diff), and a `meta`
   table describing the run. A
   reader tells the kind of a file from the application id, never from its name. Every
   connection is opened through a `file:` URI and runs with a 256 KiB page cache; no connection
@@ -43,12 +43,17 @@ and writes every difference; `show` and `export` read either result back. The st
   with `--force`, and so is an output that is one of the command's own input stores.
 - **CSV and JSON Lines are export formats only.** `export` writes the rows of a store to either
   format; nothing reads them back. Kept text content is never exported.
-- **Match keys are folded on case-insensitive roots.** An entry is stored under `match_key`:
-  its relative path with `/` as separator, case-folded when the root is case-insensitive (no
-  Unicode normalisation). Two entries of one root that fold to the same key keep both: the
-  smallest by `(rel_path, file_id, name_key)` holds the plain key and the others get a
-  suffixed one, so the stored keys do not depend on the walk order. A diff pairs two snapshots root by root (by label) and entry by entry (by
-  stored `match_key`) in one merge of two key-ordered streams. A label held case-insensitive
+- **An entry is stored under its own name, beside its folded path.** The key of an entry is its
+  root, its `match_key` (its relative path with `/` as separator, case-folded when the root is
+  case-insensitive, without Unicode normalisation), its exact path and, for a name that is not
+  valid text, its raw name. Entries whose paths fold to one `match_key` are entries of their own, and
+  the store decides nothing about them: a key that depended on the entries beside it would change
+  when one of those came or went. A name that a changing directory lists twice is one entry.
+- **A diff pairs by name.** Two snapshots are paired root by root (by label) and entry by entry in
+  one merge of two ordered streams. Among the entries that share a `match_key`, equal names are the
+  same entry; if exactly one is then left on each side, it is one entry whose name changed only in
+  case; every other one was added or deleted, because nothing says which belongs to which. Memory
+  holds at most one unpaired entry a side, however many names share a `match_key`. A label held case-insensitive
   in one snapshot and case-sensitive in the other is refused.
 - **Capabilities decide what a diff may compare.** Each root records the capabilities its
   source provides (`mode`, `owner`, `ctime`, `file_id`, `nlink`, `win_attributes`,

@@ -11,9 +11,11 @@ from typing import TYPE_CHECKING, cast
 import pytest
 from fs_walk_helpers import ignore_boundary, ignore_self_path
 
+from sysdelta.adapters.store.snapshot import create_snapshot, open_snapshot
 from sysdelta.application.models import (
     KEEP_TEXT_MAX_BYTES,
     ContentPlan,
+    RootCounts,
     RootRequest,
     SnapshotRequest,
     WalkedEntry,
@@ -32,7 +34,7 @@ from sysdelta.domain.errors import DuplicateRootLabelError, OutputExistsError
 from sysdelta.domain.records import FileRecord, RootInfo, SnapshotMeta
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Sequence
+    from collections.abc import Callable, Iterator, Mapping, Sequence
 
     from sysdelta.application.ports import SnapshotSink
 
@@ -52,6 +54,7 @@ class FakeSink:
     meta: SnapshotMeta | None = None
     aborted: bool = False
     records: list[FileRecord] = field(default_factory=list[FileRecord])
+    by_root: dict[int, list[FileRecord]] = field(default_factory=dict[int, list[FileRecord]])
     leftovers: tuple[Path, ...] = ()
     leftover_error: OSError | None = None
 
@@ -62,17 +65,25 @@ class FakeSink:
 
     def add_root(self, info: RootInfo) -> int:
         self.roots.append(info)
+        self.by_root[len(self.roots)] = []
         return len(self.roots)
 
     def add_files(self, root_id: int, records: Sequence[FileRecord]) -> None:
-        del root_id
+        self.by_root[root_id].extend(records)
         self.max_gap = max(self.max_gap, self.produced[0] - self.written)
         self.batches.append(len(records))
         self.written += len(records)
         self.records.extend(records)
 
-    def finish(self, meta: SnapshotMeta) -> None:
+    def finish(self, meta: SnapshotMeta) -> Mapping[int, RootCounts]:
         self.meta = meta
+        return {
+            root_id: RootCounts(
+                entries=len(self.by_root[root_id]),
+                errors=sum(record.error is not None for record in self.by_root[root_id]),
+            )
+            for root_id in range(1, len(self.roots) + 1)
+        }
 
     def abort(self) -> None:
         self.aborted = True
@@ -749,3 +760,37 @@ def test_on_a_windows_root_mounts_skipped_also_names_reparse_points() -> None:
         "junction) and were not descended into: /opt/tree/vol, /opt/tree/junction; give each as its own "
         "--path root to include it"
     )
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    "errors", [(None, "PermissionError"), ("PermissionError", None)], ids=["good-first", "error-first"]
+)
+def test_the_counts_of_a_name_listed_twice_are_those_of_the_store(
+    tmp_path: Path, errors: tuple[str | None, str | None]
+) -> None:
+    """A folder that changes while it is read can list a name twice; the store keeps one row of it."""
+
+    def listed_twice(
+        root: RootInfo,
+        *,
+        plan: WalkPlan,
+        on_boundary: Callable[[str], None] = ignore_boundary,
+        on_self_path: Callable[[str, str], None] = ignore_self_path,
+    ) -> Iterator[WalkedEntry]:
+        del plan, on_boundary, on_self_path
+        for error in errors:
+            record = FileRecord(rel_path="x", kind=EntryKind.FILE, error=error)
+            yield WalkedEntry(os_path=f"{root.os_path}/x", record=record, device=None)
+
+    output = tmp_path / "s.sdsnap"
+    ports = replace(Harness().ports(), walk_files=listed_twice, create_snapshot=create_snapshot)
+
+    result = take_snapshot(replace(_request(), output=output), ports=ports)
+
+    with open_snapshot(output) as reader:
+        (stored,) = reader.roots()
+        records = [record for _, record in reader.files()]
+    assert [(summary.entries, summary.errors) for summary in result.roots] == [(stored.entries, stored.errors)]
+    assert (stored.entries, stored.errors, [record.error for record in records]) == (1, 0, [None])
+    assert NoticeCode.ENTRY_ERRORS not in [notice.code for notice in result.notices]

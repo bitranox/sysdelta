@@ -1,9 +1,10 @@
 """The ``.sddiff`` store: compare two snapshots and write every difference into one SQLite file.
 
 Both snapshots are read on their own read-only connection and never modified. Roots are paired
-by label; the entries of a paired root are paired by their stored ``match_key`` in one merge of
-two streams, each in ascending key order, so nothing is joined in SQL and memory holds one row
-of each side and one batch of output rows, whatever the size of the snapshots.
+by label; the entries of a paired root are paired by :func:`~sysdelta.domain.pairing.pair_entries`
+from two streams in ascending key order, so nothing is joined in SQL and memory holds two rows of
+each side and one batch of output rows, whatever the size of the snapshots. Several rows of one root
+can share a ``match_key``: names that differ only in case are entries of their own.
 
 The diff is written to a partial file of its own (see
 :func:`~sysdelta.adapters.store.connection.create_partial`) and renamed onto ``<output>`` only
@@ -27,6 +28,7 @@ from ...application.models import DiffResult, DiffRootSummary, Notice
 from ...domain.classify import classify_pair, explains_as_self
 from ...domain.enums import DiffCategory, EntrySetOption, HashOption, NoticeCode
 from ...domain.errors import RootMismatchError
+from ...domain.pairing import pair_entries
 from ...domain.paths import display_path, is_filesystem_root, safe_text, self_key
 from ...domain.records import differing_entry_set_options, differing_hash_options, fits_signed_64, hashes_comparable
 from ...domain.volatile import is_volatile
@@ -46,7 +48,7 @@ if TYPE_CHECKING:
 #: ``PRAGMA application_id`` of a diff store: ASCII ``SDD1``.
 DIFF_APPLICATION_ID: Final = 1396982833
 #: ``PRAGMA user_version`` of the schema this release writes.
-DIFF_SCHEMA_VERSION: Final = 1
+DIFF_SCHEMA_VERSION: Final = 2
 
 _FORMAT_NAME: Final = "sddiff"
 #: Appended last (never sorted in) to ``not_comparable`` when content hashes cannot be compared.
@@ -54,7 +56,7 @@ _CONTENT_HASH: Final = "content_hash"
 
 _SCHEMA: Final = """
 PRAGMA application_id = 1396982833;
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;
 
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 
@@ -83,11 +85,11 @@ CREATE TABLE changes (
     old_mtime_ns INTEGER,
     new_mtime_ns INTEGER,
     old_hash TEXT,
-    new_hash TEXT,
-    UNIQUE (root, match_key)
+    new_hash TEXT
 );
 
 CREATE INDEX changes_category ON changes (category);
+CREATE INDEX changes_match_key ON changes (root, match_key);
 """
 
 _INSERT_META: Final = "INSERT INTO meta (key, value) VALUES (?, ?)"
@@ -316,33 +318,6 @@ def _root_values(pair: _RootPair) -> tuple[object, ...]:
 _Entry = tuple[str, "FileRecord"]
 
 
-def _merged(
-    old_rows: Iterator[_Entry], new_rows: Iterator[_Entry]
-) -> Iterator[tuple[str, FileRecord | None, FileRecord | None]]:
-    """Pair two key-ordered streams: ``(key, old record or None, new record or None)`` in key order."""
-    old_item = next(old_rows, None)
-    new_item = next(new_rows, None)
-    while old_item is not None and new_item is not None:
-        old_key, old_record = old_item
-        new_key, new_record = new_item
-        if old_key < new_key:
-            yield old_key, old_record, None
-            old_item = next(old_rows, None)
-        elif new_key < old_key:
-            yield new_key, None, new_record
-            new_item = next(new_rows, None)
-        else:
-            yield old_key, old_record, new_record
-            old_item = next(old_rows, None)
-            new_item = next(new_rows, None)
-    if old_item is not None:
-        yield old_item[0], old_item[1], None
-        yield from ((key, record, None) for key, record in old_rows)
-    if new_item is not None:
-        yield new_item[0], None, new_item[1]
-        yield from ((key, None, record) for key, record in new_rows)
-
-
 def _side_rows(reader: SnapshotReader, root: StoredRoot | None) -> Generator[_Entry]:
     """The entries of one side of a root label; none for the side that lacks the label."""
     if root is not None:
@@ -423,12 +398,18 @@ def _change(pair: _RootPair, key: str, old: FileRecord | None, new: FileRecord |
     return _Change(values=tuple(bindable(value) for value in values), key=(category, classification.noise, volatile))
 
 
+def _never_own(record: FileRecord) -> bool:
+    """No entry is known to be sysdelta's own by its exact name: a snapshot does not record them."""
+    del record
+    return False
+
+
 def _root_changes(pair: _RootPair, old: SnapshotReader, new: SnapshotReader) -> Iterator[_Change]:
     """The rows of one root label in ascending ``match_key`` order."""
     old_rows = _side_rows(old, pair.old)
     new_rows = _side_rows(new, pair.new)
     try:
-        for key, old_record, new_record in _merged(old_rows, new_rows):
+        for key, old_record, new_record in pair_entries(old_rows, new_rows, is_own=_never_own):
             change = _change(pair, key, old_record, new_record)
             if change is not None:
                 yield change

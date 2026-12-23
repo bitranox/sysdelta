@@ -432,11 +432,12 @@ def test_a_placeholder_beside_a_readable_entry_with_the_same_error_class_is_stil
 @pytest.mark.parametrize("field", ["mtime_ns", "atime_ns", "ctime_ns", "birth_ns"])
 @pytest.mark.parametrize("far", [2**63, -(2**63) - 1], ids=["after-2262", "before-1678"])
 @pytest.mark.parametrize("unknown_side", ["old", "new"])
-def test_an_unknown_time_beside_one_beyond_64_bits_is_not_a_change(field: str, far: int, unknown_side: str) -> None:
-    """A store of schema 1 kept such a time as NULL, so the two say the same thing."""
+def test_an_unknown_time_beside_one_beyond_64_bits_is_a_change(field: str, far: int, unknown_side: str) -> None:
+    """A snapshot keeps the exact time, so an unknown one says something else about the file."""
     unknown, exact = rec(**{field: None}), rec(**{field: far})
     old, new = (unknown, exact) if unknown_side == "old" else (exact, unknown)
-    assert classify(old, new, comparable=frozenset(Capability)) is None
+    result = classify(old, new, comparable=frozenset(Capability))
+    assert result == Classification(category=DiffCategory.METADATA, changed=(field,), noise=field == "atime_ns")
 
 
 @pytest.mark.os_agnostic

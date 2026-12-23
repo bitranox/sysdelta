@@ -42,7 +42,7 @@ moves or removes a module, a CLI option or a public name.
   - `__init__.py`  -  Package marker
   - `connection.py`  -  The only place that opens SQLite: connection helpers, the URI a store is opened through (`sqlite_file_uri`: a UNC path gets an empty authority), error mapping (`store_error`), rows fetched one at a time, so a row generator closed after its connection raises nothing (`fetched_rows`), output preparation (`prepare_output`, returning the checked `PreparedOutput` the placement takes), the 0600 file mode, the partial-file lifecycle every writer shares (`write_via_partial`, `create_store`, `put_in_place` with its no-replace placement without `--force`, `discard_partial`) and the output-is-an-input refusal (`refuse_output_among`)
   - `snapshot.py`  -  The `.sdsnap` writer (`create_snapshot`) and reader (`open_snapshot`)
-  - `diff.py`  -  `diff_snapshots`: pairs two snapshots by root label and `match_key` and writes the `.sddiff` store
+  - `diff.py`  -  `diff_snapshots`: pairs two snapshots by root label and their entries by name (`domain/pairing.py`) and writes the `.sddiff` store
   - `view.py`  -  `open_store`: rows of a snapshot or a diff as mappings of the pinned columns, filtered by a `RowQuery`
   - `export.py`  -  `export_store`: every row of a store to CSV or JSON Lines
 - `src/sysdelta/adapters/logging/setup.py`  -  lib_log_rich initialization; takes only the `LOG_*` lines of a `.env`, and raises `InvalidLoggingConfigError` for a refused `[lib_log_rich]` value or `LOG_*` variable, after starting logging with lib_log_rich's own defaults at the bundled console level (`BUNDLED_CONSOLE_LEVEL`, WARNING, pinned to `90-logging.toml` by a test; and without the `LOG_*` variables only when one of them is refused); `check_logging_config` refuses another configuration's logging settings through lib_log_rich's `validate_config`, without touching the running runtime; `run_logdemo` runs lib_log_rich's demo and raises `InvalidLoggingConfigError` for a `LOG_*` variable the demo refuses
@@ -623,8 +623,8 @@ data: `output`, `format`, `kind`, `rows` (the count).
 
 Both are SQLite databases (ADR 0002), told apart by `PRAGMA application_id`. A reader refuses a
 file whose application id is not the expected one (`StoreFormatError`) or whose
-`PRAGMA user_version` it does not know (`SchemaVersionError`); this release reads snapshot
-schemas 1 and 2 and diff schema 1. Every column of every row read
+`PRAGMA user_version` it does not know (`SchemaVersionError`, which says to take the snapshot, or
+make the comparison, again); this release reads snapshot schema 3 and diff schema 2. Every column of every row read
 from either kind is checked against its type and vocabulary; a row holding a value its column
 cannot hold stops `show`, `diff` or `export` with `StoreFormatError` naming the row kind and
 column (`invalid entry row: ...`, `invalid change row: <column> ...`). A change row whose
@@ -635,8 +635,7 @@ in the snapshot's `roots` table stops `show`, `export` and `diff`
 
 ### Snapshot (`.sdsnap`)
 
-`application_id` 1396986673 (ASCII `SDS1`), `user_version` 2 (schema 1 lacks only
-`files.exact_times` and is still read; a release that knows only schema 1 refuses schema 2).
+`application_id` 1396986673 (ASCII `SDS1`), `user_version` 3.
 
 - `meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`, keys: `format` (`sdsnap`),
   `schema_version`, `tool_version`, `host`, `os` (`sys.platform`), `os_release`, `started_utc`,
@@ -648,9 +647,10 @@ in the snapshot's `roots` table stops `show`, `export` and `diff`
   symbolic link into a root, each once in the order first seen).
 - `roots`: `root_id`, `label` (unique), `source_kind` (`live` or `path`), `os_path`, `fs_type`,
   `case_insensitive`, `capabilities` (JSON list), `entries`, `errors`.
-- `files`, primary key `(root_id, match_key)`: `match_key`, `rel_path` (`/` separators, `.` for
-  the root itself), `kind` (`file`, `dir`, `symlink`, `other`), `size`, `mode`, `uid`, `gid`,
-  `owner`, `grp`, `win_attributes`, `reparse_tag`, `link_target`, `file_id`, `name_key`,
+- `files`, primary key `(root_id, match_key, rel_path, name_key)`: `match_key`,
+  `rel_path` (`/` separators, `.` for the root itself), `kind` (`file`, `dir`, `symlink`, `other`), `size`, `mode`, `uid`, `gid`,
+  `owner`, `grp`, `win_attributes`, `reparse_tag`, `link_target`, `file_id`, `name_key`
+  (the hex of the raw name of an entry whose name is not valid text, empty for every other entry),
   `nlink`, `mtime_ns`, `ctime_ns`, `atime_ns`, `birth_ns` (integer nanoseconds; a time outside
   the signed 64-bit range holds the nearest bound of that range), `acl_hash`,
   `acl_text`, `exe_type` (`pe`, `elf`, `macho`, `script`), `signature`, `hash_state` (`hashed`,
@@ -660,16 +660,18 @@ in the snapshot's `roots` table stops `show`, `export` and `diff`
   `{"mtime_ns": "10413792000000000000"}`; a reader gives the record that exact value and
   refuses a row whose column does not hold the bound of it). A field the root's source cannot
   provide is NULL. `text_content` is written by `snap` only; `diff`, `show` and `export` never
-  read it. In a snapshot of schema 1 a time outside the 64-bit range is NULL.
+  read it.
 
-`match_key` is `rel_path`, case-folded on a case-insensitive root. Two entries of one root that
-share a key keep both: the smallest by `(rel_path, file_id, name_key)` holds the plain key, the
-others get the key followed by `\x1f` and their `rel_path` (and, for further entries with that
-`rel_path`, `\x1f` and their `file_id` and `name_key`).
+`match_key` is `rel_path`, case-folded on a case-insensitive root. Entries of one root can share it;
+each keeps its own row, told apart by `rel_path` and `name_key`. Every read is ordered by `match_key`,
+`rel_path`, `name_key`.
+
+A name that a changing directory lists twice is one row: the one without an error, else the one
+listed later. `entries` and `errors` count the rows, and `snap` prints these counts.
 
 ### Diff (`.sddiff`)
 
-`application_id` 1396982833 (ASCII `SDD1`), `user_version` 1.
+`application_id` 1396982833 (ASCII `SDD1`), `user_version` 2.
 
 - `meta`, keys: `format` (`sddiff`), `schema_version`, `tool_version`, `created_utc`,
   `old_snapshot` and `new_snapshot` (JSON: `path`, `host`, `started_utc`, `finished_utc`,
@@ -678,7 +680,8 @@ others get the key followed by `\x1f` and their `rel_path` (and, for further ent
 - `roots`: `label` (primary key), `old_os_path`, `new_os_path` (NULL on the side that lacks the
   root), `case_insensitive`, `not_comparable` (JSON list of capability names, plus
   `content_hash`).
-- `changes`, unique `(root, match_key)`, indexed by `category`: `change_id`, `root`,
+- `changes`, indexed by `(root, match_key)` (several rows can share it: names that differ only in
+  case) and by `category`: `change_id`, `root`,
   `match_key`, `rel_path`, `path` (the full path in the root's spelling), `category`, `noise`,
   `volatile`, `changed` (JSON list of the differing field names), `old_kind`, `new_kind`,
   `old_size`, `new_size`, `old_mtime_ns`, `new_mtime_ns` (NULL for a side without the entry or
@@ -707,6 +710,24 @@ exists, or that the test replacing it is named below.
 
 ### Walk and snapshot
 
+- **An entry is stored under its own name, and entries are paired by it.** Plan lines 695-734 (Task 4)
+  key a row by `match_key` alone and give an entry whose key is taken a longer key made of its name.
+  A row's key is `(root_id, match_key, rel_path, name_key)`; `match_key` is only the folded path, and
+  the schema is 3, the only one read. `diff` pairs the entries that share a `match_key` by exact name
+  first, then the one left on each side as a rename that changed only the case; every other one was
+  added or deleted (owner decision, 2026-12-22, Q3 and the design note that followed). Why: which
+  entry held the plain key depended on the entries beside it, so a name created or deleted beside a
+  case variant was reported as a change of the other one, and a name holding `\x1f` could produce
+  another entry's key. Seen: with `--ignore-case`, `A` created beside `a` is `added` and nothing else.
+  A name listed twice while its directory changed is one row, not two:
+  `test_two_entries_with_one_rel_path_are_both_kept` is replaced by
+  `test_a_name_listed_twice_keeps_the_later_row_that_could_be_read`. These tests keep their names and
+  check the new keys: `test_two_names_folding_to_one_key_are_both_kept`,
+  `test_colliding_keys_do_not_depend_on_arrival_order`,
+  `test_three_names_folding_to_one_key_are_all_kept`,
+  `test_entries_with_one_rel_path_and_no_distinct_file_id_are_all_kept`,
+  `test_root_files_yields_the_stored_key`, `test_an_unknown_schema_version_is_refused`,
+  `test_colliding_names_diff_without_a_key_clash`.
 - **A directory's row follows its own entries.** Plan line 993 (Task 5, rule 1): "The first
   item is the root itself". The walker yields a directory's row after the entries of its
   listing and before the subdirectories it descends into. Why: plan rule 5 covers a directory
@@ -856,22 +877,14 @@ exists, or that the test replacing it is named below.
 - **File times outside a signed 64-bit integer keep their exact value beside the column.**
   Plan line 808 (`mtime_ns INTEGER` holding `st_mtime_ns`) and plan line 197 (file times are
   integer nanoseconds). The column holds the nearest bound of the 64-bit range and the new
-  `files.exact_times` column the exact count as decimal text; the snapshot schema is 2 (owner
+  `files.exact_times` column the exact count as decimal text; the snapshot schema was raised for it (owner
   decision, 2026-12-22, Q6: store a marker). Why: a time such as `touch -d 2300-01-01` made the
   store write fail with an uncaught `OverflowError`, and storing it as NULL instead made two
   such times compare as unknown, so a change between them went unreported. Seen: a change
   between two times past 2262 is a `metadata` row naming the field; the `.sddiff` mtime columns
-  of such a row are NULL (plan lines 1622-1623 keep them 64-bit integers); a release that reads only schema 1
-  refuses a new snapshot with `SchemaVersionError`.
-- **A time unknown on one side beside one outside the 64-bit range is no change.** Plan lines
-  584-590 (rule 4) compare every time field by value. A snapshot of schema 1 recorded a time outside the
-  range as NULL, so beside the exact value from schema 2 the two say the same thing about the
-  file; any other unknown time beside a known one is still a change. Why: diffing a snapshot
-  taken before this release against one taken after would otherwise report every such file.
-  Seen: no row for such a file, unless something else about it differs.
+  of such a row are NULL (plan lines 1622-1623 keep them 64-bit integers).
 - **`silent` needs a known mtime on both sides.** Plan line 592: `silent` when
-  `old.mtime_ns == new.mtime_ns`. Two unknown times (a source without an mtime, or a schema 1
-  snapshot's time outside the 64-bit range) would call a real content change silent, the sign of
+  `old.mtime_ns == new.mtime_ns`. Two unknown times (a source without an mtime) would call a real content change silent, the sign of
   tampering; with an unknown time it is `modified`.
 - **Kept text is bounded by 64 MiB, beside the count bounds.** Plan lines 1346-1348 bound the
   files read ahead and the rows of a batch by count only. A batch is also written once its kept
@@ -1072,13 +1085,6 @@ a departure.
 
 These are known, left as they are, and wait for the work named with each:
 
-- **Pairing keys on case-insensitive roots** (Decisions 57 and 58, recorded there as known
-  limitations). On a case-insensitive root a new or removed case variant can move an unchanged
-  entry to another key, so `diff` reports it as `modified` beside a false `added` or `deleted`,
-  and a POSIX name holding the unit separator `\x1f` can produce another entry's suffixed key.
-  Waits for a redesign of the key scheme, planned as its own task (owner decision, 2026-12-22,
-  Q3): keys built from each entry's own name, the separator escaped or length-prefixed; it
-  changes the snapshot file format.
 - **The exit code of Ctrl+C** ("Exit Codes" above). The exit path in `adapters/cli/main.py`
   is the CLI template's. Waits for a fix in the CLI template, `bitranox_template_py_cli`, that
   maps an `Abort` caused by a `KeyboardInterrupt` to the interrupt code, which is then taken

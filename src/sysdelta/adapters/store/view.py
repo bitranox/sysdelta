@@ -319,7 +319,8 @@ def _open_diff(connection: sqlite3.Connection, path: Path, user_version: int) ->
     if user_version != DIFF_SCHEMA_VERSION:
         connection.close()
         raise SchemaVersionError(
-            f"{path}: diff schema version {user_version} is not supported (expected {DIFF_SCHEMA_VERSION})"
+            f"{path}: diff schema version {user_version} is not supported (this release reads version "
+            f"{DIFF_SCHEMA_VERSION}); compare the two snapshots again"
         )
     connection.row_factory = sqlite3.Row
     return _DiffView(connection, path)

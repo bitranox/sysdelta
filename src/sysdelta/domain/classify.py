@@ -26,7 +26,6 @@ from typing import TYPE_CHECKING, Final
 
 from .enums import Capability, DiffCategory, EntryKind, HashState, IncludeGroup
 from .paths import parent_key, partial_owner
-from .records import fits_signed_64
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -56,9 +55,6 @@ SELF_DIRECTORY_FIELDS: Final = frozenset({"mtime_ns", "ctime_ns", "atime_ns"})
 
 #: A metadata change consisting of exactly this carries no information.
 _NOISE_ONLY: Final = ("atime_ns",)
-
-#: The time fields; a store of schema 1 kept one outside the signed 64-bit range as NULL.
-_TIME_FIELDS: Final = frozenset({"mtime_ns", "ctime_ns", "atime_ns", "birth_ns"})
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -190,22 +186,7 @@ def _metadata_fields(old: FileRecord, new: FileRecord, comparable: frozenset[Cap
     names: list[str] = list(ALWAYS_METADATA_FIELDS)
     for capability in comparable:
         names.extend(CAPABILITY_FIELDS[capability])
-    return tuple(name for name in names if _differs(name, getattr(old, name), getattr(new, name)))
-
-
-def _differs(name: str, old: object, new: object) -> bool:
-    """Tell whether the field *name* holds different values.
-
-    A time unknown on one side beside one outside the signed 64-bit range on the other is not a
-    difference: a store of schema 1 recorded exactly such a time as unknown (NULL), so the two
-    say the same thing about the file.
-    """
-    if old == new:
-        return False
-    if name not in _TIME_FIELDS:
-        return True
-    known = new if old is None else old if new is None else None
-    return not (isinstance(known, int) and not fits_signed_64(known))
+    return tuple(name for name in names if getattr(old, name) != getattr(new, name))
 
 
 def explains_as_self(

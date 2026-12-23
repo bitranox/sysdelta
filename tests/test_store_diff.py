@@ -8,6 +8,7 @@ import os
 import sqlite3
 import stat
 import sys
+import tracemalloc
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -140,11 +141,12 @@ def test_a_diff_has_the_pinned_schema(tmp_path: Path) -> None:
     identity = (_rows(output, "PRAGMA application_id")[0][0], _rows(output, "PRAGMA user_version")[0][0])
     indexes = {row["name"] for row in _rows(output, "SELECT name FROM sqlite_master WHERE type = 'index'")}
 
-    assert identity == (DIFF_APPLICATION_ID, DIFF_SCHEMA_VERSION) == (0x53444431, 1)
+    assert identity == (DIFF_APPLICATION_ID, DIFF_SCHEMA_VERSION) == (0x53444431, 2)
     assert _table_info(output, "meta") == PINNED_META_COLUMNS
     assert _table_info(output, "roots") == PINNED_ROOTS_COLUMNS
     assert _table_info(output, "changes") == PINNED_CHANGES_COLUMNS
-    assert "changes_category" in indexes
+    assert indexes == {"changes_category", "changes_match_key"}
+    assert [row["unique"] for row in _rows(output, "PRAGMA index_list(changes)")] == [0, 0]
 
 
 @pytest.mark.os_agnostic
@@ -168,7 +170,7 @@ def test_diff_meta_holds_exactly_the_pinned_keys(tmp_path: Path) -> None:
     old_ref = json.loads(meta["old_snapshot"])
 
     assert set(meta) == PINNED_META_KEYS
-    assert (meta["format"], meta["schema_version"], meta["tool_version"]) == ("sddiff", "1", "9.9.9")
+    assert (meta["format"], meta["schema_version"], meta["tool_version"]) == ("sddiff", "2", "9.9.9")
     assert meta["created_utc"].endswith("Z")
     assert len(meta["created_utc"]) == len("2026-01-01T00:00:00.000000Z")
     assert set(old_ref) == SNAPSHOT_REF_KEYS == set(json.loads(meta["new_snapshot"]))
@@ -276,9 +278,46 @@ def test_colliding_names_diff_without_a_key_clash(tmp_path: Path) -> None:
     rows = [(r["match_key"], r["rel_path"], r["category"], r["old_size"], r["new_size"]) for r in _rows(output)]
 
     assert rows == [
-        ("strasse", SHARP_S, "modified", 1, 3),
-        ("strasse\x1f" + SHARP_S, SHARP_S, "deleted", 2, None),
+        ("strasse", SHARP_S, "modified", 2, 3),
+        ("strasse", "strasse", "deleted", 1, None),
     ]
+
+
+def _case_variants(count: int) -> list[str]:
+    """*count* names that differ only in case, so all of them share one folded path."""
+    letters = "abcdefghijklmnop"
+    return [
+        "".join(char.upper() if number >> bit & 1 else char for bit, char in enumerate(letters))
+        for number in range(count)
+    ]
+
+
+def _diff_peak(directory: Path, count: int) -> int:
+    """The peak traced memory of a diff whose sides hold *count* names of one folded path, none in common."""
+    names = _case_variants(2 * count)
+    info = root_info("data", ROOT, case_insensitive=True)
+    old = _snap(directory / "old.sdsnap", {info: [_file(name) for name in names[:count]]})
+    new = _snap(directory / "new.sdsnap", {info: [_file(name) for name in names[count:]]})
+    output = directory / "out.sddiff"
+    _diff(old, new, directory / "warm.sddiff")
+    tracemalloc.start()
+    try:
+        result = _diff(old, new, output)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert result.changes == 2 * count
+    return peak
+
+
+@pytest.mark.os_agnostic
+def test_a_diff_holds_no_more_for_a_large_group_of_case_variants(tmp_path: Path) -> None:
+    """One folded path shared by every entry of both sides is streamed like any other entries."""
+    (tmp_path / "small").mkdir()
+    (tmp_path / "large").mkdir()
+    small = _diff_peak(tmp_path / "small", 2_000)
+    large = _diff_peak(tmp_path / "large", 16_000)
+    assert large - small <= 64 * 1024
 
 
 @pytest.mark.os_agnostic

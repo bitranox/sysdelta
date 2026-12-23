@@ -6,26 +6,23 @@ A snapshot is written to a partial file of its own (``<output>.<random hex>.part
 never leaves a half-written one under the output name, and two runs writing one output never
 write into each other's file.
 
-Stored keys. Entries are paired across two snapshots by ``match_key`` (the relative path,
-case-folded on a case-insensitive root). Two entries of one root can share that key; the one
-smallest by ``(rel_path, file_id or "", name_key or "")`` keeps it and every other one gets a
-suffixed key, so the stored keys never depend on the order the entries arrive in:
+Stored keys. An entry is identified by its root, its ``match_key`` (the relative path, case-folded
+on a case-insensitive root), its exact ``rel_path`` and its ``name_key``: the raw name of an entry
+whose name is not valid text, empty for every other one (a :class:`FileRecord` has None there).
+Several names can fold to one ``match_key``; the store keeps each as it is and decides nothing about
+them, because which entry of one snapshot is which entry of another shows only when both are read
+(:mod:`~sysdelta.domain.pairing`). Every read is ordered by all three columns, which is the order
+that pairing needs; SQLite compares text by its UTF-8 bytes, which orders it as Python does.
 
-* single suffix ``match_key + "\x1f" + rel_path`` for the smallest of the losers sharing one
-  ``rel_path``, ordered by ``(file_id or "", name_key or "")``;
-* double suffix ``match_key + "\x1f" + rel_path + "\x1f" + (file_id or "")``, followed by
-  ``"\x1f" + name_key`` when there is one, for every other loser.
-
-The comparisons use the text exactly as it is stored (after ``safe_text``). The writer keeps
-nothing per entry: whether a key is taken, and by which entry, is read back from the table by
-its primary key when an insert meets an existing key.
+One name listed twice. A directory that changes while it is read can list one name twice. The
+store keeps one row: a row without an error rather than one with, else the one that came later. So
+the entries and errors of a root are counted in the table, not while the records arrive.
 
 Times beyond 64 bits. A time column is a signed 64-bit integer. A time outside that range (a
 file dated after 2262 or before 1678) is stored as the nearest bound of the range, and its exact
 nanosecond count is kept in ``exact_times``, a JSON object of decimal strings keyed by the
 column name (``{"mtime_ns": "10413792000000000000"}``); a row whose times all fit has NULL there.
-A reader gives the record the exact value back, so two such times still compare. Schema 2 added
-the column; a store of schema 1 holds NULL for such a time and is read as it is.
+A reader gives the record the exact value back, so two such times still compare.
 
 Every entry row belongs to a ``roots`` row. A reader refuses a snapshot whose entry row names a
 ``root_id`` with no such row (``StoreFormatError``), rather than leaving that entry out of every
@@ -42,11 +39,9 @@ import itertools
 import json
 import re
 import sqlite3
-from dataclasses import dataclass
-from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, Self, TypeVar, cast
 
-from ...application.models import StoredRoot
+from ...application.models import RootCounts, StoredRoot
 from ...domain.enums import Capability, EntryKind, ExeType, HashAlgorithm, HashState, SourceKind
 from ...domain.errors import SchemaVersionError, StoreAccessError, StoreFormatError, SysdeltaError
 from ...domain.paths import match_key, safe_text
@@ -82,18 +77,14 @@ if TYPE_CHECKING:
 
 #: ``PRAGMA application_id`` of a snapshot store: ASCII ``SDS1``.
 SNAPSHOT_APPLICATION_ID: Final = 1396986673
-#: ``PRAGMA user_version`` of the schema this release writes.
-SNAPSHOT_SCHEMA_VERSION: Final = 2
-#: The schema versions this release reads: 1 lacks only ``files.exact_times``.
-READABLE_SNAPSHOT_SCHEMA_VERSIONS: Final = frozenset({1, 2})
+#: ``PRAGMA user_version`` of the schema this release writes, the only one it reads.
+SNAPSHOT_SCHEMA_VERSION: Final = 3
 
 _FORMAT_NAME: Final = "sdsnap"
-_KEY_SEPARATOR: Final = "\x1f"
-_PRIMARY_KEY_CONFLICT: Final = "SQLITE_CONSTRAINT_PRIMARYKEY"
 
 _SCHEMA: Final = """
 PRAGMA application_id = 1396986673;
-PRAGMA user_version = 2;
+PRAGMA user_version = 3;
 
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 
@@ -124,7 +115,7 @@ CREATE TABLE files (
     reparse_tag INTEGER,
     link_target TEXT,
     file_id TEXT,
-    name_key TEXT,
+    name_key TEXT NOT NULL,
     nlink INTEGER,
     mtime_ns INTEGER,
     ctime_ns INTEGER,
@@ -139,7 +130,7 @@ CREATE TABLE files (
     text_content TEXT,
     error TEXT,
     exact_times TEXT,
-    PRIMARY KEY (root_id, match_key)
+    PRIMARY KEY (root_id, match_key, rel_path, name_key)
 ) WITHOUT ROWID;
 """
 
@@ -147,19 +138,30 @@ _INSERT_ROOT: Final = (
     "INSERT INTO roots (label, source_kind, os_path, fs_type, case_insensitive, capabilities) VALUES (?, ?, ?, ?, ?, ?)"
 )
 _SELECT_CASE: Final = "SELECT case_insensitive FROM roots WHERE root_id = ?"
+#: A name listed twice keeps one row: one without an error rather than one with, else the later one.
 _INSERT_FILE: Final = (
     "INSERT INTO files (root_id, match_key, rel_path, kind, size, mode, uid, gid, owner, grp, "
     "win_attributes, reparse_tag, link_target, file_id, name_key, nlink, mtime_ns, ctime_ns, atime_ns, "
     "birth_ns, acl_hash, acl_text, exe_type, signature, hash_state, content_hash, text_content, error, "
-    "exact_times) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    "exact_times) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+    "ON CONFLICT (root_id, match_key, rel_path, name_key) DO UPDATE SET "
+    "kind = excluded.kind, size = excluded.size, mode = excluded.mode, uid = excluded.uid, "
+    "gid = excluded.gid, owner = excluded.owner, grp = excluded.grp, "
+    "win_attributes = excluded.win_attributes, reparse_tag = excluded.reparse_tag, "
+    "link_target = excluded.link_target, file_id = excluded.file_id, nlink = excluded.nlink, "
+    "mtime_ns = excluded.mtime_ns, ctime_ns = excluded.ctime_ns, atime_ns = excluded.atime_ns, "
+    "birth_ns = excluded.birth_ns, acl_hash = excluded.acl_hash, acl_text = excluded.acl_text, "
+    "exe_type = excluded.exe_type, signature = excluded.signature, hash_state = excluded.hash_state, "
+    "content_hash = excluded.content_hash, text_content = excluded.text_content, error = excluded.error, "
+    "exact_times = excluded.exact_times "
+    "WHERE files.error IS NOT NULL OR excluded.error IS NULL"
 )
-_SELECT_OCCUPANT: Final = "SELECT rel_path, file_id, name_key FROM files WHERE root_id = ? AND match_key = ?"
-_REKEY: Final = "UPDATE files SET match_key = ? WHERE root_id = ? AND match_key = ?"
 _INSERT_META: Final = "INSERT INTO meta (key, value) VALUES (?, ?)"
 _UPDATE_COUNTERS: Final = (
     "UPDATE roots SET "
     "entries = (SELECT COUNT(*) FROM files WHERE files.root_id = roots.root_id), "
-    "errors = (SELECT COUNT(*) FROM files WHERE files.root_id = roots.root_id AND files.error IS NOT NULL)"
+    "errors = (SELECT COUNT(*) FROM files WHERE files.root_id = roots.root_id AND files.error IS NOT NULL) "
+    "RETURNING root_id, entries, errors"
 )
 _SELECT_META: Final = "SELECT key, value FROM meta"
 _SELECT_ROOTS: Final = (
@@ -173,27 +175,25 @@ _SELECT_FILES: Final = (
     "files.size, files.mode, files.uid, files.gid, files.owner, files.grp, files.win_attributes, "
     "files.reparse_tag, files.link_target, files.file_id, files.name_key, files.nlink, files.mtime_ns, "
     "files.ctime_ns, files.atime_ns, files.birth_ns, files.acl_hash, files.acl_text, files.exe_type, "
-    "files.signature, files.hash_state, files.content_hash, files.error, {exact} AS exact_times "
+    "files.signature, files.hash_state, files.content_hash, files.error, files.exact_times "
     "FROM files LEFT JOIN roots ON roots.root_id = files.root_id "
-    "ORDER BY roots.label, files.match_key"
+    "ORDER BY roots.label, files.match_key, files.rel_path, files.name_key"
 )
 _SELECT_FILES_OF_LABEL: Final = (
     "SELECT roots.label AS stored_label, files.match_key, files.rel_path, files.kind, files.size, files.mode, "
     "files.uid, files.gid, files.owner, files.grp, files.win_attributes, files.reparse_tag, files.link_target, "
     "files.file_id, files.name_key, files.nlink, files.mtime_ns, files.ctime_ns, files.atime_ns, "
     "files.birth_ns, files.acl_hash, files.acl_text, files.exe_type, files.signature, files.hash_state, "
-    "files.content_hash, files.error, {exact} AS exact_times "
+    "files.content_hash, files.error, files.exact_times "
     "FROM files JOIN roots ON roots.root_id = files.root_id WHERE roots.label = ? "
-    "ORDER BY roots.label, files.match_key"
+    "ORDER BY roots.label, files.match_key, files.rel_path, files.name_key"
 )
 _SELECT_ROOT_FILES: Final = (
     "SELECT match_key, rel_path, kind, size, mode, uid, gid, owner, grp, win_attributes, reparse_tag, "
     "link_target, file_id, name_key, nlink, mtime_ns, ctime_ns, atime_ns, birth_ns, acl_hash, acl_text, "
-    "exe_type, signature, hash_state, content_hash, error, {exact} AS exact_times "
-    "FROM files WHERE root_id = ? ORDER BY match_key"
+    "exe_type, signature, hash_state, content_hash, error, exact_times "
+    "FROM files WHERE root_id = ? ORDER BY match_key, rel_path, name_key"
 )
-#: What the selects read as ``exact_times`` per schema version: schema 1 has no such column.
-_EXACT_TIMES_COLUMN: Final = MappingProxyType({1: "NULL", 2: "files.exact_times"})
 #: The time columns, in ``files`` order; ``exact_times`` keys are these names.
 _TIME_COLUMNS: Final = ("mtime_ns", "ctime_ns", "atime_ns", "birth_ns")
 #: An exact time in ``exact_times``: a decimal integer, at most 40 digits (the walker's values
@@ -213,43 +213,6 @@ _SELECT_ROOT_ID_ABOVE: Final = "SELECT root_id FROM files WHERE root_id > ? LIMI
 _SELECT_ANY_ROOT_ID: Final = "SELECT root_id FROM files LIMIT 1"
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
-class _Rank:
-    """The stored identity of one entry, which decides who keeps a contested key."""
-
-    rel_path: str
-    file_id: str | None
-    name_key: str | None
-
-    def order(self) -> tuple[str, str, str]:
-        """Order among all entries sharing one ``match_key``."""
-        return (self.rel_path, self.file_id or "", self.name_key or "")
-
-    def sibling_order(self) -> tuple[str, str]:
-        """Order among the losers sharing one ``rel_path``."""
-        return (self.file_id or "", self.name_key or "")
-
-    def single_key(self, base: str) -> str:
-        """The key of the smallest loser with this ``rel_path``."""
-        return base + _KEY_SEPARATOR + self.rel_path
-
-    def double_key(self, base: str) -> str:
-        """The key of every other loser with this ``rel_path``."""
-        key = self.single_key(base) + _KEY_SEPARATOR + (self.file_id or "")
-        if self.name_key is not None:
-            key += _KEY_SEPARATOR + self.name_key
-        return key
-
-
-def _rank_of(record: FileRecord) -> _Rank:
-    """The rank of *record* in its stored (``safe_text``) form."""
-    return _Rank(
-        rel_path=safe_text(record.rel_path),
-        file_id=None if record.file_id is None else safe_text(record.file_id),
-        name_key=None if record.name_key is None else safe_text(record.name_key),
-    )
-
-
 def _file_values(record: FileRecord) -> tuple[object, ...]:
     """The bound values of *record* for the ``files`` columns after ``root_id`` and ``match_key``."""
     values = (
@@ -265,7 +228,7 @@ def _file_values(record: FileRecord) -> tuple[object, ...]:
         record.reparse_tag,
         record.link_target,
         record.file_id,
-        record.name_key,
+        record.name_key or "",
         record.nlink,
         *(_column_time(value) for value in _times_of(record)),
         record.acl_hash,
@@ -399,6 +362,9 @@ class SnapshotWriter:
     def add_files(self, root_id: int, records: Sequence[FileRecord]) -> None:
         """Store *records* of root *root_id* in one transaction.
 
+        A record whose name the root already holds replaces the stored one, unless it has an
+        error and the stored one has none.
+
         Raises:
             StoreAccessError: A record cannot be written, or *root_id* was never added.
         """
@@ -406,9 +372,8 @@ class SnapshotWriter:
         try:
             case_insensitive = self._case_insensitive(connection, root_id)
             for record in records:
-                rank = _rank_of(record)
-                base = match_key(rank.rel_path, case_insensitive=case_insensitive)
-                self._place(connection, root_id, base, rank, _file_values(record))
+                key = match_key(safe_text(record.rel_path), case_insensitive=case_insensitive)
+                connection.execute(_INSERT_FILE, (root_id, bindable(key), *_file_values(record)))
             connection.commit()
         except sqlite3.Error as exc:
             raise store_error(exc, self._partial) from exc
@@ -424,28 +389,7 @@ class SnapshotWriter:
             raise StoreAccessError(f"{self._partial}: root {root_id} was never added")
         return bool(row[0])
 
-    def _place(
-        self, connection: sqlite3.Connection, root_id: int, base: str, rank: _Rank, values: tuple[object, ...]
-    ) -> None:
-        """Insert a new entry under the plain key, or under the key its rank earns."""
-        if _try_insert(connection, root_id, base, values):
-            return
-        occupant = _occupant(connection, root_id, base)
-        if rank.order() < occupant.order():
-            _demote(connection, root_id, base, occupant)
-            _insert(connection, root_id, base, values)
-            return
-        single = rank.single_key(base)
-        if _try_insert(connection, root_id, single, values):
-            return
-        holder = _occupant(connection, root_id, single)
-        if rank.sibling_order() < holder.sibling_order():
-            _rekey(connection, root_id, single, holder.double_key(base))
-            _insert(connection, root_id, single, values)
-            return
-        _insert(connection, root_id, rank.double_key(base), values)
-
-    def finish(self, meta: SnapshotMeta) -> None:
+    def finish(self, meta: SnapshotMeta) -> dict[int, RootCounts]:
         """Write *meta* and the root counters, close the file and rename it onto the output.
 
         Without ``force`` a file that appeared at the output after :func:`create_snapshot`
@@ -454,6 +398,9 @@ class SnapshotWriter:
         refused or failed rename keeps the finished snapshot there and names it in the error,
         and :meth:`abort` then leaves it. A failure before that (writing the meta) leaves the
         partial file to :meth:`abort`, which deletes it.
+
+        Returns:
+            The stored entries and errors of every root, by ``root_id``.
 
         Raises:
             OutputExistsError: ``force`` is not set and a file appeared at the output; the
@@ -464,7 +411,10 @@ class SnapshotWriter:
         connection = self._open()
         try:
             connection.executemany(_INSERT_META, _meta_rows(meta))
-            connection.execute(_UPDATE_COUNTERS)
+            counts = {
+                root_id: RootCounts(entries=entries, errors=errors)
+                for root_id, entries, errors in connection.execute(_UPDATE_COUNTERS)
+            }
             connection.commit()
         except sqlite3.Error as exc:
             raise store_error(exc, self._partial) from exc
@@ -472,6 +422,7 @@ class SnapshotWriter:
         self._connection = None
         self._handed_over = True
         put_in_place(self._partial, self._output, what="snapshot")
+        return counts
 
     def abort(self) -> None:
         """Close the file and delete this writer's partial file; safe to call twice and after ``finish``.
@@ -486,46 +437,6 @@ class SnapshotWriter:
         if self._handed_over:
             return
         discard_partial(self._partial)
-
-
-def _try_insert(connection: sqlite3.Connection, root_id: int, key: str, values: tuple[object, ...]) -> bool:
-    """Insert under *key*; False when another entry of the root already holds it."""
-    try:
-        _insert(connection, root_id, key, values)
-    except sqlite3.IntegrityError as exc:
-        if getattr(exc, "sqlite_errorname", None) == _PRIMARY_KEY_CONFLICT:
-            return False
-        raise
-    return True
-
-
-def _insert(connection: sqlite3.Connection, root_id: int, key: str, values: tuple[object, ...]) -> None:
-    connection.execute(_INSERT_FILE, (root_id, bindable(key), *values))
-
-
-def _occupant(connection: sqlite3.Connection, root_id: int, key: str) -> _Rank:
-    """The rank of the stored entry holding *key* (the key is known to be taken)."""
-    row = connection.execute(_SELECT_OCCUPANT, (root_id, bindable(key))).fetchone()
-    return _Rank(rel_path=row[0], file_id=row[1], name_key=row[2])
-
-
-def _rekey(connection: sqlite3.Connection, root_id: int, old: str, new: str) -> None:
-    connection.execute(_REKEY, (bindable(new), root_id, bindable(old)))
-
-
-def _demote(connection: sqlite3.Connection, root_id: int, base: str, occupant: _Rank) -> None:
-    """Move the entry holding the plain key *base* to the key it earns as a loser."""
-    single = occupant.single_key(base)
-    row = connection.execute(_SELECT_OCCUPANT, (root_id, bindable(single))).fetchone()
-    if row is None:
-        _rekey(connection, root_id, base, single)
-        return
-    holder = _Rank(rel_path=row[0], file_id=row[1], name_key=row[2])
-    if occupant.sibling_order() < holder.sibling_order():
-        _rekey(connection, root_id, single, holder.double_key(base))
-        _rekey(connection, root_id, base, single)
-        return
-    _rekey(connection, root_id, base, occupant.double_key(base))
 
 
 def create_snapshot(output: Path, *, force: bool) -> SnapshotWriter:
@@ -603,7 +514,7 @@ def _record_from_row(row: sqlite3.Row) -> FileRecord:
         reparse_tag=_optional_int(row["reparse_tag"]),
         link_target=_optional_text(row["link_target"]),
         file_id=_optional_text(row["file_id"]),
-        name_key=_optional_text(row["name_key"]),
+        name_key=_text(row["name_key"]) or None,
         nlink=_optional_int(row["nlink"]),
         mtime_ns=mtime_ns,
         ctime_ns=ctime_ns,
@@ -744,11 +655,10 @@ class SnapshotReader:
     streamed from a cursor and never collected into a list.
     """
 
-    def __init__(self, connection: sqlite3.Connection, *, path: Path, meta: SnapshotMeta, schema_version: int) -> None:
-        """Take over an open, already validated read-only *connection* to *path* of *schema_version*."""
+    def __init__(self, connection: sqlite3.Connection, *, path: Path, meta: SnapshotMeta) -> None:
+        """Take over an open, already validated read-only *connection* to *path*."""
         self._connection = connection
         self._path = path
-        self._exact_times = _EXACT_TIMES_COLUMN[schema_version]
         self.meta = meta
 
     def __enter__(self) -> Self:
@@ -793,7 +703,7 @@ class SnapshotReader:
                 raise _no_roots_row(self._path, found["root_id"])
 
     def files(self, label: str | None = None) -> Iterator[tuple[str, FileRecord]]:
-        """Yield ``(root label, record)`` ordered by root label, then ``match_key``.
+        """Yield ``(root label, record)`` ordered by root label, then ``match_key``, then exact name.
 
         Kept text is not read: every record has ``text_content`` None.
 
@@ -805,9 +715,9 @@ class SnapshotReader:
             StoreAccessError: The file cannot be read.
         """
         if label is None:
-            rows = self._rows(_SELECT_FILES.format(exact=self._exact_times), ())
+            rows = self._rows(_SELECT_FILES, ())
         else:
-            rows = self._rows(_SELECT_FILES_OF_LABEL.format(exact=self._exact_times), (bindable(label),))
+            rows = self._rows(_SELECT_FILES_OF_LABEL, (bindable(label),))
         for row in rows:
             stored_label = row["stored_label"]
             if stored_label is None:
@@ -815,17 +725,17 @@ class SnapshotReader:
             yield _text(stored_label), self._decode(row)
 
     def root_files(self, root_id: int) -> Iterator[tuple[str, FileRecord]]:
-        """Yield ``(stored match_key, record)`` of one root in ascending ``match_key`` order.
+        """Yield ``(stored match_key, record)`` of one root, ascending by key, path and name key.
+
+        This is the order :func:`~sysdelta.domain.pairing.pair_entries` needs.
 
         Kept text is not read: every record has ``text_content`` None.
-
-        The stored key carries any collision suffix; it is read, never recomputed.
 
         Raises:
             StoreFormatError: A row holds a value it cannot hold.
             StoreAccessError: The file cannot be read.
         """
-        for row in self._rows(_SELECT_ROOT_FILES.format(exact=self._exact_times), (root_id,)):
+        for row in self._rows(_SELECT_ROOT_FILES, (root_id,)):
             yield _text(row["match_key"]), self._decode(row)
 
     def _decode(self, row: sqlite3.Row) -> FileRecord:
@@ -881,17 +791,16 @@ def _read_meta(connection: sqlite3.Connection, path: Path) -> SnapshotMeta:
         raise StoreFormatError(f"{path}: invalid snapshot metadata: {exc}") from exc
 
 
-def _validated_schema_version(connection: sqlite3.Connection, path: Path) -> int:
-    """The schema version of the snapshot store at *path*, refused unless this release reads it."""
+def _validate_schema(connection: sqlite3.Connection, path: Path) -> None:
+    """Refuse the store at *path* unless it is a snapshot of the schema this release writes."""
     application_id, user_version = read_identity(connection, path)
     if application_id != SNAPSHOT_APPLICATION_ID:
         raise StoreFormatError(f"{path}: not a sysdelta snapshot")
-    if user_version not in READABLE_SNAPSHOT_SCHEMA_VERSIONS:
-        readable = " or ".join(str(version) for version in sorted(READABLE_SNAPSHOT_SCHEMA_VERSIONS))
+    if user_version != SNAPSHOT_SCHEMA_VERSION:
         raise SchemaVersionError(
-            f"{path}: snapshot schema version {user_version} is not supported (expected {readable})"
+            f"{path}: snapshot schema version {user_version} is not supported (this release reads version "
+            f"{SNAPSHOT_SCHEMA_VERSION}); take the snapshot again"
         )
-    return user_version
 
 
 def open_snapshot(path: Path) -> SnapshotReader:
@@ -912,17 +821,16 @@ def open_snapshot(path: Path) -> SnapshotReader:
     connection = open_reader(path)
     connection.row_factory = sqlite3.Row
     try:
-        schema_version = _validated_schema_version(connection, path)
+        _validate_schema(connection, path)
         meta = _read_meta(connection, path)
     except SysdeltaError:
         connection.close()
         raise
-    return SnapshotReader(connection, path=path, meta=meta, schema_version=schema_version)
+    return SnapshotReader(connection, path=path, meta=meta)
 
 
 __all__ = [
     "PARTIAL_SUFFIX",
-    "READABLE_SNAPSHOT_SCHEMA_VERSIONS",
     "SNAPSHOT_APPLICATION_ID",
     "SNAPSHOT_SCHEMA_VERSION",
     "SnapshotReader",

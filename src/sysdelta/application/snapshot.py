@@ -441,7 +441,7 @@ class _RootWalker:
             one_file_system=self._request.one_file_system,
         )
 
-    def walk(self, info: RootInfo, *, executor: ThreadPoolExecutor) -> RootSummary:
+    def walk(self, info: RootInfo, *, executor: ThreadPoolExecutor) -> int:
         """Store ``info`` and every entry of its walk; return its counters."""
         root_id = self._sink.add_root(info)
         writer = _BatchWriter(self._sink, root_id=root_id, max_rows=self._request.batch_rows)
@@ -458,7 +458,7 @@ class _RootWalker:
         while len(pending):
             writer.add(_collect(pending))
         writer.flush()
-        return RootSummary(info=info, entries=writer.entries, errors=writer.errors)
+        return root_id
 
 
 def _declared_reports(
@@ -491,19 +491,14 @@ def _collect(window: ReadWindow[Future[FileRecord]]) -> FileRecord:
 
 
 class _BatchWriter:
-    """Writes the records of one root in batches and counts them."""
+    """Writes the records of one root in batches."""
 
     def __init__(self, sink: SnapshotSink, *, root_id: int, max_rows: int) -> None:
         self._sink = sink
         self._root_id = root_id
         self._batch = RecordBatch(max_rows=max_rows)
-        self.entries = 0
-        self.errors = 0
 
     def add(self, record: FileRecord) -> None:
-        self.entries += 1
-        if record.error is not None:
-            self.errors += 1
         if self._batch.add(record):
             self.flush()
 
@@ -518,12 +513,14 @@ def _notices(
     *,
     boundaries: PathTally,
     leftovers: _LeftoverSearch,
-    is_inside_root: IsInsideRoot,
+    container: RootInfo | None,
 ) -> tuple[Notice, ...]:
-    """The run's warnings, in the pinned order, with ``LEFTOVER_PARTIALS`` after ``OUTPUT_INSIDE_ROOT``."""
+    """The run's warnings, in the pinned order, with ``LEFTOVER_PARTIALS`` after ``OUTPUT_INSIDE_ROOT``.
+
+    *container* is the scanned root that holds the output, or None.
+    """
     notices: list[Notice] = []
     output = str(request.output)
-    container = next((summary.info for summary in summaries if is_inside_root(output, summary.info)), None)
     if container is not None:
         notices.append(
             Notice(
@@ -594,20 +591,20 @@ def _meta(
     )
 
 
-def _walk_all(walker: _RootWalker, infos: Sequence[RootInfo], *, workers: int) -> tuple[RootSummary, ...]:
-    """Walk every root; on any exception stop the workers and cancel what is queued.
+def _walk_all(walker: _RootWalker, infos: Sequence[RootInfo], *, workers: int) -> tuple[int, ...]:
+    """Walk every root and return their root ids; on any exception stop the workers and cancel what is queued.
 
     The wait for the workers is short: the stop makes each read in progress end after its chunk.
     """
     executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="sysdelta-read")
     try:
-        summaries = tuple(walker.walk(info, executor=executor) for info in infos)
+        root_ids = tuple(walker.walk(info, executor=executor) for info in infos)
     except BaseException:
         walker.stop()
         executor.shutdown(wait=True, cancel_futures=True)
         raise
     executor.shutdown(wait=True)
-    return summaries
+    return root_ids
 
 
 def take_snapshot(request: SnapshotRequest, *, ports: SnapshotPorts) -> SnapshotResult:
@@ -652,27 +649,32 @@ def take_snapshot(request: SnapshotRequest, *, ports: SnapshotPorts) -> Snapshot
     sink = ports.create_snapshot(request.output, force=request.force)
     try:
         walker = _RootWalker(request, ports, sink=sink)
-        summaries = _walk_all(walker, infos, workers=request.hash_workers)
-        notices = _notices(
-            request,
-            summaries,
-            boundaries=walker.boundaries,
-            leftovers=_search_leftovers(sink),
-            is_inside_root=ports.is_inside_root,
-        )
+        root_ids = _walk_all(walker, infos, workers=request.hash_workers)
+        container = next((info for info in infos if ports.is_inside_root(str(request.output), info)), None)
+        leftovers = _search_leftovers(sink)
         finished_utc = _utc_now()
         meta = _meta(request, facts, sink=sink, spellings=walker.output_spellings.paths, finished_utc=finished_utc)
-        sink.finish(meta)
+        counts = sink.finish(meta)
     except BaseException:
         sink.abort()
         raise
+    summaries = tuple(
+        RootSummary(info=info, entries=counts[root_id].entries, errors=counts[root_id].errors)
+        for root_id, info in zip(root_ids, infos, strict=True)
+    )
     return SnapshotResult(
         output=request.output,
         roots=summaries,
         hash_algorithm=request.hash_algorithm,
         started_utc=facts.started_utc,
         finished_utc=finished_utc,
-        notices=notices,
+        notices=_notices(
+            request,
+            summaries,
+            boundaries=walker.boundaries,
+            leftovers=leftovers,
+            container=container,
+        ),
     )
 
 

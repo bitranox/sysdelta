@@ -802,45 +802,72 @@ def test_a_change_between_two_times_beyond_64_bits_is_reported(
     assert (row["old_mtime_ns"], row["new_mtime_ns"]) == (None, None)
 
 
-def _as_schema_1(path: Path) -> None:
-    """Turn a snapshot into one of schema 1, which kept each time beyond 64 bits as NULL."""
-    connection = sqlite3.connect(path)
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("side", ["old", "new"])
+def test_a_snapshot_of_an_older_schema_is_refused_saying_what_to_do(
+    cli_runner: CliRunner, tree: Path, tmp_path: Path, side: str
+) -> None:
+    before, after = _before_and_after(cli_runner, tree, tmp_path)
+    _snap(cli_runner, after, "--path", f"t={tree}")
+    refused = before if side == "old" else after
+    connection = sqlite3.connect(refused)
     try:
-        held = connection.execute(
-            "SELECT root_id, match_key, exact_times FROM files WHERE exact_times IS NOT NULL"
-        ).fetchall()
-        assert held, "the snapshot holds no time beyond 64 bits"
-        for root_id, key, exact in held:
-            for name in json.loads(exact):
-                connection.execute(
-                    f"UPDATE files SET {name} = NULL WHERE root_id = ? AND match_key = ?",  # noqa: S608 - a time column name the store wrote
-                    (root_id, key),
-                )
-        connection.execute("ALTER TABLE files DROP COLUMN exact_times")
-        connection.execute("UPDATE meta SET value = '1' WHERE key = 'schema_version'")
-        connection.execute("PRAGMA user_version = 1")
+        connection.execute("PRAGMA user_version = 2")
         connection.commit()
     finally:
         connection.close()
-
-
-@pytest.mark.os_agnostic
-def test_a_snapshot_of_schema_1_is_diffed_against_one_of_schema_2(
-    cli_runner: CliRunner, tree: Path, tmp_path: Path
-) -> None:
-    """Schema 1 kept a time beyond 64 bits as NULL; beside the exact value it is no change."""
-    future = tree / "future.txt"
-    future.write_text("x\n", encoding="utf-8")
-    set_far_future_mtime_ns(future, YEAR_2300_NS)
-    before, after = _before_and_after(cli_runner, tree, tmp_path)
-    _as_schema_1(before)
-    (tree / "keep.txt").write_text("changed\n", encoding="utf-8")
-    _snap(cli_runner, after, "--path", f"t={tree}")
     output = tmp_path / "out.sddiff"
 
-    result = _diff(cli_runner, str(before), str(after), "-o", str(output))
+    result = _diff(cli_runner, str(before), str(after), "-o", str(output), "--json")
 
+    assert result.exit_code == 1, result.output
+    message = json.dumps(_envelope(result))
+    assert "snapshot schema version 2 is not supported" in message
+    assert "take the snapshot again" in message
+    assert not output.exists()
+
+
+def _folded_changes(runner: CliRunner, tree: Path, directory: Path, change: Callable[[Path], None]) -> list[list[Any]]:
+    """Snapshot *tree* with ``--ignore-case`` before and after *change*; return its file rows."""
+    before, after, output = (directory / name for name in ("a.sdsnap", "b.sdsnap", "out.sddiff"))
+    _snap(runner, before, "--path", f"t={tree}", "--ignore-case")
+    change(tree)
+    _snap(runner, after, "--path", f"t={tree}", "--ignore-case")
+    result = _diff(runner, str(before), str(after), "-o", str(output))
     assert result.exit_code == 0, result.output
-    rows = _by_rel_path(output)
-    assert _is_absent_or_atime_only(rows.get("future.txt"))
-    assert rows["keep.txt"]["category"] in {"modified", "silent"}
+    return [
+        [row["rel_path"], row["category"]]
+        for row in _rows(output)
+        if row["rel_path"] != "." and not _is_absent_or_atime_only(row)
+    ]
+
+
+def _tree_of(tmp_path: Path, *names: str) -> Path:
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    for name in names:
+        (tree / name).write_text(f"content of {name!r}\n", encoding="utf-8")
+    return tree
+
+
+@pytest.mark.os_linux
+def test_a_file_created_beside_its_case_variant_is_the_added_one(cli_runner: CliRunner, tmp_path: Path) -> None:
+    tree = _tree_of(tmp_path, "a")
+
+    rows = _folded_changes(cli_runner, tree, tmp_path, lambda root: _write(root / "A"))
+
+    assert rows == [["A", "added"]]
+
+
+@pytest.mark.os_linux
+def test_a_file_deleted_beside_its_case_variants_is_the_deleted_one(cli_runner: CliRunner, tmp_path: Path) -> None:
+    """The third name looks like the two others joined by a separator byte; it did not change."""
+    tree = _tree_of(tmp_path, "A", "a", "a\x1fa")
+
+    rows = _folded_changes(cli_runner, tree, tmp_path, lambda root: (root / "A").unlink())
+
+    assert rows == [["A", "deleted"]]
+
+
+def _write(path: Path) -> None:
+    path.write_text("new\n", encoding="utf-8")

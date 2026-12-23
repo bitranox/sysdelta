@@ -10,14 +10,14 @@ Field rules every producer follows:
 * ``FileRecord.file_id`` is the decimal text of ``st_ino`` (a Windows file id can exceed a
   signed 64-bit integer).
 * ``FileRecord.name_key`` is None when every path component below the root is valid text; else
-  the lower-case hex of the raw names below the root joined with ``/``. It only tells apart two
-  entries whose ``rel_path`` came out equal and is never compared by the diff.
+  the lower-case hex of the raw names below the root joined with ``/``. It tells apart two
+  entries whose ``rel_path`` came out equal, so it is part of the name a diff pairs entries by, and
+  it is never reported as a changed field.
 * ``FileRecord.error`` is the class name of the exception that made the entry unreadable.
 * The times ``mtime_ns``, ``ctime_ns``, ``atime_ns`` and ``birth_ns`` are the exact
   nanosecond counts ``os.stat`` reports, also outside the signed 64-bit range (a time before
   1678 or after 2262; see :func:`fits_signed_64`), so two such times still compare. None means
-  the source does not provide the time, or, read from a store of schema 1, that it lay outside
-  that range there.
+  the source does not provide the time.
 * ``SnapshotMeta.atime_policy`` is ``"o_noatime_where_permitted"`` on Linux, else
   ``"not_guaranteed"``.
 """
@@ -40,7 +40,7 @@ def fits_signed_64(value: int) -> bool:
 
     A filesystem can hold a time whose nanosecond count does not fit (``touch -d 2300-01-01``).
     A record keeps such a time exactly; the store writes it beside its column (see
-    ``adapters/store/snapshot.py``), and a store of schema 1 kept it as NULL.
+    ``adapters/store/snapshot.py``).
 
     Args:
         value: A time in nanoseconds since the epoch, as ``os.stat`` reports it.
