@@ -789,7 +789,8 @@ exists, or that the test replacing it is named below.
   paired with one that is not (owner decision, the design note), so the two are two rows; pairing and
   grouping ask the same `OwnNames.has_files`. Seen: a file created or deleted beside the output under a
   case or Unicode variant of its name is `added` or `deleted`. Known limits: the output
-  itself is `added` when its folder was renamed between the two snapshots; and, where the first walk
+  itself is `added` when it, or its folder, was renamed (also only in case) or moved between the two
+  snapshots; and, where the first walk
   did not record the output's folder, when the second one reaches it by another spelling (a link,
   another spelling of the root), when the disk lists the output in another case or Unicode form than
   the one given, or when the stored path holds the escape of an undecodable byte: that text can also

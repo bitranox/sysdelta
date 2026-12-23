@@ -83,7 +83,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   `deleted` or `modified` like any other. A file at exactly the full path a snapshot stores for its
   output is `self` too, which covers an output in a folder the first snapshot did not record: outside
   its roots, under another label, left out by `--exclude`, below a mount or not listable. The output
-  still shows as `added` when its folder was renamed between the two snapshots. It also does when the
+  still shows as `added` when it, or its folder, was renamed (also only in case) or moved between the
+  two snapshots. It also does when the
   first snapshot did not record the folder and the stored path cannot be matched: the second one
   reaches it by another spelling (a link, another spelling of the root), the disk lists the output in
   another case or Unicode form than the one given, or the path is not valid text.
