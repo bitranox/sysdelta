@@ -47,7 +47,7 @@ from typing import TYPE_CHECKING, Final, Self, TypeVar, cast
 
 from ...application.models import RootCounts, StoredRoot
 from ...domain.enums import Capability, EntryKind, ExeType, HashAlgorithm, HashState, OwnRole, SourceKind
-from ...domain.errors import SchemaVersionError, StoreAccessError, StoreFormatError, SysdeltaError
+from ...domain.errors import StoreAccessError, StoreFormatError, SysdeltaError
 from ...domain.paths import match_key, safe_text
 from ...domain.records import (
     TIME_NS_MAX,
@@ -72,6 +72,7 @@ from .connection import (
     prepare_output,
     put_in_place,
     read_identity,
+    schema_error,
     store_error,
 )
 
@@ -859,9 +860,12 @@ def _validate_schema(connection: sqlite3.Connection, path: Path) -> None:
     if application_id != SNAPSHOT_APPLICATION_ID:
         raise StoreFormatError(f"{path}: not a sysdelta snapshot")
     if user_version != SNAPSHOT_SCHEMA_VERSION:
-        raise SchemaVersionError(
-            f"{path}: snapshot schema version {user_version} is not supported (this release reads version "
-            f"{SNAPSHOT_SCHEMA_VERSION}); take the snapshot again"
+        raise schema_error(
+            path,
+            kind="snapshot",
+            found=user_version,
+            supported=SNAPSHOT_SCHEMA_VERSION,
+            redo="take the snapshot again",
         )
 
 

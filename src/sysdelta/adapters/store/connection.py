@@ -37,7 +37,7 @@ import sys
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, TypeVar
 
-from ...domain.errors import OutputExistsError, StoreAccessError, StoreFormatError, SysdeltaError
+from ...domain.errors import OutputExistsError, SchemaVersionError, StoreAccessError, StoreFormatError, SysdeltaError
 from ...domain.paths import PARTIAL_SUFFIX, PARTIAL_TOKEN_HEX_DIGITS, own_name_key, partial_owner, safe_text
 
 if TYPE_CHECKING:
@@ -252,6 +252,28 @@ def read_identity(connection: sqlite3.Connection, path: Path) -> tuple[int, int]
     except sqlite3.Error as exc:
         raise store_error(exc, path) from exc
     return int(application_id), int(user_version)
+
+
+def schema_error(path: Path, *, kind: str, found: int, supported: int, redo: str) -> SchemaVersionError:
+    """Return the refusal of a store whose schema version is not the one this release reads.
+
+    Args:
+        path: The store file.
+        kind: What the store is, ``snapshot`` or ``diff``.
+        found: Its schema version.
+        supported: The version this release reads.
+        redo: How to make the file again, the way out for an older one. A newer file is not at
+            fault, and this release could only make an older one, so there the way out is an upgrade.
+
+    Example:
+        >>> from pathlib import Path
+        >>> print(schema_error(Path("a.sdsnap"), kind="snapshot", found=9, supported=3, redo="take the snapshot again"))
+        a.sdsnap: snapshot schema version 9 is not supported (this release reads version 3); upgrade sysdelta to read it
+    """
+    advice = "upgrade sysdelta to read it" if found > supported else redo
+    return SchemaVersionError(
+        f"{path}: {kind} schema version {found} is not supported (this release reads version {supported}); {advice}"
+    )
 
 
 def _existing_mode(output: Path) -> int | None:
@@ -691,6 +713,7 @@ __all__ = [
     "put_in_place",
     "read_identity",
     "refuse_output_among",
+    "schema_error",
     "sqlite_file_uri",
     "store_error",
     "write_via_partial",

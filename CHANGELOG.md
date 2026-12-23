@@ -258,7 +258,7 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   whose folder differs in case, unless the same comparison shows that folder as renamed: with `D` and
   `d` both present, an unrelated `d/x` that appears while `D/x` goes is `modified`, not `silent`.
 - Snapshots are schema 3 and diffs schema 2; no older file is read. The message says to take the
-  snapshot, or make the comparison, again.
+  snapshot, or make the comparison, again; for a file a newer sysdelta wrote it says to upgrade.
 - A name that a changing directory lists twice is one row of the snapshot, the later one unless
   only the earlier one could be read, and the entries and errors `snap` prints are the counts the
   snapshot holds.

@@ -31,9 +31,9 @@ from typing import TYPE_CHECKING, Final, cast
 
 from ...domain.classify import summarise
 from ...domain.enums import DiffCategory, EntryKind, StoreKind
-from ...domain.errors import SchemaVersionError, StoreFormatError
+from ...domain.errors import StoreFormatError
 from ...domain.paths import display_path
-from .connection import fetched_rows, open_reader, read_identity, store_error
+from .connection import fetched_rows, open_reader, read_identity, schema_error, store_error
 from .diff import DIFF_APPLICATION_ID, DIFF_SCHEMA_VERSION
 from .snapshot import SNAPSHOT_APPLICATION_ID, open_snapshot
 
@@ -320,9 +320,12 @@ def _require_root(stored: sqlite3.Row, path: Path) -> None:
 def _open_diff(connection: sqlite3.Connection, path: Path, user_version: int) -> StoreView:
     if user_version != DIFF_SCHEMA_VERSION:
         connection.close()
-        raise SchemaVersionError(
-            f"{path}: diff schema version {user_version} is not supported (this release reads version "
-            f"{DIFF_SCHEMA_VERSION}); compare the two snapshots again"
+        raise schema_error(
+            path,
+            kind="diff",
+            found=user_version,
+            supported=DIFF_SCHEMA_VERSION,
+            redo="compare the two snapshots again",
         )
     connection.row_factory = sqlite3.Row
     return _DiffView(connection, path)

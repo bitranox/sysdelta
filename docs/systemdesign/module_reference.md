@@ -628,7 +628,7 @@ data: `output`, `format`, `kind`, `rows` (the count).
 Both are SQLite databases (ADR 0002), told apart by `PRAGMA application_id`. A reader refuses a
 file whose application id is not the expected one (`StoreFormatError`) or whose
 `PRAGMA user_version` it does not know (`SchemaVersionError`, which says to take the snapshot, or
-make the comparison, again); this release reads snapshot schema 3 and diff schema 2. Every column of every row read
+make the comparison, again, and for a newer file to upgrade sysdelta); this release reads snapshot schema 3 and diff schema 2. Every column of every row read
 from either kind is checked against its type and vocabulary; a row holding a value its column
 cannot hold stops `show`, `diff` or `export` with `StoreFormatError` naming the row kind and
 column (`invalid entry row: ...`, `invalid change row: <column> ...`). A change row whose
@@ -763,6 +763,9 @@ exists, or that the test replacing it is named below.
   Why: owner decisions, 2026-12-23 ("Show the renamed entry", "Only if folder was renamed"); another
   file put in the place of a case variant, or into a folder that only resembles the first, brings its
   own modification time, which is no sign of tampering. Seen: `metadata /data/A [ctime_ns,name] (was a)`.
+  Known limit: a name with an undecodable byte and a name that spells out its escape have the same
+  `rel_path`; when one takes the place of the other the row has `name` among its changed fields and no
+  `old_rel_path`, because the two paths read the same.
   `test_a_case_insensitive_root_pairs_names_that_differ_in_case` keeps its name and expects the rows
   of the renamed entries.
 - **A snapshot records which entries are the tool's own.** Plan lines 777-821 (Task 4) have three

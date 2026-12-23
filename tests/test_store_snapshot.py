@@ -916,8 +916,16 @@ def test_a_sqlite_file_of_another_application_is_not_a_snapshot(tmp_path: Path) 
 
 
 @pytest.mark.os_agnostic
-@pytest.mark.parametrize("version", [1, 2, 99])
-def test_an_unknown_schema_version_is_refused(tmp_path: Path, version: int) -> None:
+@pytest.mark.parametrize(
+    ("version", "advice"),
+    [
+        (1, "take the snapshot again"),
+        (2, "take the snapshot again"),
+        (4, "upgrade sysdelta to read it"),
+        (99, "upgrade sysdelta to read it"),
+    ],
+)
+def test_an_unknown_schema_version_is_refused(tmp_path: Path, version: int, advice: str) -> None:
     """Only the written schema is read; the message says what to do about an older or newer file."""
     path = _snapshot(tmp_path / "s.sdsnap", (_root(), [_file("a")]))
     connection = sqlite3.connect(path)
@@ -927,8 +935,7 @@ def test_an_unknown_schema_version_is_refused(tmp_path: Path, version: int) -> N
     with pytest.raises(SchemaVersionError) as caught:
         open_snapshot(path)
     assert str(caught.value) == (
-        f"{path}: snapshot schema version {version} is not supported (this release reads version 3); "
-        "take the snapshot again"
+        f"{path}: snapshot schema version {version} is not supported (this release reads version 3); {advice}"
     )
 
 

@@ -8,7 +8,8 @@ row of an entry the walk could not stat: kind ``other`` with an error and nothin
 compared by its error alone, before its kind: the entry was not read, so neither its kind nor any
 other field of it says anything.
 
-The two records can carry names that differ only in case (see :mod:`~sysdelta.domain.pairing`). The
+The two records can carry two names that fold to one path: names that differ only in case, or a name
+with an undecodable byte and one that spells out its escape (see :mod:`~sysdelta.domain.pairing`). The
 entry whose own name changed has ``name`` among its changed fields; what lies below a renamed folder
 moved with it and says nothing about that.
 
@@ -59,7 +60,8 @@ CAPABILITY_FIELDS: Final[Mapping[Capability, tuple[str, ...]]] = MappingProxyTyp
 #: Metadata fields every root provides, compared on every pair.
 ALWAYS_METADATA_FIELDS: Final = ("mtime_ns", "atime_ns", "error")
 
-#: The changed field of an entry whose own name differs, which it can only do in case.
+#: The changed field of an entry whose own name differs: in case, or as an undecodable byte differs
+#: from a name that spells out its escape.
 NAME_FIELD: Final = "name"
 
 #: The fields a directory changes when the tool writes a file into it.

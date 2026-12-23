@@ -259,17 +259,26 @@ def test_a_foreign_file_is_refused(tmp_path: Path) -> None:
 
 
 @pytest.mark.os_agnostic
-@pytest.mark.parametrize("version", [1, 99])
-def test_an_unknown_schema_version_is_refused(tmp_path: Path, version: int) -> None:
+@pytest.mark.parametrize(
+    ("version", "advice"),
+    [
+        (1, "compare the two snapshots again"),
+        (3, "upgrade sysdelta to read it"),
+        (99, "upgrade sysdelta to read it"),
+    ],
+)
+def test_an_unknown_schema_version_is_refused(tmp_path: Path, version: int, advice: str) -> None:
     diff = _diff(tmp_path)
     connection = sqlite3.connect(diff)
     connection.execute(f"PRAGMA user_version = {version}")
     connection.commit()
     connection.close()
 
-    with pytest.raises(SchemaVersionError, match=f"schema version {version} ") as caught:
+    with pytest.raises(SchemaVersionError) as caught:
         open_store(diff)
-    assert "compare the two snapshots again" in str(caught.value)
+    assert str(caught.value) == (
+        f"{diff}: diff schema version {version} is not supported (this release reads version 2); {advice}"
+    )
 
 
 @pytest.mark.os_agnostic
