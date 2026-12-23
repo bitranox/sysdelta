@@ -14,13 +14,11 @@ from sysdelta.domain.paths import (
     is_filesystem_root,
     match_key,
     own_name_key,
-    parent_key,
     parse_root_argument,
     parse_size,
     partial_owner,
     printable,
     safe_text,
-    self_key,
 )
 
 
@@ -73,15 +71,6 @@ def test_default_label_equals_absolute_key(path: str, case_insensitive: bool) ->
     assert default_label(path, case_insensitive=case_insensitive) == absolute_key(
         path, case_insensitive=case_insensitive
     )
-
-
-@pytest.mark.os_agnostic
-@pytest.mark.parametrize(
-    ("key", "expected"),
-    [("/tmp/a/b", "/tmp/a"), ("/a", "/"), ("c:/x", "c:"), ("c:", "c:")],
-)
-def test_parent_key(key: str, expected: str) -> None:
-    assert parent_key(key) == expected
 
 
 @pytest.mark.os_agnostic
@@ -260,10 +249,3 @@ def test_the_own_name_key_folds_case_only_on_a_case_insensitive_root() -> None:
 @pytest.mark.os_agnostic
 def test_the_own_name_key_keeps_different_names_apart() -> None:
     assert own_name_key("cafe", case_insensitive=True) != own_name_key(_CAFE_NFC, case_insensitive=True)
-
-
-@pytest.mark.os_agnostic
-def test_the_self_key_of_a_path_is_its_absolute_key_in_composed_form() -> None:
-    nfd = f"/tmp/t/{_CAFE_NFD}.sdsnap"
-    assert self_key(nfd, case_insensitive=False) == f"/tmp/t/{_CAFE_NFC}.sdsnap"
-    assert self_key("C:\\T\\Out.SDSNAP", case_insensitive=True) == "c:/t/out.sdsnap"

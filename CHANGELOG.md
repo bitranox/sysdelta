@@ -74,22 +74,20 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   only in case (`OUT.sdsnap.<16 hex>.partial` beside `-o out.sdsnap`) when it is the same file
   as the output's spelling of that name, as in a directory that ignores case (Windows, macOS by
   default).
-- An output given through a symbolic link into a scanned root (`-o /opt/link/before.sdsnap` with
-  `/opt/link` pointing into the root) is `self` in a later `diff`, not `added`: `snap` also
-  records the output under the path its walk spells it as, in the snapshot's `self_paths`, and
-  `diff` still resolves no symbolic link.
-- `snap` and `diff` recognise their own output and its partial files when a filesystem lists the
-  name in another Unicode form than the one given (HFS+ lists `cafe` with a combining accent for a
-  composed `-o` name): the names are compared in composed (NFC) form for that recognition only;
-  entries of two snapshots are still paired by their exact names. A listed name that matches the
-  output or its partial file only in that form, or only in case on a case-insensitive root, is
-  left out only when it is the same file: on a filesystem that keeps the spellings apart (a root
-  snapped with `--ignore-case` on Linux, a decomposed name beside a composed one on ext4) it is a
-  user's file or directory and `snap` records it with everything below it, no longer leaving it
-  out. `diff` still matches such a name to the own output by its folded spelling, without
-  checking that it is the same file, so it puts that row in the `self` group, which `show` hides
-  by default (it is counted under `self` and listed with `--include self`); the entries below a
-  directory of that name are reported as usual.
+- `diff` groups a row as `self` only when it is sysdelta's own output by its exact name, a leftover
+  partial file of it, or the folder holding it with nothing but its times changed. A snapshot
+  records these names per root when it is taken (`own_entries`), so the output is `self` in every
+  root that holds it, also when it was given through a symbolic link, when the second snapshot
+  spells the root another way, and when it lies on a mount the first snapshot did not enter. A
+  user's file whose name differs from the output's only in case or Unicode form is `added`,
+  `deleted` or `modified` like any other. Two cases show the output as `added`: its folder was
+  renamed in case between the two snapshots, or only the first one's `--exclude` left the folder out.
+- `snap` recognises its own output and its partial file when a filesystem lists the name in
+  another Unicode form than the one given (HFS+ lists `cafe` with a combining accent for a composed
+  `-o` name), or in another case on a case-insensitive root, and only when it is the same file: on a
+  filesystem that keeps the spellings apart (a root snapped with `--ignore-case` on Linux, a
+  decomposed name beside a composed one on ext4) it is a user's file or directory and `snap` records
+  it with everything below it. The spelling the disk lists is recorded as sysdelta's own as well.
 - `snap` lists a directory only if its path still names the directory it recorded (same device
   and inode). A directory replaced while the walk runs, by a symlink or junction to somewhere
   else or by another directory moved into its place, keeps its recorded row with the error

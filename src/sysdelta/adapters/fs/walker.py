@@ -452,9 +452,9 @@ def _report_self_paths(walk: _Walk, pending: _Pending) -> None:
     """Tell ``on_self_path`` how this walk spells each skip path whose directory *pending* is.
 
     The walk spells every path from the root down, so a skip path given through a symbolic link
-    (or another mount of the same directory) has a second spelling inside the root; a ``diff``
-    matches its own files by that text. The skip path's own last part is kept, so the case the
-    caller gave survives on a case-insensitive root.
+    (or another mount of the same directory) has a second spelling inside the root, which the
+    snapshot lists for its reader. The skip path's own last part is kept, so the case the caller
+    gave survives on a case-insensitive root.
     """
     for item in walk.self_files:
         if item.directory == pending.identity:

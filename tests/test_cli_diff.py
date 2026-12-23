@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from cli_text import flat, squeezed
-from fs_walk_helpers import YEAR_2300_NS, YEAR_2400_NS, decomposed_names_survive, set_far_future_mtime_ns
+from fs_walk_helpers import YEAR_2300_NS, YEAR_2400_NS, set_far_future_mtime_ns
 from lib_layered_config import Config
 
 from sysdelta.adapters import cli as cli_mod
@@ -214,28 +214,6 @@ def test_a_first_snapshot_spelled_through_a_symlink_into_the_tree_is_hidden_as_s
 
     assert result.exit_code == 0, result.output
     assert _by_rel_path(output)["before.sdsnap"]["category"] == "self"
-    assert _envelope(result)["data"]["summary"]["added"] == 0
-
-
-@pytest.mark.os_agnostic
-def test_a_first_snapshot_listed_in_decomposed_form_is_hidden_as_self(
-    cli_runner: CliRunner, tree: Path, tmp_path: Path
-) -> None:
-    # The user types the composed (NFC) name; a filesystem such as HFS+ lists it decomposed.
-    nfc, nfd = "caf" + chr(0xE9), "cafe" + chr(0x301)
-    if not decomposed_names_survive(tree):
-        pytest.skip("this filesystem normalises file names")
-    _snap(cli_runner, tree / f"{nfc}.sdsnap", "--path", f"t={tree}")
-    before = tree / f"{nfd}.sdsnap"
-    (tree / f"{nfc}.sdsnap").rename(before)
-    after = tmp_path / "after.sdsnap"
-    _snap(cli_runner, after, "--path", f"t={tree}")
-    output = tmp_path / "out.sddiff"
-
-    result = _diff(cli_runner, str(before), str(after), "-o", str(output), "--json")
-
-    assert result.exit_code == 0, result.output
-    assert _by_rel_path(output)[before.name]["category"] == "self"
     assert _envelope(result)["data"]["summary"]["added"] == 0
 
 

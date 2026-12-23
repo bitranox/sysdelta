@@ -103,6 +103,7 @@ moves or removes a module, a CLI option or a public name.
 - `tests/test_cli_console_level.py`  -  At the bundled console level `snap`, `diff`, `show` and `export` write only `Warning:` and `Error:` lines on stderr; INFO brings their log lines back; a refused logging setting keeps the bundled level
 - `tests/test_cli_core.py`  -  Traceback, main entry, help, hello, fail, info, unknown command
 - `tests/test_cli_diff.py`  -  `diff` through the real CLI on snapshots the real `snap` took
+- `tests/test_cli_diff_own_files.py`  -  Which rows `diff` groups as `self`: the outputs, their folders and leftovers, and the user's files with a similar name
 - `tests/test_cli_docstring_examples.py`  -  Runs the doctest in every command callback's docstring
 - `tests/test_cli_env_file.py`  -  `--env-file` path passing, validation and value override
 - `tests/test_cli_exit_codes.py`  -  Exit codes through the CLI
@@ -385,16 +386,17 @@ mode 0600 on POSIX. A store on a UNC path (`\\server\share\...`, an administrati
 which it opens as the UNC path. `snap` never records its own output or its own current partial file: the walker
 leaves out an entry with the same name as one of them (case-folded on a case-insensitive root) in the same directory,
 the directory compared by device and inode, so an output spelled through a symlink into a root is
-left out too. These names, and the paths `diff` matches its own files by, are compared in
+left out too. These names are compared in
 Unicode composed form (`domain.paths.own_name_key`), so an output a filesystem lists
 decomposed (as HFS+ does) is still the tool's own; every other name is compared as the
 operating system returns it. An entry whose name equals the given one only after that folding
 is left out only when it is the same file as the skip path (device and inode, links not
 followed, both read when the entry is met): on a filesystem that compares case or Unicode form
-it is a user's file, and it is recorded, a directory with everything below it. Such a walk also reports how it spells the output (the root's path joined with
-the directories below it), and `snap` adds each spelling that differs from the output's own text
-to `self_paths`, so a later `diff`, which compares path text and resolves no link, reports the
-file as `self` too. Before writing, the output is refused (exit 1):
+it is a user's file, and it is recorded, a directory with everything below it. Such a walk also
+reports the output's exact name in the root, which `snap` stores in `own_entries` (see "Store
+schemas") and a later `diff` decides `self` by, and how it spells the output (the root's path joined
+with the directories below it), which `snap` adds to `self_paths` when it differs from the output's
+own text. Before writing, the output is refused (exit 1):
 
 - when it is a directory, or exists and is not a regular file (a FIFO, a device node, a socket),
   with or without `--force`;
@@ -646,7 +648,8 @@ in the snapshot's `roots` table stops `show`, `export` and `diff`
   `max_hash_size`, `keep_text_under`, `one_file_system`, `signatures`, `excludes`, `system`),
   `self_paths` (JSON list: the output, this run's partial file name, then every other path a
   walk spelled the output as, such as the root's spelling of an output given through a
-  symbolic link into a root, each once in the order first seen).
+  symbolic link into a root, each once in the order first seen; for whoever reads the snapshot,
+  `diff` does not decide by it).
 - `roots`: `root_id`, `label` (unique), `source_kind` (`live` or `path`), `os_path`, `fs_type`,
   `case_insensitive`, `capabilities` (JSON list), `entries`, `errors`.
 - `files`, primary key `(root_id, match_key, rel_path, name_key)`: `match_key`,
@@ -690,6 +693,10 @@ listed later. `entries` and `errors` count the rows, and `snap` prints these cou
   `old_snapshot` and `new_snapshot` (JSON: `path`, `host`, `started_utc`, `finished_utc`,
   `hash_algorithm`, `tool_version`), `self_paths` (JSON list: the union of both snapshots'
   `self_paths`).
+  A row is `self` when every side it has is an entry `own_entries` of either snapshot names in that
+  root, or a leftover partial file of one (`OwnNames` in `domain/classify.py`); a folder holding the
+  output counts only when nothing but its times changed. Names are compared exactly, also on a
+  root that ignores case.
 - `roots`: `label` (primary key), `old_os_path`, `new_os_path` (NULL on the side that lacks the
   root), `case_insensitive`, `not_comparable` (JSON list of capability names, plus
   `content_hash`).
@@ -759,6 +766,21 @@ exists, or that the test replacing it is named below.
   only the run that writes an output knows its exact name; a later comparison of folded names
   cannot tell it from a user's file whose name differs only in case. Seen:
   `test_a_finished_snapshot_has_the_pinned_schema` expects the fourth table.
+- **`diff` decides `self` by these entries.** Plan lines 569-571 and 600-602 give
+  `explains_as_self` the entry's `absolute_key` and `self_keys` made of `self_paths`, folded on a
+  case-insensitive root. It takes the two records and the root's `OwnNames` instead: a row is `self`
+  only when every side it has is an own entry by its exact name. Why: a user's `OUT.sdsnap` beside
+  the output `out.sdsnap` was hidden as `self`, and an output was `added` when the two snapshots
+  spelled its root differently. An own file is never paired with one that is not (owner decision, the
+  design note), so the two are two rows. Seen: a file created or deleted beside the output under a
+  case or Unicode variant of its name is `added` or `deleted`. The output itself is `added` when its
+  folder was renamed in case between the two snapshots, or when the excludes of the first snapshot
+  alone left that folder out. `test_self_keys_follow_each_root_s_case_setting` is replaced by
+  `test_an_own_entry_counts_in_its_own_root_and_by_its_exact_name`; these keep their names and take
+  records: `test_a_self_path_is_explained_as_self`,
+  `test_the_parent_directory_of_a_self_path_is_self_when_only_its_times_changed`,
+  `test_a_parent_directory_with_a_mode_change_is_not_self`,
+  `test_a_file_beside_a_self_path_is_not_self`.
 - **A directory's row follows its own entries.** Plan line 993 (Task 5, rule 1): "The first
   item is the root itself". The walker yields a directory's row after the entries of its
   listing and before the subdirectories it descends into. Why: plan rule 5 covers a directory
@@ -809,8 +831,8 @@ exists, or that the test replacing it is named below.
   row in `diff`, hidden from `show` by default, counted under `self` in the summary and listed
   with `--include self`; a directory of that name is recorded and descended, and it and what lies
   below it are ordinary rows. A finished partial file kept by a refused or failed placement is
-  such a file too. The match is exact (16 lowercase hex digits, `.partial` in lower case) and
-  case-folded on a case-insensitive root; a name that is itself a partial name has no partial of
+  such a file too. The tail is matched exactly (16 lowercase hex digits, `.partial` in lower case),
+  and in `diff` so is the name before it; a name that is itself a partial name has no partial of
   its own. A user's file named exactly like a partial of an output beside that output is a
   `self` row the same way: recorded, but grouped as the tool's own. The warning names three
   paths and counts the rest, so it stays one line however many runs left files behind.
@@ -827,25 +849,22 @@ exists, or that the test replacing it is named below.
   `test_skip_paths_remove_an_entry`.
 - **`snap` also records its output under the path a walk spells it as.** Plan lines
   1340-1342 (Task 7) and Decision 15 pin `self_paths` at two entries, the output and the partial
-  file name; Decision 45 makes every path absolute without resolving a symbolic link, and `diff`
-  rule 8 recognises the tool's own files by `absolute_key` text. A walker may take the optional
-  keyword `on_self_path(skip_path, spelled)` ("A walker may declare optional report
-  keywords", below): when the walk lists the directory that
-  holds a skip path (matched by device and inode), it reports the root's spelling of that path,
-  and `snap` appends each spelling of the output that differs from the output's own text to
-  `self_paths` (owner decision, 2026-12-22, Q5: record the root spelling). Why: an output given
-  through a symbolic link into a root, `-o /opt/link/before.sdsnap` with `/opt/link` pointing at
-  the root, was left out by `snap` (identity) but reported as `added` by a later `diff` (text),
-  and resolving links in `diff` would break Decision 45. Seen: such a file is `self` in the
-  diff; its snapshot's `self_paths` holds a third entry. The partial file needs no entry of its own: `diff` matches it by its name
-  pattern against each spelling of the output.
+  file name; Decision 45 makes every path absolute without resolving a symbolic link. A walker may
+  take the optional keyword `on_self_path(skip_path, spelled)` ("A walker may declare optional
+  report keywords", below): when the walk lists the directory that holds a skip path (matched by
+  device and inode), it reports the root's spelling of that path, and `snap` appends each spelling
+  of the output that differs from the output's own text to `self_paths` (owner decision,
+  2026-12-22, Q5: record the root spelling). Why: an output given through a symbolic link into a
+  root, `-o /opt/link/before.sdsnap` with `/opt/link` pointing at the root, is listed in the
+  snapshot under the name the root has for it. Seen: such a snapshot's `self_paths` holds a third
+  entry. `diff` reports the file as `self` by its own entry.
 - **The tool's own output and partial files are recognised in Unicode composed form.**
   Decision 38: names are compared as the operating system returns them, with no Unicode
-  normalisation. When the walker recognises the output and its partial files, when `snap` looks
-  for leftover partial files, and when `diff` matches rows against `self_paths`, both sides are
-  compared by `own_name_key` (NFC; on a case-insensitive root the canonical caseless form;
-  `self_key` for a whole path in `diff`). The pairing of entries between two snapshots stays
-  exact (owner decision, 2026-12-22, Q12b: normalise for the tool's own file only). Why: a
+  normalisation. When the walker recognises the output and its partial files and when `snap` looks
+  for leftover partial files, both sides are
+  compared by `own_name_key` (NFC; on a case-insensitive root the canonical caseless form).
+  `diff` compares exact names: a snapshot records the spelling the disk lists as an own entry. The
+  pairing of entries between two snapshots stays exact (owner decision, 2026-12-22, Q12b: normalise for the tool's own file only). Why: a
   filesystem that lists the decomposed form (HFS+) of the composed name a user typed made
   `snap` record its own output and partial file as rows, warn of its own partial file as a
   leftover, and `diff` report its own output as `added`. Seen: those files are left out and

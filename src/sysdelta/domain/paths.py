@@ -123,30 +123,6 @@ def default_label(os_path: str, *, case_insensitive: bool) -> str:
     return absolute_key(os_path, case_insensitive=case_insensitive)
 
 
-def parent_key(key: str) -> str:
-    """Return the :func:`absolute_key` of the parent of *key*.
-
-    Args:
-        key: A key produced by :func:`absolute_key`.
-
-    Returns:
-        The part before the last ``/``; ``"/"`` for a path directly under ``/``; *key* itself
-        when it holds no ``/``.
-
-    Example:
-        >>> parent_key("/tmp/a/b")
-        '/tmp/a'
-        >>> parent_key("/a")
-        '/'
-        >>> parent_key("c:")
-        'c:'
-    """
-    head, sep, _ = key.rpartition("/")
-    if not sep:
-        return key
-    return head or "/"
-
-
 def is_filesystem_root(os_path: str) -> bool:
     r"""Tell whether *os_path* names the root of a whole filesystem.
 
@@ -338,27 +314,6 @@ def own_name_key(name: str, *, case_insensitive: bool) -> str:
     return unicodedata.normalize("NFC", decomposed)
 
 
-def self_key(path: str, *, case_insensitive: bool) -> str:
-    r"""Return the key under which *path* is compared with the tool's own files in a diff.
-
-    The :func:`absolute_key` of *path* in the form :func:`own_name_key` gives, so a diff matches
-    an output that a filesystem lists in another Unicode form. Pairing entries of two snapshots
-    still uses :func:`match_key`, unnormalised.
-
-    Args:
-        path: An absolute path, with ``/`` or ``\`` separators.
-        case_insensitive: Whether the root compares names without regard to case.
-
-    Returns:
-        The key, ``/``-separated, composed, case-folded on a case-insensitive root.
-
-    Example:
-        >>> self_key("C:\\T\\Out.SDSNAP", case_insensitive=True)
-        'c:/t/out.sdsnap'
-    """
-    return own_name_key(absolute_key(path, case_insensitive=False), case_insensitive=case_insensitive)
-
-
 __all__ = [
     "LABEL_PATTERN",
     "PARTIAL_SUFFIX",
@@ -369,11 +324,9 @@ __all__ = [
     "is_filesystem_root",
     "match_key",
     "own_name_key",
-    "parent_key",
     "parse_root_argument",
     "parse_size",
     "partial_owner",
     "printable",
     "safe_text",
-    "self_key",
 ]

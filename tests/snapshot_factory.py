@@ -5,8 +5,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from sysdelta.adapters.store.snapshot import create_snapshot
-from sysdelta.domain.enums import Capability, HashAlgorithm, SourceKind
-from sysdelta.domain.records import RootInfo, SnapshotMeta, SnapshotOptions
+from sysdelta.domain.enums import Capability, HashAlgorithm, OwnRole, SourceKind
+from sysdelta.domain.records import OwnEntry, RootInfo, SnapshotMeta, SnapshotOptions
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -33,23 +33,33 @@ def root_info(
     )
 
 
+def own_output(rel_path: str) -> tuple[OwnEntry, OwnEntry]:
+    """The own entries of an output at *rel_path*: its folder and the file."""
+    folder = rel_path.rpartition("/")[0] or "."
+    return OwnEntry(rel_path=folder, role=OwnRole.FOLDER), OwnEntry(rel_path=rel_path, role=OwnRole.FILE)
+
+
 def write_snapshot(
     path: Path,
     roots: Mapping[RootInfo, Sequence[FileRecord]],
     *,
     hash_algorithm: HashAlgorithm = HashAlgorithm.SHA256,
     self_paths: tuple[str, ...] = (),
+    outputs: Mapping[str, str] | None = None,
     options: SnapshotOptions | None = None,
 ) -> Path:
     """Write a finished snapshot at *path* holding *roots* in the mapping's order, and return *path*.
 
-    *options* None records the default options.
+    *outputs* names, by root label, the output each root holds, as a run writing it there records
+    it. *options* None records the default options.
     """
     writer = create_snapshot(path, force=False)
     try:
         for info, records in roots.items():
             root_id = writer.add_root(info)
             writer.add_files(root_id, records)
+            if outputs is not None and info.label in outputs:
+                writer.add_own_entries(root_id, own_output(outputs[info.label]))
         writer.finish(
             SnapshotMeta(
                 tool_version="0.0.0",
@@ -69,4 +79,4 @@ def write_snapshot(
     return path
 
 
-__all__ = ["root_info", "write_snapshot"]
+__all__ = ["own_output", "root_info", "write_snapshot"]

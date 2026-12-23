@@ -28,13 +28,14 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final
 
-from .enums import Capability, DiffCategory, EntryKind, HashState, IncludeGroup
-from .paths import parent_key, partial_owner
+from .enums import Capability, DiffCategory, EntryKind, HashState, IncludeGroup, OwnRole
+from .paths import partial_owner
+from .records import raw_path
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterable, Mapping
 
-    from .records import FileRecord
+    from .records import FileRecord, OwnEntry
 
 #: The record fields each capability governs.
 CAPABILITY_FIELDS: Final[Mapping[Capability, tuple[str, ...]]] = MappingProxyType(
@@ -155,8 +156,7 @@ def _field_classification(
 
 def _own_name(record: FileRecord) -> bytes:
     """The last part of the entry's path, as bytes, so that a name that is not valid text compares too."""
-    path = record.rel_path.encode() if record.name_key is None else bytes.fromhex(record.name_key)
-    return path.rpartition(b"/")[2]
+    return raw_path(record).rpartition(b"/")[2]
 
 
 def _name_fields(old: FileRecord, new: FileRecord) -> tuple[str, ...]:
@@ -223,36 +223,78 @@ def _metadata_fields(old: FileRecord, new: FileRecord, comparable: frozenset[Cap
     return tuple(name for name in names if getattr(old, name) != getattr(new, name))
 
 
-def explains_as_self(
-    *,
-    abs_key: str,
-    old: FileRecord | None,
-    new: FileRecord | None,
-    classification: Classification,
-    self_keys: frozenset[str],
-) -> bool:
-    """Tell whether a difference is the tool's own footprint.
+@dataclass(frozen=True, slots=True, kw_only=True)
+class OwnNames:
+    """The exact names under which one root holds sysdelta's own files, and the folders they lie in.
 
-    A self path itself is always explained, and so is a partial file of one
-    (``<self path>.<16 hex>.partial``, see :func:`~sysdelta.domain.paths.partial_owner`): a run
-    that stopped leaves it beside its output, and a run still writing creates it there. The tool
-    writes a partial file as a regular file, so an entry with such a name is one only when every
-    side the row has is a regular file or an error placeholder (kind ``other`` with an error: a
-    partial file that vanished while it was walked is stored that way). A directory, a symbolic
-    link, a FIFO, a socket or a device with that name is not one, and neither is a row whose kind
-    changed between the snapshots, since one of its sides is not a regular file. Its parent
-    directory is explained only when nothing but its times changed, because writing a file into a
-    directory changes exactly those.
+    The names are raw bytes (:func:`~sysdelta.domain.records.raw_path`). They are compared as they
+    are, also on a root that ignores case: a user's ``OUT.sdsnap`` beside the output ``out.sdsnap``
+    is another file. A run on a filesystem that lists its output under another spelling has recorded
+    that spelling too.
+
+    Attributes:
+        files: The outputs.
+        folders: The folders holding them.
+
+    Example:
+        >>> from sysdelta.domain.records import FileRecord, OwnEntry
+        >>> own = OwnNames.of([OwnEntry(rel_path="out.sdsnap", role=OwnRole.FILE)])
+        >>> own.has_file(FileRecord(rel_path="out.sdsnap", kind=EntryKind.FILE))
+        True
+        >>> own.has_file(FileRecord(rel_path="OUT.sdsnap", kind=EntryKind.FILE))
+        False
+    """
+
+    files: frozenset[bytes] = frozenset()
+    folders: frozenset[bytes] = frozenset()
+
+    @classmethod
+    def of(cls, entries: Iterable[OwnEntry]) -> OwnNames:
+        """Collect the names of *entries*, which are a handful per root."""
+        names: dict[OwnRole, set[bytes]] = {role: set() for role in OwnRole}
+        for entry in entries:
+            names[entry.role].add(raw_path(entry))
+        return cls(files=frozenset(names[OwnRole.FILE]), folders=frozenset(names[OwnRole.FOLDER]))
+
+    def has_file(self, record: FileRecord) -> bool:
+        """Tell whether *record* is an output, or a partial file a run left beside one.
+
+        A run that stopped leaves ``<output>.<16 hex>.partial`` (see
+        :func:`~sysdelta.domain.paths.partial_owner`), and a run still writing has one. sysdelta
+        writes it as a regular file, so a directory, a link, a FIFO, a socket or a device with such
+        a name is someone else's; a partial file that vanished while it was walked is stored as an
+        error placeholder and counts.
+        """
+        name = raw_path(record)
+        if name in self.files:
+            return True
+        # latin-1 maps every byte to one character and back, so the raw name survives the text rule.
+        output = partial_owner(name.decode("latin-1")) if _may_be_partial_file(record) else None
+        return output is not None and output.encode("latin-1") in self.files
+
+    def has_folder(self, record: FileRecord) -> bool:
+        """Tell whether *record* is a folder that holds an output."""
+        return record.kind is EntryKind.DIR and raw_path(record) in self.folders
+
+
+def explains_as_self(
+    *, old: FileRecord | None, new: FileRecord | None, classification: Classification, own: OwnNames
+) -> bool:
+    """Tell whether a difference is sysdelta's own footprint.
+
+    It is when every side the row has is one of its own files or a leftover partial file of one.
+    A folder holding such a file is explained only when nothing but its times changed, because
+    writing a file into a folder changes exactly those.
 
     Args:
-        abs_key: The entry's key (see :func:`~sysdelta.domain.paths.self_key`).
-        old: The entry's record in the old snapshot, None when the path is new.
-        new: The entry's record in the new snapshot, None when the path is gone.
+        old: The entry's record in the old snapshot, None when the entry is new.
+        new: The entry's record in the new snapshot, None when the entry is gone.
         classification: The entry's classification.
-        self_keys: The keys of the files the tool wrote, made by the same function.
+        own: The own names of this root, of both snapshots together: the first snapshot's output
+            is a file the second one finds.
 
     Returns:
-        True when the difference is explained by the tool's own writes.
+        True when the difference is explained by sysdelta's own writes.
 
     Raises:
         ValueError: Both records are None.
@@ -260,24 +302,20 @@ def explains_as_self(
     Example:
         >>> from sysdelta.domain.records import FileRecord
         >>> times = Classification(category=DiffCategory.METADATA, changed=("mtime_ns",), noise=False)
-        >>> folder = FileRecord(rel_path="tmp", kind=EntryKind.DIR)
-        >>> own = frozenset({"/tmp/o"})
-        >>> explains_as_self(abs_key="/tmp", old=folder, new=folder, classification=times, self_keys=own)
+        >>> folder = FileRecord(rel_path="out", kind=EntryKind.DIR)
+        >>> explains_as_self(old=folder, new=folder, classification=times, own=OwnNames(folders=frozenset({b"out"})))
         True
     """
     sides = tuple(record for record in (old, new) if record is not None)
     if not sides:
         msg = "cannot explain a pair whose both sides are missing"
         raise ValueError(msg)
-    if abs_key in self_keys:
+    if all(own.has_file(record) for record in sides):
         return True
-    if all(_may_be_partial_file(record) for record in sides) and partial_owner(abs_key) in self_keys:
-        return True
-    if sides[-1].kind is not EntryKind.DIR or classification.category is not DiffCategory.METADATA:
-        return False
-    if not set(classification.changed) <= SELF_DIRECTORY_FIELDS:
-        return False
-    return any(abs_key == parent_key(key) for key in self_keys)
+    only_times = classification.category is DiffCategory.METADATA and SELF_DIRECTORY_FIELDS.issuperset(
+        classification.changed
+    )
+    return only_times and all(own.has_folder(record) for record in sides)
 
 
 def summarise(
@@ -329,6 +367,7 @@ __all__ = [
     "NAME_FIELD",
     "SELF_DIRECTORY_FIELDS",
     "Classification",
+    "OwnNames",
     "classify_pair",
     "explains_as_self",
     "summarise",

@@ -22,14 +22,15 @@ import json
 import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from itertools import chain
 from typing import TYPE_CHECKING, Final
 
 from ...application.models import DiffResult, DiffRootSummary, Notice
-from ...domain.classify import classify_pair, explains_as_self
+from ...domain.classify import OwnNames, classify_pair, explains_as_self
 from ...domain.enums import DiffCategory, EntrySetOption, HashOption, NoticeCode
 from ...domain.errors import RootMismatchError
 from ...domain.pairing import pair_entries
-from ...domain.paths import display_path, is_filesystem_root, safe_text, self_key
+from ...domain.paths import display_path, is_filesystem_root, safe_text
 from ...domain.records import differing_entry_set_options, differing_hash_options, fits_signed_64, hashes_comparable
 from ...domain.volatile import is_volatile
 from .connection import bindable, create_store, prepare_output, refuse_output_among, store_error, write_via_partial
@@ -40,9 +41,8 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from ...application.models import DiffRequest, StoredRoot
-    from ...domain.classify import Classification
     from ...domain.enums import Capability
-    from ...domain.records import FileRecord, RootInfo, SnapshotMeta, SnapshotOptions
+    from ...domain.records import FileRecord, OwnEntry, RootInfo, SnapshotMeta, SnapshotOptions
     from .snapshot import SnapshotReader
 
 #: ``PRAGMA application_id`` of a diff store: ASCII ``SDD1``.
@@ -117,7 +117,7 @@ class _RootPair:
     comparable: frozenset[Capability]
     hashes_comparable: bool
     not_comparable: tuple[str, ...]
-    self_keys: frozenset[str]
+    own: OwnNames
 
     @property
     def paired(self) -> bool:
@@ -177,7 +177,7 @@ def _mismatch(label: str) -> RootMismatchError:
 
 
 def _pair_root(
-    label: str, old: StoredRoot | None, new: StoredRoot | None, *, self_paths: tuple[str, ...], hashes_comparable: bool
+    label: str, old: StoredRoot | None, new: StoredRoot | None, *, own: OwnNames, hashes_comparable: bool
 ) -> _RootPair:
     """Describe one label; a label held with two case settings is refused."""
     if old is not None and new is not None and old.info.case_insensitive != new.info.case_insensitive:
@@ -200,26 +200,26 @@ def _pair_root(
         comparable=comparable,
         hashes_comparable=hashes_comparable,
         not_comparable=not_comparable,
-        self_keys=frozenset(self_key(path, case_insensitive=case_insensitive) for path in self_paths),
+        own=own,
     )
 
 
-def _pair_roots(
-    old: SnapshotReader, new: SnapshotReader, *, self_paths: tuple[str, ...], hashes_comparable: bool
-) -> tuple[_RootPair, ...]:
+def _own_entries(reader: SnapshotReader, root: StoredRoot | None) -> Iterator[OwnEntry]:
+    """What one snapshot recorded as sysdelta's own in a root label; nothing where it lacks the label."""
+    if root is not None:
+        yield from reader.own_entries(root.root_id)
+
+
+def _pair_roots(old: SnapshotReader, new: SnapshotReader, *, hashes_comparable: bool) -> tuple[_RootPair, ...]:
     """Every label of either snapshot in ascending order, each paired with its two sides."""
     old_roots = {root.info.label: root for root in old.roots()}
     new_roots = {root.info.label: root for root in new.roots()}
-    return tuple(
-        _pair_root(
-            label,
-            old_roots.get(label),
-            new_roots.get(label),
-            self_paths=self_paths,
-            hashes_comparable=hashes_comparable,
-        )
-        for label in sorted(old_roots.keys() | new_roots.keys())
-    )
+    pairs: list[_RootPair] = []
+    for label in sorted(old_roots.keys() | new_roots.keys()):
+        old_root, new_root = old_roots.get(label), new_roots.get(label)
+        own = OwnNames.of(chain(_own_entries(old, old_root), _own_entries(new, new_root)))
+        pairs.append(_pair_root(label, old_root, new_root, own=own, hashes_comparable=hashes_comparable))
+    return tuple(pairs)
 
 
 def _unpaired_notice(pair: _RootPair) -> Notice:
@@ -353,25 +353,6 @@ def _side_values(record: FileRecord | None) -> tuple[object, object, object, obj
     return record.kind.value, record.size, mtime_ns, record.content_hash
 
 
-def _category(
-    pair: _RootPair, classification: Classification, *, path: str, old: FileRecord | None, new: FileRecord | None
-) -> DiffCategory:
-    """The stored category: ``self`` when the tool's own writes explain the row.
-
-    The row's path and the own paths are compared by :func:`self_key`, so an own file a
-    filesystem lists in another Unicode form still matches; the pairing of entries stays exact.
-    """
-    abs_key = self_key(path, case_insensitive=pair.case_insensitive)
-    is_self = explains_as_self(
-        abs_key=abs_key,
-        old=old,
-        new=new,
-        classification=classification,
-        self_keys=pair.self_keys,
-    )
-    return DiffCategory.SELF if is_self else classification.category
-
-
 def _change(pair: _RootPair, key: str, old: FileRecord | None, new: FileRecord | None) -> _Change | None:
     """The output row of one entry pair, or None when nothing comparable differs."""
     classification = classify_pair(old, new, comparable=pair.comparable, hashes_comparable=pair.hashes_comparable)
@@ -380,7 +361,8 @@ def _change(pair: _RootPair, key: str, old: FileRecord | None, new: FileRecord |
     record, root = _present(pair, old, new)
     path = display_path(root.os_path, record.rel_path)
     volatile = is_volatile(record.rel_path, root_is_fs_root=is_filesystem_root(root.os_path))
-    category = _category(pair, classification, path=path, old=old, new=new)
+    is_self = explains_as_self(old=old, new=new, classification=classification, own=pair.own)
+    category = DiffCategory.SELF if is_self else classification.category
     old_kind, old_size, old_mtime, old_hash = _side_values(old)
     new_kind, new_size, new_mtime, new_hash = _side_values(new)
     values = (
@@ -405,18 +387,12 @@ def _change(pair: _RootPair, key: str, old: FileRecord | None, new: FileRecord |
     return _Change(values=tuple(bindable(value) for value in values), key=(category, classification.noise, volatile))
 
 
-def _never_own(record: FileRecord) -> bool:
-    """No entry is known to be sysdelta's own by its exact name: a snapshot does not record them."""
-    del record
-    return False
-
-
 def _root_changes(pair: _RootPair, old: SnapshotReader, new: SnapshotReader) -> Iterator[_Change]:
     """The rows of one root label in ascending ``match_key`` order."""
     old_rows = _side_rows(old, pair.old)
     new_rows = _side_rows(new, pair.new)
     try:
-        for key, old_record, new_record in pair_entries(old_rows, new_rows, is_own=_never_own):
+        for key, old_record, new_record in pair_entries(old_rows, new_rows, is_own=pair.own.has_file):
             change = _change(pair, key, old_record, new_record)
             if change is not None:
                 yield change
@@ -516,7 +492,7 @@ def diff_snapshots(request: DiffRequest) -> DiffResult:
     """
     with open_snapshot(request.old) as old, open_snapshot(request.new) as new:
         self_paths = tuple(sorted(set(old.meta.self_paths) | set(new.meta.self_paths)))
-        pairs = _pair_roots(old, new, self_paths=self_paths, hashes_comparable=hashes_comparable(old.meta, new.meta))
+        pairs = _pair_roots(old, new, hashes_comparable=hashes_comparable(old.meta, new.meta))
         refuse_output_among(request.output, (request.old, request.new), message="the output path is one of the inputs")
         tally = _write_output(request, _Inputs(old=old, new=new, pairs=pairs, self_paths=self_paths))
         options_notices = _options_notices(old.meta, new.meta)

@@ -280,6 +280,9 @@ SPEC_TEST_FUNCTIONS: Final = (
 
 #: Plan-named tests whose behaviour departed, mapped to the test that pins what the code does.
 REPLACED: Final = {
+    "test_self_keys_follow_each_root_s_case_setting": (
+        "test_an_own_entry_counts_in_its_own_root_and_by_its_exact_name"
+    ),
     "test_the_root_row_comes_first_and_is_a_directory": (
         "test_a_directory_row_follows_its_own_entries_and_precedes_its_subdirectories"
     ),
@@ -291,6 +294,10 @@ REPLACED: Final = {
 
 #: Plan-named tests kept under their name whose assertion follows a stated departure.
 REWRITTEN: Final = (
+    "test_a_self_path_is_explained_as_self",
+    "test_the_parent_directory_of_a_self_path_is_self_when_only_its_times_changed",
+    "test_a_parent_directory_with_a_mode_change_is_not_self",
+    "test_a_file_beside_a_self_path_is_not_self",
     "test_records_round_trip_through_the_reader",
     "test_a_missing_parent_directory_is_a_store_access_error",
     "test_nothing_but_the_partial_file_exists_before_finish",

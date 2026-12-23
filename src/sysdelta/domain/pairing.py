@@ -9,7 +9,7 @@ Entries with the same folded path form a group. Within a group:
 2. the one entry left on each side, if there is exactly one, is a rename that changed only case;
 3. everything else that is left was added or deleted. Nothing is guessed.
 
-An own entry of sysdelta takes part in rule 1 only: a user's ``OUT.sdsnap`` never becomes the new
+An own file of sysdelta takes part in rule 1 only: a user's ``OUT.sdsnap`` never becomes the new
 name of the output ``out.sdsnap``.
 
 Entries are paired independently of their directories: with old ``D/x`` and new ``D/`` and

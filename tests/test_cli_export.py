@@ -65,7 +65,7 @@ def diff(tmp_path: Path) -> Path:
     old = _snapshot(
         tmp_path / "old.sdsnap",
         [_dir("."), _file("mod.txt"), _file("noisy.txt")],
-        self_paths=(ROOT + "/before.sdsnap",),
+        outputs={"data": "before.sdsnap"},
     )
     new = _snapshot(
         tmp_path / "new.sdsnap",

@@ -276,6 +276,16 @@ class OwnEntry:
     role: OwnRole
 
 
+def raw_path(entry: FileRecord | OwnEntry) -> bytes:
+    """Return the entry's path as bytes, so that two names compare exactly even where one is not valid text.
+
+    Example:
+        >>> raw_path(OwnEntry(rel_path="out/a.sdsnap", role=OwnRole.FILE))
+        b'out/a.sdsnap'
+    """
+    return entry.rel_path.encode() if entry.name_key is None else bytes.fromhex(entry.name_key)
+
+
 __all__ = [
     "TIME_NS_MAX",
     "TIME_NS_MIN",
@@ -288,4 +298,5 @@ __all__ = [
     "differing_hash_options",
     "fits_signed_64",
     "hashes_comparable",
+    "raw_path",
 ]

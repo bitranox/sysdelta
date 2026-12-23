@@ -370,11 +370,11 @@ def _self_paths(request: SnapshotRequest, sink: SnapshotSink) -> tuple[str, str]
 class _OutputSpellings:
     """The other paths the walks spelled the output as, in the order first seen, each once.
 
-    A ``diff`` recognises the tool's own files by path text and resolves no symbolic link, so an
-    output given through a link into a root needs the spelling the walk gave it as well. Only
-    the output is kept: a partial file is matched by its name pattern against the output's
-    spellings (:func:`~sysdelta.domain.paths.partial_owner`). One spelling per directory listing
-    that holds the output, so the list stays as short as the number of ways a root reaches it.
+    They are kept in ``SnapshotMeta.self_paths`` for whoever reads the snapshot; a ``diff`` decides
+    by the own entries instead (:class:`~sysdelta.domain.records.OwnEntry`). An output given
+    through a link into a root is listed under the root's spelling as well. Only the output is
+    kept, not its partial file: one spelling per directory listing that holds the output, so the
+    list stays as short as the number of ways a root reaches it.
     """
 
     def __init__(self, output: str) -> None:

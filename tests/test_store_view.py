@@ -56,7 +56,7 @@ def _diff(tmp_path: Path, output_name: str = "out.sddiff") -> Path:
     old = _one_root(
         tmp_path / "old.sdsnap",
         [_dir("."), _file("gone.txt"), _file("noisy.txt"), _file("mod.txt")],
-        self_paths=(ROOT + "/before.sdsnap",),
+        outputs={"data": "before.sdsnap"},
     )
     new = _one_root(
         tmp_path / "new.sdsnap",

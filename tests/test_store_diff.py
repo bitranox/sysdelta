@@ -98,9 +98,12 @@ def _snap(
     *,
     hash_algorithm: HashAlgorithm = HashAlgorithm.SHA256,
     self_paths: tuple[str, ...] = (),
+    outputs: Mapping[str, str] | None = None,
     options: SnapshotOptions | None = None,
 ) -> Path:
-    return write_snapshot(path, roots, hash_algorithm=hash_algorithm, self_paths=self_paths, options=options)
+    return write_snapshot(
+        path, roots, hash_algorithm=hash_algorithm, self_paths=self_paths, outputs=outputs, options=options
+    )
 
 
 def _one_root(path: Path, records: Sequence[FileRecord], **kwargs: Any) -> Path:
@@ -481,7 +484,7 @@ def test_a_root_captured_with_two_case_settings_is_refused(tmp_path: Path) -> No
 
 @pytest.mark.os_agnostic
 def test_the_earlier_snapshot_file_is_self(tmp_path: Path) -> None:
-    old = _one_root(tmp_path / "old.sdsnap", [_dir("."), _file("a")], self_paths=(ROOT + "/before.sdsnap",))
+    old = _one_root(tmp_path / "old.sdsnap", [_dir("."), _file("a")], outputs={"data": "before.sdsnap"})
     new = _one_root(tmp_path / "new.sdsnap", [_dir("."), _file("a"), _file("before.sdsnap")])
     output = tmp_path / "out.sddiff"
 
@@ -492,8 +495,7 @@ def test_the_earlier_snapshot_file_is_self(tmp_path: Path) -> None:
 
 @pytest.mark.os_agnostic
 def test_the_parent_directory_of_a_self_path_is_self_when_only_times_changed(tmp_path: Path) -> None:
-    self_paths = (ROOT + "/sub/before.sdsnap",)
-    old = _one_root(tmp_path / "old.sdsnap", [_dir("sub")], self_paths=self_paths)
+    old = _one_root(tmp_path / "old.sdsnap", [_dir("sub")], outputs={"data": "sub/before.sdsnap"})
     new = _one_root(tmp_path / "new.sdsnap", [_dir("sub", mtime_ns=20, atime_ns=20), _file("sub/before.sdsnap")])
     output = tmp_path / "out.sddiff"
 
@@ -505,8 +507,7 @@ def test_the_parent_directory_of_a_self_path_is_self_when_only_times_changed(tmp
 
 @pytest.mark.os_agnostic
 def test_a_real_file_added_beside_the_snapshot_is_still_added(tmp_path: Path) -> None:
-    self_paths = (ROOT + "/before.sdsnap",)
-    old = _one_root(tmp_path / "old.sdsnap", [_dir(".")], self_paths=self_paths)
+    old = _one_root(tmp_path / "old.sdsnap", [_dir(".")], outputs={"data": "before.sdsnap"})
     new = _one_root(tmp_path / "new.sdsnap", [_dir(".", mtime_ns=20), _file("before.sdsnap"), _file("real.txt")])
     output = tmp_path / "out.sddiff"
 
@@ -516,17 +517,34 @@ def test_a_real_file_added_beside_the_snapshot_is_still_added(tmp_path: Path) ->
 
 
 @pytest.mark.os_agnostic
-def test_self_keys_follow_each_root_s_case_setting(tmp_path: Path) -> None:
-    folded = root_info("folded", "/opt/ci", case_insensitive=True)
-    exact = root_info("exact", "/opt/cs")
-    self_paths = ("/OPT/CI/out.sdsnap", "/OPT/CS/out.sdsnap")
-    old = _snap(tmp_path / "old.sdsnap", {folded: [], exact: []}, self_paths=self_paths)
-    new = _snap(tmp_path / "new.sdsnap", {folded: [_file("out.sdsnap")], exact: [_file("out.sdsnap")]})
+@pytest.mark.parametrize("case_insensitive", [False, True])
+def test_an_own_entry_counts_in_its_own_root_and_by_its_exact_name(tmp_path: Path, *, case_insensitive: bool) -> None:
+    holder = root_info("holder", "/opt/a", case_insensitive=case_insensitive)
+    other = root_info("other", "/opt/b", case_insensitive=case_insensitive)
+    files = [_file("OUT.sdsnap"), _file("out.sdsnap")]
+    old = _snap(tmp_path / "old.sdsnap", {holder: [], other: []}, outputs={"holder": "out.sdsnap"})
+    new = _snap(tmp_path / "new.sdsnap", {holder: files, other: files})
     output = tmp_path / "out.sddiff"
 
     _diff(old, new, output)
 
-    assert {row["root"]: row["category"] for row in _rows(output)} == {"exact": "added", "folded": "self"}
+    assert {(row["root"], row["rel_path"]): row["category"] for row in _rows(output)} == {
+        ("holder", "out.sdsnap"): "self",
+        ("holder", "OUT.sdsnap"): "added",
+        ("other", "out.sdsnap"): "added",
+        ("other", "OUT.sdsnap"): "added",
+    }
+
+
+@pytest.mark.os_agnostic
+def test_the_paths_a_snapshot_lists_for_people_do_not_make_a_row_self(tmp_path: Path) -> None:
+    old = _one_root(tmp_path / "old.sdsnap", [], self_paths=(ROOT + "/before.sdsnap",))
+    new = _one_root(tmp_path / "new.sdsnap", [_file("before.sdsnap")])
+    output = tmp_path / "out.sddiff"
+
+    _diff(old, new, output)
+
+    assert _categories(output) == {"before.sdsnap": "added"}
 
 
 @pytest.mark.os_agnostic
