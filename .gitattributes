@@ -13,3 +13,6 @@ Makefile     text eol=lf
 *.json       text eol=lf
 *.yml        text eol=lf
 *.yaml       text eol=lf
+
+# Registry hives are binary: never a line ending changed in them.
+*.hiv binary
