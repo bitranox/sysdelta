@@ -55,6 +55,11 @@ PINNED_CHANGES_COLUMNS = (
     ("new_mtime_ns", "INTEGER", 0, 0),
     ("old_hash", "TEXT", 0, 0),
     ("new_hash", "TEXT", 0, 0),
+    ("value_name", "TEXT", 0, 0),
+    ("old_type", "TEXT", 0, 0),
+    ("new_type", "TEXT", 0, 0),
+    ("old_data", "TEXT", 0, 0),
+    ("new_data", "TEXT", 0, 0),
 )
 PINNED_ROOTS_COLUMNS = (
     ("label", "TEXT", 1, 1),
@@ -146,7 +151,7 @@ def test_a_diff_has_the_pinned_schema(tmp_path: Path) -> None:
     identity = (_rows(output, "PRAGMA application_id")[0][0], _rows(output, "PRAGMA user_version")[0][0])
     indexes = {row["name"] for row in _rows(output, "SELECT name FROM sqlite_master WHERE type = 'index'")}
 
-    assert identity == (DIFF_APPLICATION_ID, DIFF_SCHEMA_VERSION) == (0x53444431, 2)
+    assert identity == (DIFF_APPLICATION_ID, DIFF_SCHEMA_VERSION) == (0x53444431, 3)
     assert _table_info(output, "meta") == PINNED_META_COLUMNS
     assert _table_info(output, "roots") == PINNED_ROOTS_COLUMNS
     assert _table_info(output, "changes") == PINNED_CHANGES_COLUMNS
@@ -161,7 +166,7 @@ def test_the_pinned_diff_columns_are_columns_of_the_changes_table(tmp_path: Path
     columns = {name for name, _type, _notnull, _pk in _table_info(output, "changes")}
 
     assert set(DIFF_COLUMNS) <= columns
-    assert len(set(DIFF_COLUMNS)) == len(DIFF_COLUMNS) == 16
+    assert len(set(DIFF_COLUMNS)) == len(DIFF_COLUMNS) == 21
 
 
 @pytest.mark.os_agnostic
@@ -175,7 +180,7 @@ def test_diff_meta_holds_exactly_the_pinned_keys(tmp_path: Path) -> None:
     old_ref = json.loads(meta["old_snapshot"])
 
     assert set(meta) == PINNED_META_KEYS
-    assert (meta["format"], meta["schema_version"], meta["tool_version"]) == ("sddiff", "2", "9.9.9")
+    assert (meta["format"], meta["schema_version"], meta["tool_version"]) == ("sddiff", "3", "9.9.9")
     assert meta["created_utc"].endswith("Z")
     assert len(meta["created_utc"]) == len("2026-01-01T00:00:00.000000Z")
     assert set(old_ref) == SNAPSHOT_REF_KEYS == set(json.loads(meta["new_snapshot"]))

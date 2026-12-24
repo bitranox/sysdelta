@@ -43,7 +43,21 @@ if TYPE_CHECKING:
 
 #: The columns whose text a spreadsheet could run as a formula; numeric columns are not here.
 _TEXT_COLUMNS: Final = frozenset(
-    {"root", "path", "rel_path", "old_rel_path", "link_target", "owner", "group", "acl_text", "error"}
+    {
+        "root",
+        "path",
+        "rel_path",
+        "old_rel_path",
+        "link_target",
+        "owner",
+        "group",
+        "acl_text",
+        "error",
+        "value_name",
+        "data",
+        "old_data",
+        "new_data",
+    }
 )
 #: First characters that make a spreadsheet read a cell as a formula.
 _FORMULA_STARTS: Final = ("=", "+", "-", "@", "\t", "\r")

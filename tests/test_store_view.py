@@ -263,7 +263,8 @@ def test_a_foreign_file_is_refused(tmp_path: Path) -> None:
     ("version", "advice"),
     [
         (1, "compare the two snapshots again"),
-        (3, "upgrade sysdelta to read it"),
+        (2, "compare the two snapshots again"),
+        (4, "upgrade sysdelta to read it"),
         (99, "upgrade sysdelta to read it"),
     ],
 )
@@ -277,7 +278,7 @@ def test_an_unknown_schema_version_is_refused(tmp_path: Path, version: int, advi
     with pytest.raises(SchemaVersionError) as caught:
         open_store(diff)
     assert str(caught.value) == (
-        f"{diff}: diff schema version {version} is not supported (this release reads version 2); {advice}"
+        f"{diff}: diff schema version {version} is not supported (this release reads version 3); {advice}"
     )
 
 

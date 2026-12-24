@@ -29,22 +29,25 @@ import sqlite3
 from itertools import product
 from typing import TYPE_CHECKING, Final, cast
 
+from ...application.models import SNAPSHOT_COLUMNS
 from ...domain.classify import summarise
-from ...domain.enums import DiffCategory, EntryKind, StoreKind
+from ...domain.enums import DiffCategory, EntryKind, HashState, RegistryEntryKind, StoreKind
 from ...domain.errors import StoreFormatError
 from ...domain.paths import display_path
 from .connection import fetched_rows, open_reader, read_identity, schema_error, store_error
 from .diff import DIFF_APPLICATION_ID, DIFF_SCHEMA_VERSION
+from .registry_cells import full_key_path, registry_cells
 from .snapshot import SNAPSHOT_APPLICATION_ID, open_snapshot
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Iterator, Mapping
     from pathlib import Path
 
-    from ...application.models import RowQuery
+    from ...application.models import RowQuery, StoredRoot
     from ...application.ports import StoreView
     from ...domain.enums import IncludeGroup
     from ...domain.records import FileRecord, RootInfo
+    from ...domain.registry_changes import RegistryRow
     from .snapshot import SnapshotReader
 
 _SELECT_CHANGES: Final = (
@@ -52,10 +55,14 @@ _SELECT_CHANGES: Final = (
     "changes.noise, changes.volatile, changes.changed, "
     "changes.old_kind, changes.new_kind, changes.old_size, changes.new_size, "
     "changes.old_mtime_ns, changes.new_mtime_ns, changes.old_hash, changes.new_hash, "
+    "changes.value_name, changes.old_type, changes.new_type, changes.old_data, changes.new_data, "
     "roots.label AS root_label, roots.case_insensitive AS root_case_insensitive "
     "FROM changes LEFT JOIN roots ON roots.label = changes.root "
     "ORDER BY changes.change_id"
 )
+
+#: Every kind a change row can hold.
+_KINDS: Final = frozenset(kind.value for kinds in (EntryKind, RegistryEntryKind) for kind in kinds)
 
 _Row = dict[str, object]
 _TallyKey = tuple[DiffCategory, bool, bool]
@@ -92,7 +99,7 @@ def _visible_keys(include: frozenset[IncludeGroup]) -> frozenset[_TallyKey]:
 
 
 def _snapshot_row(info: RootInfo, record: FileRecord) -> _Row:
-    """One snapshot row keyed by ``SNAPSHOT_COLUMNS``, in that order."""
+    """The cells a filesystem entry has of one snapshot row."""
     return {
         "root": info.label,
         "path": display_path(info.os_path, record.rel_path),
@@ -123,9 +130,40 @@ def _snapshot_row(info: RootInfo, record: FileRecord) -> _Row:
     }
 
 
-def _files(reader: SnapshotReader) -> Generator[tuple[str, FileRecord]]:
-    """``reader.files()`` as a generator, so closing it closes the reader's row generators too."""
-    yield from reader.files()
+def _registry_row(info: RootInfo, stored: RegistryRow) -> _Row:
+    """The cells a registry key or value has of one snapshot row; the others are None."""
+    cells = registry_cells(stored)
+    hashed = cells.data_hash is not None
+    return {
+        "root": info.label,
+        "path": full_key_path(info.label, stored.path),
+        "rel_path": stored.path,
+        "kind": cells.kind.value,
+        "size": cells.size,
+        "mtime_ns": cells.mtime_ns,
+        "hash_state": (HashState.HASHED if hashed else HashState.NOT_APPLICABLE).value,
+        "content_hash": cells.data_hash,
+        "error": cells.error,
+        "value_name": cells.value_name,
+        "value_type": cells.value_type,
+        "data": cells.data,
+    }
+
+
+def _root_rows(reader: SnapshotReader, root: StoredRoot) -> Generator[_Row]:
+    """The rows of one root in the store's order; closing it closes the reader's row generators too."""
+    info = root.info
+    if info.source_kind.is_registry:
+        for stored in reader.registry_rows(root.root_id):
+            yield _whole(_registry_row(info, stored))
+    else:
+        for _key, record in reader.root_files(root.root_id):
+            yield _whole(_snapshot_row(info, record))
+
+
+def _whole(cells: _Row) -> _Row:
+    """*cells* as a row with every one of ``SNAPSHOT_COLUMNS``, in that order."""
+    return {column: cells.get(column) for column in SNAPSHOT_COLUMNS}
 
 
 class _SnapshotView:
@@ -133,7 +171,7 @@ class _SnapshotView:
 
     def __init__(self, reader: SnapshotReader) -> None:
         self._reader = reader
-        self._roots = {root.info.label: root.info for root in reader.roots()}
+        self._roots = sorted(reader.roots(), key=lambda root: root.info.label)
         self._streams: list[Generator[_Row]] = []
 
     @property
@@ -147,22 +185,15 @@ class _SnapshotView:
 
     def _stream(self, query: RowQuery) -> Generator[_Row]:
         matcher = _PathMatcher(None if query.all_rows else query.path_glob)
-        files = _files(self._reader)
-        try:
-            for label, record in files:
-                info = self._root(label)
-                row = _snapshot_row(info, record)
-                if matcher.matches(cast("str", row["path"]), case_insensitive=info.case_insensitive):
-                    yield row
-        finally:
-            # Close the cursor's generator while the connection is still open.
-            files.close()
-
-    def _root(self, label: str) -> RootInfo:
-        info = self._roots.get(label)
-        if info is None:  # pragma: no cover - the files query joins on roots
-            raise StoreFormatError(f"an entry of an unknown root {label!r}")
-        return info
+        for root in self._roots:
+            rows = _root_rows(self._reader, root)
+            try:
+                for row in rows:
+                    if matcher.matches(cast("str", row["path"]), case_insensitive=root.info.case_insensitive):
+                        yield row
+            finally:
+                # Close the cursor's generator while the connection is still open.
+                rows.close()
 
     def close(self) -> None:
         for stream in self._streams:
@@ -190,13 +221,13 @@ def _optional_int(value: object, column: str, path: Path) -> int | None:
 
 
 def _optional_kind(value: object, column: str, path: Path) -> str | None:
-    """The stored entry kind, checked against :class:`EntryKind`, as its stored text."""
+    """The stored kind of a filesystem or registry entry, as its stored text."""
     if value is None:
         return None
-    try:
-        return EntryKind(_text(value, column, path)).value
-    except ValueError as exc:
-        raise StoreFormatError(f"{path}: invalid change row: {column} holds unknown kind {value!r}") from exc
+    kind = _text(value, column, path)
+    if kind not in _KINDS:
+        raise StoreFormatError(f"{path}: invalid change row: {column} holds unknown kind {value!r}")
+    return kind
 
 
 def _changed(value: object, path: Path) -> list[str]:
@@ -282,6 +313,11 @@ class _DiffView:
             "new_mtime_ns": _optional_int(stored["new_mtime_ns"], "new_mtime_ns", path),
             "old_hash": _optional_text(stored["old_hash"], "old_hash", path),
             "new_hash": _optional_text(stored["new_hash"], "new_hash", path),
+            "value_name": _optional_text(stored["value_name"], "value_name", path),
+            "old_type": _optional_text(stored["old_type"], "old_type", path),
+            "new_type": _optional_text(stored["new_type"], "new_type", path),
+            "old_data": _optional_text(stored["old_data"], "old_data", path),
+            "new_data": _optional_text(stored["new_data"], "new_data", path),
         }
         return row, category
 

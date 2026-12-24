@@ -13,7 +13,7 @@ from __future__ import annotations
 import logging
 from itertools import islice
 from pathlib import Path
-from typing import TYPE_CHECKING, NoReturn, cast
+from typing import TYPE_CHECKING, Final, NoReturn, cast
 
 import lib_log_rich.runtime
 import rich_click as click
@@ -46,6 +46,10 @@ def _text(value: object) -> str:
     return value if isinstance(value, str) else str(value)
 
 
+#: What Windows calls the value of a key that has no name.
+_DEFAULT_VALUE: Final = "(Default)"
+
+
 def _changed(value: object) -> list[str]:
     """The ``changed`` names of a diff row; a row from the view always holds a list of text."""
     if not isinstance(value, list):
@@ -57,6 +61,8 @@ def _changed(value: object) -> list[str]:
 def _line(kind: StoreKind, row: Mapping[str, object]) -> str:
     """The human line of one row, its path and names escaped for the terminal."""
     path = display_text(_text(row["path"]))
+    if row["value_name"] is not None:
+        path += f" {display_text(_text(row['value_name']) or _DEFAULT_VALUE)}"
     if kind is StoreKind.SNAPSHOT:
         return f"{display_text(_text(row['kind']))} {path}"
     line = f"{display_text(_text(row['category']))} {path}"

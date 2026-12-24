@@ -469,6 +469,7 @@ def test_a_damaged_own_entry_is_refused(tmp_path: Path, damage: str) -> None:
 @pytest.mark.os_agnostic
 def test_the_column_tuple_matches_the_files_table() -> None:
     stored = {"grp" if name == "group" else name for name in SNAPSHOT_COLUMNS if name not in {"root", "path"}}
+    stored -= {"value_name", "value_type", "data"}
     assert stored <= set(PINNED_FILES_COLUMNS)
     # exact_times is read into the time columns of a row, not exported as a column of its own.
     assert set(PINNED_FILES_COLUMNS) - stored == {"root_id", "match_key", "name_key", "text_content", "exact_times"}

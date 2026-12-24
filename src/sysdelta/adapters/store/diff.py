@@ -33,24 +33,28 @@ from ...domain.errors import RootMismatchError
 from ...domain.pairing import RenamedFolders, pair_entries
 from ...domain.paths import display_path, is_filesystem_root, path_below_root, safe_text
 from ...domain.records import differing_entry_set_options, differing_hash_options, fits_signed_64, hashes_comparable
+from ...domain.registry_changes import registry_changes
 from ...domain.volatile import is_volatile
 from .connection import bindable, create_store, prepare_output, refuse_output_among, store_error, write_via_partial
+from .registry_cells import full_key_path, registry_cells
 from .snapshot import open_snapshot
 
 if TYPE_CHECKING:
-    from collections.abc import Generator, Iterator
+    from collections.abc import Callable, Generator, Iterator
     from pathlib import Path
 
     from ...application.models import DiffRequest, StoredRoot
     from ...domain.enums import Capability
     from ...domain.pairing import EntryPair
     from ...domain.records import FileRecord, OwnEntry, RootInfo, SnapshotMeta, SnapshotOptions
+    from ...domain.registry_changes import RegistryChange, RegistryRow
+    from .registry_cells import RegistryCells
     from .snapshot import SnapshotReader
 
 #: ``PRAGMA application_id`` of a diff store: ASCII ``SDD1``.
 DIFF_APPLICATION_ID: Final = 1396982833
 #: ``PRAGMA user_version`` of the schema this release writes.
-DIFF_SCHEMA_VERSION: Final = 2
+DIFF_SCHEMA_VERSION: Final = 3
 
 _FORMAT_NAME: Final = "sddiff"
 #: Appended last (never sorted in) to ``not_comparable`` when content hashes cannot be compared.
@@ -58,7 +62,7 @@ _CONTENT_HASH: Final = "content_hash"
 
 _SCHEMA: Final = """
 PRAGMA application_id = 1396982833;
-PRAGMA user_version = 2;
+PRAGMA user_version = 3;
 
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 
@@ -88,7 +92,12 @@ CREATE TABLE changes (
     old_mtime_ns INTEGER,
     new_mtime_ns INTEGER,
     old_hash TEXT,
-    new_hash TEXT
+    new_hash TEXT,
+    value_name TEXT,
+    old_type TEXT,
+    new_type TEXT,
+    old_data TEXT,
+    new_data TEXT
 );
 
 CREATE INDEX changes_category ON changes (category);
@@ -101,9 +110,13 @@ _INSERT_ROOT: Final = (
 )
 _INSERT_CHANGE: Final = (
     "INSERT INTO changes (root, match_key, rel_path, old_rel_path, path, category, noise, volatile, changed, "
-    "old_kind, new_kind, old_size, new_size, old_mtime_ns, new_mtime_ns, old_hash, new_hash) "
-    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    "old_kind, new_kind, old_size, new_size, old_mtime_ns, new_mtime_ns, old_hash, new_hash, "
+    "value_name, old_type, new_type, old_data, new_data) "
+    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 )
+
+#: The registry columns of a row that describes a filesystem entry.
+_NO_VALUE_CELLS: Final = (None, None, None, None, None)
 
 _TallyKey = tuple[DiffCategory, bool, bool]
 
@@ -124,6 +137,10 @@ class _RootPair:
     @property
     def paired(self) -> bool:
         return self.old is not None and self.new is not None
+
+    @property
+    def is_registry(self) -> bool:
+        return any(root is not None and root.info.source_kind.is_registry for root in (self.old, self.new))
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -178,12 +195,21 @@ def _mismatch(label: str) -> RootMismatchError:
     )
 
 
+def _kind_mismatch(label: str) -> RootMismatchError:
+    return RootMismatchError(
+        f"root {label} holds files in one snapshot and a registry hive in the other; give each root its own label"
+    )
+
+
 def _pair_root(
     label: str, old: StoredRoot | None, new: StoredRoot | None, *, own: OwnNames, hashes_comparable: bool
 ) -> _RootPair:
     """Describe one label; a label held with two case settings is refused."""
-    if old is not None and new is not None and old.info.case_insensitive != new.info.case_insensitive:
-        raise _mismatch(label)
+    if old is not None and new is not None:
+        if old.info.source_kind.is_registry != new.info.source_kind.is_registry:
+            raise _kind_mismatch(label)
+        if old.info.case_insensitive != new.info.case_insensitive:
+            raise _mismatch(label)
     present = new if new is not None else old
     case_insensitive = present is not None and present.info.case_insensitive
     comparable: frozenset[Capability] = frozenset()
@@ -192,7 +218,7 @@ def _pair_root(
         comparable = old.info.capabilities & new.info.capabilities
         one_sided = old.info.capabilities ^ new.info.capabilities
         not_comparable = tuple(sorted(capability.value for capability in one_sided))
-        if not hashes_comparable:
+        if not hashes_comparable and not old.info.source_kind.is_registry:
             not_comparable += (_CONTENT_HASH,)
     return _RootPair(
         label=label,
@@ -245,6 +271,25 @@ def _unpaired_notice(pair: _RootPair) -> Notice:
     return Notice(code=NoticeCode.UNPAIRED_ROOT, message=message)
 
 
+def _registry_errors_notices(pairs: tuple[_RootPair, ...]) -> tuple[Notice, ...]:
+    """One ``REGISTRY_UNREAD`` notice per snapshot holding keys it could not read whole, the old one first."""
+    sides = (
+        ("old", sum(pair.old.errors for pair in pairs if pair.old is not None and pair.is_registry)),
+        ("new", sum(pair.new.errors for pair in pairs if pair.new is not None and pair.is_registry)),
+    )
+    return tuple(
+        Notice(
+            code=NoticeCode.REGISTRY_UNREAD,
+            message=(
+                f"the {side} snapshot could not read {errors} of its registry keys whole (see its error column); "
+                "what lies below a key that one snapshot could not read is not compared"
+            ),
+        )
+        for side, errors in sides
+        if errors
+    )
+
+
 def _entry_errors_notices(pairs: tuple[_RootPair, ...]) -> tuple[Notice, ...]:
     """One ``ENTRY_ERRORS`` notice per snapshot holding entries it could not read, the old one first.
 
@@ -252,8 +297,8 @@ def _entry_errors_notices(pairs: tuple[_RootPair, ...]) -> tuple[Notice, ...]:
     that some rows come from a read error rather than a change on disk.
     """
     sides = (
-        ("old", DiffCategory.ADDED, sum(pair.old.errors for pair in pairs if pair.old is not None)),
-        ("new", DiffCategory.DELETED, sum(pair.new.errors for pair in pairs if pair.new is not None)),
+        ("old", DiffCategory.ADDED, sum(p.old.errors for p in pairs if p.old is not None and not p.is_registry)),
+        ("new", DiffCategory.DELETED, sum(p.new.errors for p in pairs if p.new is not None and not p.is_registry)),
     )
     return tuple(
         Notice(
@@ -366,8 +411,12 @@ def _side_values(record: FileRecord | None) -> tuple[object, object, object, obj
     """
     if record is None:
         return None, None, None, None
-    mtime_ns = record.mtime_ns if record.mtime_ns is None or fits_signed_64(record.mtime_ns) else None
-    return record.kind.value, record.size, mtime_ns, record.content_hash
+    return record.kind.value, record.size, _column_int(record.mtime_ns), record.content_hash
+
+
+def _column_int(value: int | None) -> int | None:
+    """*value* where its 64-bit column can hold it, else None."""
+    return value if value is None or fits_signed_64(value) else None
 
 
 def _change(pair: _RootPair, entry: EntryPair[FileRecord], renamed: RenamedFolders) -> _Change | None:
@@ -407,8 +456,63 @@ def _change(pair: _RootPair, entry: EntryPair[FileRecord], renamed: RenamedFolde
         new_mtime,
         old_hash,
         new_hash,
+        *_NO_VALUE_CELLS,
     )
     return _Change(values=tuple(bindable(value) for value in values), key=(category, classification.noise, volatile))
+
+
+def _registry_change(pair: _RootPair, change: RegistryChange) -> _Change:
+    """The output row of one difference between two registry keys or values."""
+    present = change.new or change.old
+    if present is None:  # pragma: no cover - a comparison never yields a pair without a side
+        msg = f"root {pair.label}: an entry present in neither snapshot"
+        raise ValueError(msg)
+    old, new = (None if row is None else registry_cells(row) for row in (change.old, change.new))
+    classification = change.classification
+    values = (
+        pair.label,
+        change.match_key,
+        present.path,
+        None if change.old is None or change.old.path == present.path else change.old.path,
+        full_key_path(pair.label, present.path),
+        classification.category.value,
+        int(classification.noise),
+        0,
+        _json_text(list(classification.changed)),
+        *_side_by_side(old, new, lambda cells: cells.kind.value),
+        *_side_by_side(old, new, lambda cells: cells.size),
+        *_side_by_side(old, new, lambda cells: _column_int(cells.mtime_ns)),
+        *_side_by_side(old, new, lambda cells: cells.data_hash),
+        registry_cells(present).value_name,
+        *_side_by_side(old, new, lambda cells: cells.value_type),
+        *_side_by_side(old, new, lambda cells: cells.data),
+    )
+    key = (classification.category, classification.noise, False)
+    return _Change(values=tuple(bindable(value) for value in values), key=key)
+
+
+def _side_by_side(
+    old: RegistryCells | None, new: RegistryCells | None, cell: Callable[[RegistryCells], object]
+) -> tuple[object, object]:
+    """One cell of both sides, None for a missing side."""
+    return None if old is None else cell(old), None if new is None else cell(new)
+
+
+def _registry_side(reader: SnapshotReader, root: StoredRoot | None) -> Generator[RegistryRow]:
+    """The keys and values of one side of a root label; none for the side that lacks the label."""
+    if root is not None:
+        yield from reader.registry_rows(root.root_id)
+
+
+def _registry_changes(pair: _RootPair, old: SnapshotReader, new: SnapshotReader) -> Iterator[_Change]:
+    """The rows of one registry root in ascending ``match_key`` order."""
+    old_rows, new_rows = _registry_side(old, pair.old), _registry_side(new, pair.new)
+    try:
+        for change in registry_changes(old_rows, new_rows):
+            yield _registry_change(pair, change)
+    finally:
+        old_rows.close()
+        new_rows.close()
 
 
 def _root_changes(pair: _RootPair, old: SnapshotReader, new: SnapshotReader) -> Iterator[_Change]:
@@ -466,7 +570,8 @@ def _write(connection: sqlite3.Connection, request: DiffRequest, inputs: _Inputs
     connection.executemany(_INSERT_ROOT, [_root_values(pair) for pair in inputs.pairs])
     batch = _Batch(connection, request.batch_rows)
     for pair in inputs.pairs:
-        for change in _root_changes(pair, inputs.old, inputs.new):
+        compare = _registry_changes if pair.is_registry else _root_changes
+        for change in compare(pair, inputs.old, inputs.new):
             batch.add(change)
     batch.flush()
     connection.commit()
@@ -504,14 +609,15 @@ def diff_snapshots(request: DiffRequest) -> DiffResult:
         that keeps files from a content compare, in :class:`~sysdelta.domain.enums.HashOption`
         order (see :func:`~sysdelta.domain.records.differing_hash_options`), then one ``UNPAIRED_ROOT``
         notice per label present in one snapshot only, in ascending label order, then one
-        ``ENTRY_ERRORS`` notice per snapshot that recorded entries it could not read, old before new.
+        ``ENTRY_ERRORS`` notice per snapshot that recorded entries it could not read, old before new,
+        then ``REGISTRY_UNREAD`` likewise for registry keys.
 
     Raises:
         StoreFormatError: An input is not a snapshot store (a diff file included) or holds an
             invalid row.
         SchemaVersionError: An input's schema version is not supported.
         RootMismatchError: A label is held case-insensitive in one snapshot and case-sensitive
-            in the other.
+            in the other, or holds files in one and a registry hive in the other.
         OutputExistsError: The output exists and ``request.force`` is not set.
         StoreAccessError: An input cannot be read, or the output is a directory, not a regular
             file, one of the inputs, or cannot be written.
@@ -533,6 +639,7 @@ def diff_snapshots(request: DiffRequest) -> DiffResult:
             options_notices
             + tuple(_unpaired_notice(pair) for pair in pairs if not pair.paired)
             + _entry_errors_notices(pairs)
+            + _registry_errors_notices(pairs)
         ),
     )
 

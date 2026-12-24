@@ -47,6 +47,9 @@ SNAPSHOT_COLUMNS: Final = (
     "hash_state",
     "content_hash",
     "error",
+    "value_name",
+    "value_type",
+    "data",
 )
 
 
@@ -357,6 +360,11 @@ DIFF_COLUMNS: Final = (
     "new_mtime_ns",
     "old_hash",
     "new_hash",
+    "value_name",
+    "old_type",
+    "new_type",
+    "old_data",
+    "new_data",
 )
 
 
