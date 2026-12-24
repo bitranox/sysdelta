@@ -33,6 +33,7 @@ import inspect
 import threading
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final, Generic, TypeVar
@@ -43,14 +44,27 @@ from ..domain.paths import safe_text
 from ..domain.records import SnapshotMeta, SnapshotOptions
 from .models import ContentPlan, Notice, RootSummary, SnapshotResult, WalkPlan
 from .ports import WALK_REPORT_KEYWORDS
+from .registry import store_registry
+from .tally import PathTally
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Iterator, Mapping, Sequence
     from concurrent.futures import Future
+    from contextlib import AbstractContextManager
 
     from ..domain.records import FileRecord, OwnEntry, RootInfo
-    from .models import SnapshotRequest, WalkedEntry
-    from .ports import CreateSnapshot, DescribeRoot, IsInsideRoot, MakeReadContent, SnapshotSink, WalkFiles
+    from ..domain.registry import RegistryItem
+    from .models import RootCounts, SnapshotRequest, WalkedEntry
+    from .ports import (
+        CreateSnapshot,
+        DescribeRoot,
+        IsInsideRoot,
+        MakeReadContent,
+        OpenRegistry,
+        RegistryReading,
+        SnapshotSink,
+        WalkFiles,
+    )
 
     #: A callback of one of the optional report keywords of a walker.
     _Report = Callable[[str], None] | Callable[[str, str], None] | Callable[[OwnEntry], None]
@@ -68,9 +82,6 @@ IN_FLIGHT_TEXT_MAX_BYTES: Final = BATCH_TEXT_MAX_BYTES
 _LINUX_ATIME_POLICY: Final = "o_noatime_where_permitted"
 _OTHER_ATIME_POLICY: Final = "not_guaranteed"
 _SIGNATURES_MESSAGE: Final = "signature status is not available from this source yet; it is recorded as not comparable"
-#: How many paths a notice that counts paths names: the directories not descended into
-#: (``MOUNTS_SKIPPED``) and the leftover partial files (``LEFTOVER_PARTIALS``).
-NAMED_EXAMPLES: Final = 3
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -85,6 +96,7 @@ class SnapshotPorts:
         create_snapshot: Starts the snapshot store.
         host_facts: Returns ``(host, os, os_release)`` of the machine taking the snapshot.
         is_inside_root: Tells whether the output's real location lies inside a root.
+        open_registry: Opens the registry a request names.
     """
 
     describe_root: DescribeRoot
@@ -93,6 +105,7 @@ class SnapshotPorts:
     create_snapshot: CreateSnapshot
     host_facts: Callable[[], tuple[str, str, str]]
     is_inside_root: IsInsideRoot
+    open_registry: OpenRegistry
 
 
 def _text_bytes(text: str | None) -> int:
@@ -225,41 +238,6 @@ class ReadWindow(Generic[_T]):
         return entry
 
 
-class PathTally:
-    """Counts paths a notice reports, keeping the first few.
-
-    Memory stays bounded whatever the number of paths (mount points, leftover partial files):
-    only :data:`NAMED_EXAMPLES` paths are kept.
-
-    Example:
-        >>> tally = PathTally()
-        >>> for path in ("/a", "/b", "/c", "/d"):
-        ...     tally.add(path)
-        >>> tally.count, tally.examples
-        (4, ('/a', '/b', '/c'))
-    """
-
-    def __init__(self) -> None:
-        """Start with nothing counted."""
-        self.count = 0
-        self._examples: list[str] = []
-
-    @property
-    def examples(self) -> tuple[str, ...]:
-        """The first paths reported, at most :data:`NAMED_EXAMPLES`."""
-        return tuple(self._examples)
-
-    def add(self, path: str) -> None:
-        """Count one path.
-
-        Args:
-            path: The path as the caller spells it.
-        """
-        self.count += 1
-        if len(self._examples) < NAMED_EXAMPLES:
-            self._examples.append(safe_text(path))
-
-
 def _boundary_notice(tally: PathTally, *, windows: bool) -> Notice:
     """The ``MOUNTS_SKIPPED`` notice: how many directories, the first few of them.
 
@@ -347,19 +325,40 @@ def _utc_now() -> str:
 
 
 def _describe_roots(request: SnapshotRequest, ports: SnapshotPorts) -> tuple[RootInfo, ...]:
-    """Describe every requested root; refuse two roots with one label."""
-    infos: list[RootInfo] = []
+    """Describe every requested file root; refuse two roots with one label."""
+    infos = tuple(
+        ports.describe_root(root.path, label=root.label, source_kind=root.source_kind, ignore_case=request.ignore_case)
+        for root in request.roots
+    )
+    _refuse_shared_labels(infos)
+    return infos
+
+
+def _refuse_shared_labels(infos: Sequence[RootInfo]) -> None:
     seen: set[str] = set()
-    for root in request.roots:
-        info = ports.describe_root(
-            root.path, label=root.label, source_kind=root.source_kind, ignore_case=request.ignore_case
-        )
+    for info in infos:
         if info.label in seen:
             msg = f"duplicate root label {info.label!r}: give each root its own label"
             raise DuplicateRootLabelError(msg)
         seen.add(info.label)
-        infos.append(info)
-    return tuple(infos)
+
+
+class _NoRegistry:
+    """The registry of a run that reads none."""
+
+    roots: tuple[RootInfo, ...] = ()
+    notices: tuple[Notice, ...] = ()
+
+    def walk(self, root: RootInfo) -> Iterator[RegistryItem]:
+        """No root to walk."""
+        del root
+        return iter(())
+
+
+def _open_registry(request: SnapshotRequest, ports: SnapshotPorts) -> AbstractContextManager[RegistryReading]:
+    if request.registry is None:
+        return nullcontext(_NoRegistry())
+    return ports.open_registry(request.registry)
 
 
 def _self_paths(request: SnapshotRequest, sink: SnapshotSink) -> tuple[str, str]:
@@ -525,15 +524,17 @@ def _notices(
     request: SnapshotRequest,
     summaries: Sequence[RootSummary],
     *,
+    registry: Sequence[Notice],
     boundaries: PathTally,
     leftovers: _LeftoverSearch,
     container: RootInfo | None,
 ) -> tuple[Notice, ...]:
-    """The run's warnings, in the pinned order, with ``LEFTOVER_PARTIALS`` after ``OUTPUT_INSIDE_ROOT``.
+    """The run's warnings: those of the *registry*, then the pinned order of the files.
 
-    *container* is the scanned root that holds the output, or None.
+    ``LEFTOVER_PARTIALS`` comes after ``OUTPUT_INSIDE_ROOT``. *summaries* are those of the file
+    roots, *container* is the scanned root that holds the output, or None.
     """
-    notices: list[Notice] = []
+    notices = list(registry)
     output = str(request.output)
     if container is not None:
         notices.append(
@@ -621,8 +622,17 @@ def _walk_all(walker: _RootWalker, infos: Sequence[RootInfo], *, workers: int) -
     return root_ids
 
 
+def _summaries(
+    root_ids: Sequence[int], infos: Sequence[RootInfo], counts: Mapping[int, RootCounts]
+) -> tuple[RootSummary, ...]:
+    return tuple(
+        RootSummary(info=info, entries=counts[root_id].entries, errors=counts[root_id].errors)
+        for root_id, info in zip(root_ids, infos, strict=True)
+    )
+
+
 def take_snapshot(request: SnapshotRequest, *, ports: SnapshotPorts) -> SnapshotResult:
-    """Take one snapshot of ``request.roots`` into ``request.output``.
+    """Take one snapshot of ``request.registry`` and ``request.roots`` into ``request.output``.
 
     Args:
         request: The output, roots, options and engine settings; every path already absolute.
@@ -633,6 +643,7 @@ def take_snapshot(request: SnapshotRequest, *, ports: SnapshotPorts) -> Snapshot
 
     Raises:
         DuplicateRootLabelError: Two roots have the same label; no file was created.
+        RegistrySourceError: The registry cannot be opened; no file was created.
         OutputExistsError: The output exists and ``request.force`` is not set; nothing was walked.
         StoreAccessError: The store cannot be created or written.
 
@@ -650,7 +661,8 @@ def take_snapshot(request: SnapshotRequest, *, ports: SnapshotPorts) -> Snapshot
         ...     return RootInfo(label=label, source_kind=source_kind, os_path=path, fs_type=None,
         ...                     case_insensitive=False, capabilities=frozenset())
         >>> ports = SnapshotPorts(describe_root=describe, walk_files=None, content_reader=None,
-        ...                       create_snapshot=None, host_facts=None, is_inside_root=None)
+        ...                       create_snapshot=None, host_facts=None, is_inside_root=None,
+        ...                       open_registry=None)
         >>> try:
         ...     take_snapshot(request, ports=ports)
         ... except DuplicateRootLabelError as exc:
@@ -658,9 +670,20 @@ def take_snapshot(request: SnapshotRequest, *, ports: SnapshotPorts) -> Snapshot
         duplicate root label 'x': give each root its own label
     """
     infos = _describe_roots(request, ports)
-    host, os_name, os_release = ports.host_facts()
-    facts = _RunFacts(host=host, os=os_name, os_release=os_release, started_utc=_utc_now())
-    sink = ports.create_snapshot(request.output, force=request.force)
+    with ExitStack() as opened:
+        reading = opened.enter_context(_open_registry(request, ports))
+        hives = tuple(reading.roots)
+        _refuse_shared_labels((*hives, *infos))
+        host, os_name, os_release = ports.host_facts()
+        facts = _RunFacts(host=host, os=os_name, os_release=os_release, started_utc=_utc_now())
+        sink = ports.create_snapshot(request.output, force=request.force)
+        try:
+            hive_ids, hive_notices = store_registry(reading, sink, max_rows=request.batch_rows)
+            # Reading the registry can put copies of hives on the disk: gone before the files are walked.
+            opened.close()
+        except BaseException:
+            sink.abort()
+            raise
     try:
         walker = _RootWalker(request, ports, sink=sink)
         root_ids = _walk_all(walker, infos, workers=request.hash_workers)
@@ -672,19 +695,17 @@ def take_snapshot(request: SnapshotRequest, *, ports: SnapshotPorts) -> Snapshot
     except BaseException:
         sink.abort()
         raise
-    summaries = tuple(
-        RootSummary(info=info, entries=counts[root_id].entries, errors=counts[root_id].errors)
-        for root_id, info in zip(root_ids, infos, strict=True)
-    )
+    summaries = _summaries(root_ids, infos, counts)
     return SnapshotResult(
         output=request.output,
-        roots=summaries,
+        roots=(*_summaries(hive_ids, hives, counts), *summaries),
         hash_algorithm=request.hash_algorithm,
         started_utc=facts.started_utc,
         finished_utc=finished_utc,
         notices=_notices(
             request,
             summaries,
+            registry=hive_notices,
             boundaries=walker.boundaries,
             leftovers=leftovers,
             container=container,
@@ -695,8 +716,6 @@ def take_snapshot(request: SnapshotRequest, *, ports: SnapshotPorts) -> Snapshot
 __all__ = [
     "BATCH_TEXT_MAX_BYTES",
     "IN_FLIGHT_TEXT_MAX_BYTES",
-    "NAMED_EXAMPLES",
-    "PathTally",
     "ReadWindow",
     "RecordBatch",
     "SnapshotPorts",

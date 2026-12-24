@@ -23,6 +23,7 @@ from sysdelta.adapters.cli.main import main
 from sysdelta.adapters.fs.content import ContentReader
 from sysdelta.adapters.fs.roots import absolute_path, describe_root, host_facts, is_inside_root
 from sysdelta.adapters.fs.walker import make_walker
+from sysdelta.adapters.registry.reading import open_registry
 from sysdelta.adapters.store.diff import diff_snapshots
 from sysdelta.adapters.store.snapshot import create_snapshot, open_snapshot
 from sysdelta.application.models import DiffRequest
@@ -696,6 +697,7 @@ def test_an_error_while_listing_a_directory_is_counted_and_the_run_succeeds(
         create_snapshot=create_snapshot,
         host_facts=host_facts,
         is_inside_root=is_inside_root,
+        open_registry=open_registry,
     )
     services = dataclasses.replace(build_testing(), take_snapshot=functools.partial(take_snapshot, ports=ports))
 
@@ -727,6 +729,7 @@ def test_a_directory_on_another_filesystem_is_kept_as_a_row_and_warned(
         create_snapshot=create_snapshot,
         host_facts=host_facts,
         is_inside_root=is_inside_root,
+        open_registry=open_registry,
     )
     services = dataclasses.replace(build_testing(), take_snapshot=functools.partial(take_snapshot, ports=ports))
 
@@ -847,6 +850,7 @@ def _services_walking_with(walker: WalkFiles) -> AppServices:
         create_snapshot=create_snapshot,
         host_facts=host_facts,
         is_inside_root=is_inside_root,
+        open_registry=open_registry,
     )
     return dataclasses.replace(build_testing(), take_snapshot=functools.partial(take_snapshot, ports=ports))
 

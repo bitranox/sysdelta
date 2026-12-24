@@ -65,14 +65,4 @@ def registry_cells(row: RegistryRow) -> RegistryCells:
     )
 
 
-def full_key_path(label: str, path: str) -> str:
-    r"""Return the full path of the key *path* of the root *label*.
-
-    Example:
-        >>> full_key_path("HKLM\\SOFTWARE", "Vendor\\App"), full_key_path("HKLM\\SOFTWARE", "")
-        ('HKLM\\SOFTWARE\\Vendor\\App', 'HKLM\\SOFTWARE')
-    """
-    return f"{label}\\{path}" if path else label
-
-
-__all__ = ["RegistryCells", "full_key_path", "registry_cells"]
+__all__ = ["RegistryCells", "registry_cells"]

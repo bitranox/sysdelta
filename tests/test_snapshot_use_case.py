@@ -2,20 +2,19 @@
 
 from __future__ import annotations
 
-import threading
 import time
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, cast
 
 import pytest
-from fs_walk_helpers import ignore_boundary, ignore_own_entry, ignore_self_path
+from fs_walk_helpers import ignore_boundary, ignore_self_path
+from snapshot_fakes import OUTPUT, FakeSink, Harness, snapshot_request
 
 from sysdelta.adapters.store.snapshot import create_snapshot, open_snapshot
 from sysdelta.application.models import (
     KEEP_TEXT_MAX_BYTES,
     ContentPlan,
-    RootCounts,
     RootRequest,
     SnapshotRequest,
     WalkedEntry,
@@ -29,210 +28,12 @@ from sysdelta.application.snapshot import (
     SnapshotPorts,
     take_snapshot,
 )
-from sysdelta.domain.enums import Capability, EntryKind, HashAlgorithm, NoticeCode, OwnRole, SourceKind
+from sysdelta.domain.enums import EntryKind, HashAlgorithm, NoticeCode, OwnRole, SourceKind
 from sysdelta.domain.errors import DuplicateRootLabelError, OutputExistsError
-from sysdelta.domain.records import FileRecord, OwnEntry, RootInfo, SnapshotMeta
+from sysdelta.domain.records import FileRecord, OwnEntry, RootInfo
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Mapping, Sequence
-
-    from sysdelta.application.ports import SnapshotSink
-    from sysdelta.domain.registry import RegistryItem
-
-OUTPUT = "/opt/out/snap.sdsnap"
-
-
-@dataclass
-class FakeSink:
-    """Counts what the use case writes and how it ends."""
-
-    produced: list[int]
-    partial_path: Path
-    batches: list[int] = field(default_factory=list[int])
-    roots: list[RootInfo] = field(default_factory=list[RootInfo])
-    written: int = 0
-    max_gap: int = 0
-    meta: SnapshotMeta | None = None
-    aborted: bool = False
-    records: list[FileRecord] = field(default_factory=list[FileRecord])
-    by_root: dict[int, list[FileRecord]] = field(default_factory=dict[int, list[FileRecord]])
-    leftovers: tuple[Path, ...] = ()
-    leftover_error: OSError | None = None
-    registry: list[tuple[int, tuple[RegistryItem, ...]]] = field(
-        default_factory=list["tuple[int, tuple[RegistryItem, ...]]"]
-    )
-    own: dict[int, tuple[OwnEntry, ...]] = field(default_factory=dict[int, "tuple[OwnEntry, ...]"])
-
-    def add_registry_items(self, root_id: int, items: Sequence[RegistryItem]) -> None:
-        self.registry.append((root_id, tuple(items)))
-
-    def add_own_entries(self, root_id: int, entries: Sequence[OwnEntry]) -> None:
-        self.own[root_id] = tuple(entries)
-
-    def leftover_partials(self) -> Iterator[Path]:
-        yield from self.leftovers
-        if self.leftover_error is not None:
-            raise self.leftover_error
-
-    def add_root(self, info: RootInfo) -> int:
-        self.roots.append(info)
-        self.by_root[len(self.roots)] = []
-        return len(self.roots)
-
-    def add_files(self, root_id: int, records: Sequence[FileRecord]) -> None:
-        self.by_root[root_id].extend(records)
-        self.max_gap = max(self.max_gap, self.produced[0] - self.written)
-        self.batches.append(len(records))
-        self.written += len(records)
-        self.records.extend(records)
-
-    def finish(self, meta: SnapshotMeta) -> Mapping[int, RootCounts]:
-        self.meta = meta
-        return {
-            root_id: RootCounts(
-                entries=len(self.by_root[root_id]),
-                errors=sum(record.error is not None for record in self.by_root[root_id]),
-            )
-            for root_id in range(1, len(self.roots) + 1)
-        }
-
-    def abort(self) -> None:
-        self.aborted = True
-
-
-@dataclass
-class Harness:
-    """The fakes behind every port, plus what they observed."""
-
-    records_per_root: int = 20
-    interrupt_after: int | None = None
-    fail_read: bool = False
-    create_error: Exception | None = None
-    text: str | None = None
-    errors_every: int = 0
-    size: int | None = 1
-    kind: EntryKind = EntryKind.FILE
-    boundaries: tuple[str, ...] = ()
-    #: Describe every root with the Windows capability, as ``describe_root`` does on Windows.
-    windows_roots: bool = False
-    inside_roots: tuple[str, ...] | None = None
-    inside_asked: list[tuple[str, str]] = field(default_factory=list[tuple[str, str]])
-    produced: list[int] = field(default_factory=lambda: [0])
-    created: list[tuple[Path, bool]] = field(default_factory=list[tuple[Path, bool]])
-    walked: list[WalkPlan] = field(default_factory=list[WalkPlan])
-    content_plans: list[ContentPlan] = field(default_factory=list[ContentPlan])
-    sink: FakeSink | None = None
-    lock: threading.Lock = field(default_factory=threading.Lock)
-    slow_read_seconds: float = 0.0
-    read_started: threading.Event = field(default_factory=threading.Event)
-    reads_given_up: int = 0
-    should_stop: Callable[[], bool] | None = None
-    leftovers: tuple[Path, ...] = ()
-    leftover_error: OSError | None = None
-    self_spellings: tuple[tuple[str, str], ...] = ()
-    #: The own entries the walk of each root path reports.
-    own_reports: dict[str, tuple[OwnEntry, ...]] = field(default_factory=dict[str, "tuple[OwnEntry, ...]"])
-
-    def describe_root(
-        self, path: str, *, label: str | None, source_kind: SourceKind, ignore_case: bool | None
-    ) -> RootInfo:
-        return RootInfo(
-            label=label if label is not None else path,
-            source_kind=source_kind,
-            os_path=path,
-            fs_type="fakefs",
-            case_insensitive=bool(ignore_case),
-            capabilities=frozenset({Capability.WIN_ATTRIBUTES}) if self.windows_roots else frozenset(),
-        )
-
-    def walk_files(
-        self,
-        root: RootInfo,
-        *,
-        plan: WalkPlan,
-        on_boundary: Callable[[str], None] = ignore_boundary,
-        on_self_path: Callable[[str, str], None] = ignore_self_path,
-        on_own_entry: Callable[[OwnEntry], None] = ignore_own_entry,
-    ) -> Iterator[WalkedEntry]:
-        self.walked.append(plan)
-        for own_entry in self.own_reports.get(root.os_path, ()):
-            on_own_entry(own_entry)
-        for boundary in self.boundaries:
-            on_boundary(f"{root.os_path}/{boundary}")
-        for skip_path, spelled in self.self_spellings:
-            on_self_path(skip_path, spelled)
-        for index in range(self.records_per_root):
-            if self.interrupt_after is not None and index == self.interrupt_after:
-                raise KeyboardInterrupt
-            self.produced[0] += 1
-            error = "PermissionError" if self.errors_every and index % self.errors_every == 0 else None
-            record = FileRecord(rel_path=f"f{index}", kind=self.kind, size=self.size, error=error)
-            yield WalkedEntry(os_path=f"{root.os_path}/f{index}", record=record, device=None)
-
-    def content_reader(self, *, should_stop: Callable[[], bool]) -> Callable[..., FileRecord]:
-        """The reader factory: keeps the run's stop check for :meth:`read_content`."""
-        self.should_stop = should_stop
-        return self.read_content
-
-    def _read_slowly(self) -> None:
-        """Stand for a large file: read until the stop check answers True or the time is up."""
-        self.read_started.set()
-        deadline = time.monotonic() + self.slow_read_seconds
-        while time.monotonic() < deadline:
-            if self.should_stop is not None and self.should_stop():
-                self.reads_given_up += 1
-                return
-            time.sleep(0.01)
-
-    def read_content(self, entry: WalkedEntry, *, plan: ContentPlan) -> FileRecord:
-        record = entry.record
-        with self.lock:
-            self.content_plans.append(plan)
-        if self.slow_read_seconds:
-            self._read_slowly()
-        if self.fail_read:
-            raise RuntimeError("worker failed")
-        if self.text is not None:
-            return FileRecord(rel_path=record.rel_path, kind=record.kind, size=record.size, text_content=self.text)
-        return record
-
-    def create_snapshot(self, output: Path, *, force: bool) -> SnapshotSink:
-        self.created.append((output, force))
-        if self.create_error is not None:
-            raise self.create_error
-        self.sink = FakeSink(
-            produced=self.produced,
-            partial_path=output.with_name(output.name + ".run1.partial"),
-            leftovers=self.leftovers,
-            leftover_error=self.leftover_error,
-        )
-        return self.sink
-
-    def host_facts(self) -> tuple[str, str, str]:
-        return ("host-a", "linux", "Linux-test")
-
-    def is_inside_root(self, path: str, root: RootInfo) -> bool:
-        """The roots named in ``inside_roots`` hold the output; by default a textual prefix rule."""
-        self.inside_asked.append((path, root.os_path))
-        if self.inside_roots is not None:
-            return root.os_path in self.inside_roots
-        return root.os_path == "/" or path.startswith(root.os_path + "/")
-
-    def ports(self) -> SnapshotPorts:
-        return SnapshotPorts(
-            describe_root=self.describe_root,
-            walk_files=self.walk_files,
-            content_reader=self.content_reader,
-            create_snapshot=self.create_snapshot,
-            host_facts=self.host_facts,
-            is_inside_root=self.is_inside_root,
-        )
-
-
-def _request(*roots: RootRequest, **options: object) -> SnapshotRequest:
-    root_requests = roots or (RootRequest(path="/opt/tree"),)
-    base = SnapshotRequest(output=cast("Path", PurePosixPath(OUTPUT)), roots=root_requests, tool_version="9.9.9")
-    return replace(base, **options)
+    from collections.abc import Callable, Iterator
 
 
 def _sink(harness: Harness) -> FakeSink:
@@ -244,7 +45,7 @@ def _sink(harness: Harness) -> FakeSink:
 def test_the_walker_is_consumed_lazily_with_bounded_in_flight_work() -> None:
     harness = Harness(records_per_root=5000)
 
-    take_snapshot(_request(hash_workers=2, batch_rows=50), ports=harness.ports())
+    take_snapshot(snapshot_request(hash_workers=2, batch_rows=50), ports=harness.ports())
 
     sink = _sink(harness)
     assert sink.written == 5000
@@ -255,7 +56,7 @@ def test_the_walker_is_consumed_lazily_with_bounded_in_flight_work() -> None:
 def test_batches_never_exceed_batch_rows() -> None:
     harness = Harness(records_per_root=1234)
 
-    take_snapshot(_request(hash_workers=3, batch_rows=100), ports=harness.ports())
+    take_snapshot(snapshot_request(hash_workers=3, batch_rows=100), ports=harness.ports())
 
     sink = _sink(harness)
     assert max(sink.batches) == 100
@@ -268,7 +69,7 @@ def test_an_interrupt_in_the_walk_aborts_and_propagates() -> None:
     harness = Harness(records_per_root=100, interrupt_after=10)
 
     with pytest.raises(KeyboardInterrupt):
-        take_snapshot(_request(), ports=harness.ports())
+        take_snapshot(snapshot_request(), ports=harness.ports())
 
     sink = _sink(harness)
     assert sink.aborted
@@ -280,7 +81,7 @@ def test_a_failure_in_a_worker_aborts_and_propagates() -> None:
     harness = Harness(fail_read=True)
 
     with pytest.raises(RuntimeError, match="worker failed"):
-        take_snapshot(_request(), ports=harness.ports())
+        take_snapshot(snapshot_request(), ports=harness.ports())
 
     sink = _sink(harness)
     assert sink.aborted
@@ -308,7 +109,7 @@ def test_an_interrupt_gives_up_a_read_in_flight_instead_of_waiting_for_its_end()
     ports = replace(harness.ports(), walk_files=walk)
     started = time.monotonic()
     with pytest.raises(KeyboardInterrupt):
-        take_snapshot(_request(), ports=ports)
+        take_snapshot(snapshot_request(), ports=ports)
     assert time.monotonic() - started < 5
     assert harness.reads_given_up == 1
     assert _sink(harness).aborted
@@ -320,7 +121,7 @@ def test_duplicate_labels_are_refused_before_any_file_is_created() -> None:
     roots = (RootRequest(path="/opt/a", label="data"), RootRequest(path="/opt/b", label="data"))
 
     with pytest.raises(DuplicateRootLabelError, match="data"):
-        take_snapshot(_request(*roots), ports=harness.ports())
+        take_snapshot(snapshot_request(*roots), ports=harness.ports())
 
     assert harness.created == []
 
@@ -330,7 +131,7 @@ def test_the_output_is_checked_before_any_root_is_walked() -> None:
     harness = Harness(create_error=OutputExistsError(f"{OUTPUT} exists"))
 
     with pytest.raises(OutputExistsError):
-        take_snapshot(_request(force=False), ports=harness.ports())
+        take_snapshot(snapshot_request(force=False), ports=harness.ports())
 
     assert harness.created == [(PurePosixPath(OUTPUT), False)]
     assert harness.walked == []
@@ -339,7 +140,7 @@ def test_the_output_is_checked_before_any_root_is_walked() -> None:
 @pytest.mark.os_agnostic
 def test_meta_carries_the_options_and_self_paths() -> None:
     harness = Harness()
-    request = _request(
+    request = snapshot_request(
         hash_algorithm=HashAlgorithm.XXH3,
         max_hash_size=1000,
         keep_text_under=500,
@@ -384,7 +185,7 @@ def test_meta_adds_the_spelling_a_walk_gave_the_output_once() -> None:
     inside = "/opt/tree/link/snap.sdsnap"
     spellings = ((OUTPUT, inside), (OUTPUT, OUTPUT), (partial, "/opt/tree/link/snap.sdsnap.run1.partial"))
     harness = Harness(records_per_root=1, self_spellings=spellings)
-    request = _request(RootRequest(path="/opt/tree", label="a"), RootRequest(path="/opt/tree2", label="b"))
+    request = snapshot_request(RootRequest(path="/opt/tree", label="a"), RootRequest(path="/opt/tree2", label="b"))
 
     take_snapshot(request, ports=harness.ports())
 
@@ -399,7 +200,9 @@ def test_the_own_entries_a_walk_reports_are_stored_per_root_each_once() -> None:
     file = OwnEntry(rel_path="out/snap.sdsnap", role=OwnRole.FILE)
     other = OwnEntry(rel_path="snap.sdsnap", role=OwnRole.FILE)
     harness = Harness(own_reports={"/opt/tree": (folder, file, folder, file), "/opt/tree2": (other,)})
-    request = _request(*(RootRequest(path=path, label=path) for path in ("/opt/tree", "/opt/tree2", "/opt/tree3")))
+    request = snapshot_request(
+        *(RootRequest(path=path, label=path) for path in ("/opt/tree", "/opt/tree2", "/opt/tree3"))
+    )
 
     take_snapshot(request, ports=harness.ports())
 
@@ -416,9 +219,10 @@ def test_atime_policy_is_not_guaranteed_off_linux() -> None:
         create_snapshot=harness.create_snapshot,
         host_facts=lambda: ("host-b", "win32", "Windows-11"),
         is_inside_root=harness.is_inside_root,
+        open_registry=harness.open_registry,
     )
 
-    take_snapshot(_request(), ports=ports)
+    take_snapshot(snapshot_request(), ports=ports)
 
     meta = _sink(harness).meta
     assert meta is not None
@@ -514,7 +318,7 @@ def test_one_leftover_partial_file_is_named_in_the_singular() -> None:
     leftover = cast("Path", PurePosixPath(OUTPUT + ".0123456789abcdef.partial"))
     harness = Harness(records_per_root=1, leftovers=(leftover,))
 
-    result = take_snapshot(_request(), ports=harness.ports())
+    result = take_snapshot(snapshot_request(), ports=harness.ports())
 
     assert [notice.code for notice in result.notices] == [NoticeCode.LEFTOVER_PARTIALS]
     assert result.notices[0].message == (
@@ -528,7 +332,7 @@ def test_one_leftover_partial_file_is_named_in_the_singular() -> None:
 def test_a_directory_that_cannot_be_searched_for_leftover_partials_is_reported() -> None:
     harness = Harness(records_per_root=1, leftover_error=PermissionError(13, "denied"))
 
-    result = take_snapshot(_request(), ports=harness.ports())
+    result = take_snapshot(snapshot_request(), ports=harness.ports())
 
     assert [notice.code for notice in result.notices] == [NoticeCode.LEFTOVER_PARTIALS]
     assert result.notices[0].message == (
@@ -543,7 +347,7 @@ def test_a_search_for_leftover_partials_cut_short_names_what_it_found_and_why_it
     leftover = cast("Path", PurePosixPath(OUTPUT + ".0123456789abcdef.partial"))
     harness = Harness(records_per_root=1, leftovers=(leftover,), leftover_error=OSError(5, "io"))
 
-    result = take_snapshot(_request(), ports=harness.ports())
+    result = take_snapshot(snapshot_request(), ports=harness.ports())
 
     assert [notice.code for notice in result.notices] == [NoticeCode.LEFTOVER_PARTIALS]
     assert result.notices[0].message.endswith(
@@ -555,7 +359,7 @@ def test_a_search_for_leftover_partials_cut_short_names_what_it_found_and_why_it
 def test_no_mount_notice_when_every_directory_was_descended_into() -> None:
     harness = Harness(records_per_root=3)
 
-    result = take_snapshot(_request(one_file_system=True), ports=harness.ports())
+    result = take_snapshot(snapshot_request(one_file_system=True), ports=harness.ports())
 
     assert NoticeCode.MOUNTS_SKIPPED not in [notice.code for notice in result.notices]
 
@@ -584,7 +388,7 @@ def test_each_root_is_summarised_in_request_order() -> None:
         RootRequest(path="/opt/a", label="a", source_kind=SourceKind.LIVE),
     )
 
-    result = take_snapshot(_request(*roots), ports=harness.ports())
+    result = take_snapshot(snapshot_request(*roots), ports=harness.ports())
 
     assert [summary.info.label for summary in result.roots] == ["b", "a"]
     assert result.roots[1].info.source_kind is SourceKind.LIVE
@@ -641,7 +445,7 @@ def test_the_default_text_budget_is_64_mib() -> None:
 def test_large_kept_text_is_written_before_the_row_count_is_reached() -> None:
     harness = Harness(records_per_root=10, text="x" * (BATCH_TEXT_MAX_BYTES // 4))
 
-    take_snapshot(_request(hash_workers=1, batch_rows=1000), ports=harness.ports())
+    take_snapshot(snapshot_request(hash_workers=1, batch_rows=1000), ports=harness.ports())
 
     assert _sink(harness).batches == [4, 4, 2]
 
@@ -652,7 +456,7 @@ def test_kept_text_in_flight_is_bounded_by_bytes_not_only_by_worker_count() -> N
     keep_under = KEEP_TEXT_MAX_BYTES
     harness = Harness(records_per_root=200, size=keep_under - 1)
 
-    take_snapshot(_request(hash_workers=8, batch_rows=1, keep_text_under=keep_under), ports=harness.ports())
+    take_snapshot(snapshot_request(hash_workers=8, batch_rows=1, keep_text_under=keep_under), ports=harness.ports())
 
     sink = _sink(harness)
     assert sink.written == 200
@@ -666,7 +470,7 @@ def test_records_without_a_size_reserve_the_most_text_the_reader_keeps() -> None
     keep_under = KEEP_TEXT_MAX_BYTES
     harness = Harness(records_per_root=200, size=None)
 
-    take_snapshot(_request(hash_workers=8, batch_rows=1, keep_text_under=keep_under), ports=harness.ports())
+    take_snapshot(snapshot_request(hash_workers=8, batch_rows=1, keep_text_under=keep_under), ports=harness.ports())
 
     sink = _sink(harness)
     assert sink.written == 200
@@ -681,7 +485,7 @@ def test_entries_the_reader_never_reads_reserve_no_text(kind: EntryKind) -> None
     keep_under = KEEP_TEXT_MAX_BYTES
     harness = Harness(records_per_root=200, size=None, kind=kind)
 
-    take_snapshot(_request(hash_workers=8, batch_rows=1, keep_text_under=keep_under), ports=harness.ports())
+    take_snapshot(snapshot_request(hash_workers=8, batch_rows=1, keep_text_under=keep_under), ports=harness.ports())
 
     sink = _sink(harness)
     assert sink.written == 200
@@ -694,7 +498,7 @@ def test_files_already_carrying_an_error_reserve_no_text() -> None:
     keep_under = KEEP_TEXT_MAX_BYTES
     harness = Harness(records_per_root=200, size=None, errors_every=1)
 
-    take_snapshot(_request(hash_workers=8, batch_rows=1, keep_text_under=keep_under), ports=harness.ports())
+    take_snapshot(snapshot_request(hash_workers=8, batch_rows=1, keep_text_under=keep_under), ports=harness.ports())
 
     sink = _sink(harness)
     assert sink.written == 200
@@ -705,7 +509,9 @@ def test_files_already_carrying_an_error_reserve_no_text() -> None:
 def test_files_too_large_to_keep_text_still_use_the_whole_window() -> None:
     harness = Harness(records_per_root=200, size=KEEP_TEXT_MAX_BYTES)
 
-    take_snapshot(_request(hash_workers=8, batch_rows=1, keep_text_under=KEEP_TEXT_MAX_BYTES), ports=harness.ports())
+    take_snapshot(
+        snapshot_request(hash_workers=8, batch_rows=1, keep_text_under=KEEP_TEXT_MAX_BYTES), ports=harness.ports()
+    )
 
     assert _sink(harness).max_gap > IN_FLIGHT_TEXT_MAX_BYTES // KEEP_TEXT_MAX_BYTES + 1
 
@@ -754,7 +560,7 @@ def test_a_walker_written_to_the_pinned_signature_is_called_without_the_report_k
         record = FileRecord(rel_path="only.txt", kind=EntryKind.FILE, size=1)
         yield WalkedEntry(os_path=f"{root.os_path}/only.txt", record=record, device=None)
 
-    result = take_snapshot(_request(), ports=replace(harness.ports(), walk_files=walk))
+    result = take_snapshot(snapshot_request(), ports=replace(harness.ports(), walk_files=walk))
 
     assert [record.rel_path for record in _sink(harness).records] == ["only.txt"]
     assert result.notices == ()
@@ -771,7 +577,7 @@ def test_a_walker_declaring_only_on_boundary_gets_only_that_keyword() -> None:
         on_boundary(f"{root.os_path}/mnt")
         return iter(())
 
-    result = take_snapshot(_request(), ports=replace(harness.ports(), walk_files=walk))
+    result = take_snapshot(snapshot_request(), ports=replace(harness.ports(), walk_files=walk))
 
     assert seen == ["called"]
     assert [notice.code for notice in result.notices] == [NoticeCode.MOUNTS_SKIPPED]
@@ -781,7 +587,7 @@ def test_a_walker_declaring_only_on_boundary_gets_only_that_keyword() -> None:
 def test_on_a_windows_root_mounts_skipped_also_names_reparse_points() -> None:
     harness = Harness(boundaries=("vol", "junction"), windows_roots=True)
 
-    result = take_snapshot(_request(), ports=harness.ports())
+    result = take_snapshot(snapshot_request(), ports=harness.ports())
 
     assert [notice.code for notice in result.notices] == [NoticeCode.MOUNTS_SKIPPED]
     assert result.notices[0].message == (
@@ -815,7 +621,7 @@ def test_the_counts_of_a_name_listed_twice_are_those_of_the_store(
     output = tmp_path / "s.sdsnap"
     ports = replace(Harness().ports(), walk_files=listed_twice, create_snapshot=create_snapshot)
 
-    result = take_snapshot(replace(_request(), output=output), ports=ports)
+    result = take_snapshot(replace(snapshot_request(), output=output), ports=ports)
 
     with open_snapshot(output) as reader:
         (stored,) = reader.roots()

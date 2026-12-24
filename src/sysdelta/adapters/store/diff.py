@@ -33,10 +33,11 @@ from ...domain.errors import RootMismatchError
 from ...domain.pairing import RenamedFolders, pair_entries
 from ...domain.paths import display_path, is_filesystem_root, path_below_root, safe_text
 from ...domain.records import differing_entry_set_options, differing_hash_options, fits_signed_64, hashes_comparable
+from ...domain.registry import full_key_path
 from ...domain.registry_changes import registry_changes
 from ...domain.volatile import is_volatile
 from .connection import bindable, create_store, prepare_output, refuse_output_among, store_error, write_via_partial
-from .registry_cells import full_key_path, registry_cells
+from .registry_cells import registry_cells
 from .snapshot import open_snapshot
 
 if TYPE_CHECKING:

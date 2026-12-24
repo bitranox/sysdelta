@@ -30,6 +30,7 @@ from ..adapters.memory import (
     get_default_config_path_in_memory,
     init_logging_in_memory,
 )
+from ..adapters.registry.reading import open_registry
 from ..adapters.store.diff import diff_snapshots
 from ..adapters.store.export import export_store
 from ..adapters.store.snapshot import create_snapshot
@@ -97,6 +98,7 @@ def _snapshot_use_case() -> TakeSnapshot:
         create_snapshot=create_snapshot,
         host_facts=host_facts,
         is_inside_root=is_inside_root,
+        open_registry=open_registry,
     )
     return functools.partial(take_snapshot, ports=ports)
 

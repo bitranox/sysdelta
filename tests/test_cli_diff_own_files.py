@@ -26,6 +26,7 @@ from sysdelta.adapters import cli as cli_mod
 from sysdelta.adapters.fs.content import ContentReader
 from sysdelta.adapters.fs.roots import describe_root, host_facts, is_inside_root
 from sysdelta.adapters.fs.walker import make_walker
+from sysdelta.adapters.registry.reading import open_registry
 from sysdelta.adapters.store.snapshot import create_snapshot
 from sysdelta.application.snapshot import SnapshotPorts, take_snapshot
 from sysdelta.composition import build_testing
@@ -183,6 +184,7 @@ def _services(walk_files: ReportingWalkFiles) -> AppServices:
         create_snapshot=create_snapshot,
         host_facts=host_facts,
         is_inside_root=is_inside_root,
+        open_registry=open_registry,
     )
     return dataclasses.replace(build_testing(), take_snapshot=functools.partial(take_snapshot, ports=ports))
 

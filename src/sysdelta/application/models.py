@@ -275,6 +275,7 @@ class SnapshotRequest:
         hash_workers: Threads reading file content.
         batch_rows: The most entries written in one batch.
         read_chunk_bytes: How many bytes one read takes.
+        registry: The registry to read, before the files; None reads none. With one, *roots* may be empty.
     """
 
     output: Path
@@ -292,6 +293,7 @@ class SnapshotRequest:
     hash_workers: int = 4
     batch_rows: int = 1000
     read_chunk_bytes: int = 1048576
+    registry: RegistryRequest | None = None
 
 
 class RootCounts(NamedTuple):

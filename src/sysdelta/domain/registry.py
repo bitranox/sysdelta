@@ -157,6 +157,16 @@ def join_key_path(parent: str, name: str) -> str:
     return f"{parent}\\{own}" if parent else own
 
 
+def full_key_path(label: str, path: str) -> str:
+    r"""Return the full path of the key *path* of the root *label*.
+
+    Example:
+        >>> full_key_path("HKLM\\SOFTWARE", "Vendor\\App"), full_key_path("HKLM\\SOFTWARE", "")
+        ('HKLM\\SOFTWARE\\Vendor\\App', 'HKLM\\SOFTWARE')
+    """
+    return f"{label}\\{path}" if path else label
+
+
 def _upper(text: str) -> str:
     """Return *text* in upper case, one letter for one letter, as Windows compares names."""
     if text.isascii():
@@ -365,6 +375,7 @@ __all__ = [
     "classify_value_pair",
     "data_text",
     "filetime_ns",
+    "full_key_path",
     "join_key_path",
     "registry_match_key",
     "safe_name",

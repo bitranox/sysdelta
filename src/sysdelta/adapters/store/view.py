@@ -34,9 +34,10 @@ from ...domain.classify import summarise
 from ...domain.enums import DiffCategory, EntryKind, HashState, RegistryEntryKind, StoreKind
 from ...domain.errors import StoreFormatError
 from ...domain.paths import display_path
+from ...domain.registry import full_key_path
 from .connection import fetched_rows, open_reader, read_identity, schema_error, store_error
 from .diff import DIFF_APPLICATION_ID, DIFF_SCHEMA_VERSION
-from .registry_cells import full_key_path, registry_cells
+from .registry_cells import registry_cells
 from .snapshot import SNAPSHOT_APPLICATION_ID, open_snapshot
 
 if TYPE_CHECKING:
