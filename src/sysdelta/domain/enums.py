@@ -122,6 +122,8 @@ class SourceKind(StrEnum):
     Attributes:
         LIVE: The running system the tool executes on.
         PATH: A directory tree named by path (for example a mounted image).
+        REGISTRY: One hive of the running Windows registry.
+        HIVE: A registry hive file.
 
     Example:
         >>> SourceKind.LIVE.value
@@ -130,6 +132,34 @@ class SourceKind(StrEnum):
 
     LIVE = "live"
     PATH = "path"
+    REGISTRY = "registry"
+    HIVE = "hive"
+
+    @property
+    def is_registry(self) -> bool:
+        """Whether the root holds registry keys and values instead of files.
+
+        Example:
+            >>> SourceKind.HIVE.is_registry, SourceKind.PATH.is_registry
+            (True, False)
+        """
+        return self in (SourceKind.REGISTRY, SourceKind.HIVE)
+
+
+class RegistryEntryKind(StrEnum):
+    """Kind of a registry entry, shown in the same column as an :class:`EntryKind`.
+
+    Attributes:
+        KEY: A registry key.
+        VALUE: A value of a key.
+
+    Example:
+        >>> str(RegistryEntryKind.VALUE)
+        'value'
+    """
+
+    KEY = "key"
+    VALUE = "value"
 
 
 class Capability(StrEnum):
@@ -320,6 +350,11 @@ class NoticeCode(StrEnum):
             (a :class:`HashOption`).
         LEFTOVER_PARTIALS: Partial files of the output from other runs lie beside it (a run that
             stopped, or one still writing), or its directory could not be searched for them.
+        REGISTRY_UNREAD: Some registry keys could not be read; what lies below them is not recorded.
+        HIVE_NOT_RECOVERED: The last write to a hive file did not finish, so it can lack its newest changes.
+        HIVE_DAMAGED: A hive file holds damaged records, which were left out.
+        HIVE_MISSING: A hive a Windows folder should hold is missing or cannot be read.
+        PROTECTED_HIVES: The snapshot holds the SAM and SECURITY hives, account password hashes included.
 
     Example:
         >>> NoticeCode.ENTRY_ERRORS.value
@@ -333,6 +368,11 @@ class NoticeCode(StrEnum):
     MOUNTS_SKIPPED = "mounts_skipped"
     OPTIONS_DIFFER = "options_differ"
     LEFTOVER_PARTIALS = "leftover_partials"
+    REGISTRY_UNREAD = "registry_unread"
+    HIVE_NOT_RECOVERED = "hive_not_recovered"
+    HIVE_DAMAGED = "hive_damaged"
+    HIVE_MISSING = "hive_missing"
+    PROTECTED_HIVES = "protected_hives"
 
 
 class OwnRole(StrEnum):
@@ -366,6 +406,7 @@ __all__ = [
     "NoticeCode",
     "OutputFormat",
     "OwnRole",
+    "RegistryEntryKind",
     "SourceKind",
     "StoreKind",
 ]
