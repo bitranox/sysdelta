@@ -115,10 +115,12 @@ def _profile_folders(root: Path, names: tuple[str, ...]) -> list[Path]:
     if parent is None:
         return []
     try:
-        return sorted(folder for folder in parent.iterdir() if folder.is_dir() and not _is_link(folder))
+        folders = [folder for folder in parent.iterdir() if folder.is_dir() and not _is_link(folder)]
     except OSError as exc:
         msg = f"cannot read {printable(str(parent))}: {exc.strerror}"
         raise _UnusableError(msg) from exc
+    # By name: Windows orders paths without regard to case, and the hives must come in one order everywhere.
+    return sorted(folders, key=lambda folder: folder.name)
 
 
 def _user_hives(root: Path, names: tuple[str, ...], sids: Mapping[str, str]) -> Iterator[FoundHive]:
