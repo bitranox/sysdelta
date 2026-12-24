@@ -10,8 +10,8 @@ from sysdelta.domain.registry_changes import RegistryRow, registry_changes, row_
 pytestmark = pytest.mark.os_agnostic
 
 
-def _key(path: str, *, last_write: int | None = 1, unread: bool = False) -> RegistryRow:
-    error = "denied" if unread else None
+def _key(path: str, *, last_write: int | None = 1, unread: bool = False, damaged: bool = False) -> RegistryRow:
+    error = "denied" if unread else "damaged" if damaged else None
     record = RegistryKeyRecord(key_no=0, path=path, last_write=last_write, error=error, unread=unread)
     return RegistryRow(path=path, record=record)
 
@@ -71,6 +71,32 @@ def test_nothing_below_a_key_that_could_not_be_read_is_reported() -> None:
     new = [_key("A", last_write=None, unread=True)]
     assert _changes(old, new) == ["metadata A", "deleted A b", "deleted Ab"]
     assert _changes(new, old) == ["metadata A", "added A b", "added Ab"]
+
+
+def test_an_entry_lost_to_damage_is_not_reported_as_deleted_or_added() -> None:
+    whole = [_key("A"), _value("A", "x"), _value("A", "y"), _key("A\\B"), _value("A\\B", "z"), _key("C")]
+    damaged = [_key("A", damaged=True), _value("A", "x"), _key("C")]
+    assert _changes(whole, damaged) == ["metadata A"]
+    assert _changes(damaged, whole) == ["metadata A"]
+
+
+def test_what_both_sides_read_below_a_damaged_key_is_still_compared() -> None:
+    old = [_key("A"), _value("A", "x"), _key("A\\B"), _value("A\\B", "z")]
+    new = [_key("A", damaged=True, last_write=2), _value("A", "x", b"b"), _key("A\\B"), _value("A\\B", "z", b"b")]
+    assert _changes(old, new) == ["metadata A", "modified A 'x'", "silent A\\B 'z'"]
+
+
+def test_an_entry_missing_on_the_side_that_was_read_whole_is_reported() -> None:
+    damaged = [_key("A", damaged=True), _value("A", "x"), _key("A\\B"), _value("A\\B", "z")]
+    whole = [_key("A")]
+    assert _changes(damaged, whole) == ["metadata A", "deleted A 'x'", "deleted A\\B", "deleted A\\B 'z'"]
+    assert _changes(whole, damaged) == ["metadata A", "added A 'x'", "added A\\B", "added A\\B 'z'"]
+
+
+def test_a_damaged_key_below_another_does_not_end_what_is_unknown() -> None:
+    old = [_key("A"), _key("A\\B"), _key("A\\C"), _key("D")]
+    new = [_key("A", damaged=True), _key("A\\B", damaged=True)]
+    assert _changes(old, new) == ["metadata A", "metadata A\\B", "deleted D"]
 
 
 def test_everything_is_unknown_when_the_root_key_could_not_be_read() -> None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import json
+import tracemalloc
 from typing import TYPE_CHECKING
 
 import pytest
@@ -212,28 +213,107 @@ BAM = "ControlSet001\\Services\\bam\\State\\UserSettings"
 PYTHON = "C:\\Tools\\python.exe"
 
 
-@pytest.mark.parametrize("recorded_in", ["old", "new"])
-def test_the_last_run_time_of_the_program_that_took_a_snapshot_is_self(tmp_path: Path, recorded_in: str) -> None:
-    """Windows notes it once the program ran, so either snapshot can be the one that names the program."""
-    names = ("\\Device\\HarddiskVolume3\\tools\\Python.exe", "\\Device\\HarddiskVolume3\\Tools\\other.exe")
+OWN_NAME = "\\Device\\HarddiskVolume3\\tools\\Python.exe"
+OTHER_NAME = "\\Device\\HarddiskVolume3\\Tools\\other.exe"
 
-    def items(data: bytes, last_write: int) -> list[RegistryItem]:
-        return [key(0, f"{BAM}\\S-1-5-18", last_write=last_write), *(value(0, name, data) for name in names)]
 
-    paths = {
-        side: write_registry_snapshot(
+def _own_trace_rows(
+    tmp_path: Path,
+    *,
+    label: str = "HKLM\\SYSTEM",
+    kinds: tuple[SourceKind, SourceKind] = (SourceKind.REGISTRY, SourceKind.REGISTRY),
+    hosts: tuple[str, str] = ("h", "h"),
+    recorded_in: tuple[bool, bool] = (True, True),
+    new_write: int = 2,
+    old_type: int = 3,
+) -> tuple[list[tuple[object, ...]], DiffResult]:
+    """Compare two snapshots in which the last run time of sysdelta's program and of another one differ."""
+    paths: list[Path] = []
+    for side in (0, 1):
+        items = [key(0, f"{BAM}\\S-1-5-18", last_write=(1, new_write)[side])]
+        data = bytes([side]) * 24
+        reg_type = (old_type, 3)[side]
+        path = write_registry_snapshot(
             tmp_path / f"{side}.sdsnap",
-            {"HKLM\\SYSTEM": items(side.encode(), number)},
-            self_programs=(PYTHON,) if side == recorded_in else (),
+            {label: [*items, *(value(0, name, data, reg_type=reg_type) for name in (OWN_NAME, OTHER_NAME))]},
+            source_kind=kinds[side],
+            self_programs=(PYTHON,) if recorded_in[side] else (),
+            host=hosts[side],
         )
-        for number, side in enumerate(("old", "new"), start=1)
-    }
+        paths.append(path)
     output = tmp_path / "out.sddiff"
-    result = diff_snapshots(DiffRequest(old=paths["old"], new=paths["new"], output=output, tool_version="1"))
-    everything = RowQuery(include=frozenset(IncludeGroup))
-    assert [_cells(row, "value_name", "category") for row in _rows(output, everything)] == [
-        (None, "metadata"),
-        (names[1], "modified"),
-        (names[0], "self"),
-    ]
+    result = diff_snapshots(DiffRequest(old=paths[0], new=paths[1], output=output, tool_version="1"))
+    rows = _rows(output, RowQuery(include=frozenset(IncludeGroup)))
+    return [_cells(row, "value_name", "category") for row in rows if row["value_name"] is not None], result
+
+
+@pytest.mark.parametrize("recorded_in", [(True, False), (False, True)])
+def test_the_last_run_time_of_the_program_that_took_a_snapshot_is_self(
+    tmp_path: Path, recorded_in: tuple[bool, bool]
+) -> None:
+    """Windows notes it once the program ran, so either snapshot can be the one that names the program."""
+    rows, result = _own_trace_rows(tmp_path, recorded_in=recorded_in)
+    assert rows == [(OTHER_NAME, "modified"), (OWN_NAME, "self")]
     assert result.tally[DiffCategory.SELF, False, False] == 1
+
+
+def test_the_first_run_of_the_program_is_self(tmp_path: Path) -> None:
+    """Windows makes the value when it notes a program for the first time."""
+    name = OWN_NAME
+    paths = [
+        write_registry_snapshot(
+            tmp_path / f"{side}.sdsnap",
+            {"HKLM\\SYSTEM": [key(0, f"{BAM}\\S-1-5-18", last_write=side + 1), *([value(0, name, b"1" * 24)] * side)]},
+            source_kind=SourceKind.REGISTRY,
+            self_programs=(PYTHON,),
+        )
+        for side in (0, 1)
+    ]
+    output = tmp_path / "out.sddiff"
+    diff_snapshots(DiffRequest(old=paths[0], new=paths[1], output=output, tool_version="1"))
+    rows = _rows(output, RowQuery(include=frozenset(IncludeGroup)))
+    assert [row["category"] for row in rows if row["value_name"] == name] == ["self"]
+
+
+@pytest.mark.parametrize("kinds", [(SourceKind.HIVE, SourceKind.REGISTRY), (SourceKind.REGISTRY, SourceKind.HIVE)])
+def test_a_hive_file_holds_no_trace_of_the_run(tmp_path: Path, kinds: tuple[SourceKind, SourceKind]) -> None:
+    rows, _ = _own_trace_rows(tmp_path, kinds=kinds)
+    assert rows == [(OTHER_NAME, "modified"), (OWN_NAME, "modified")]
+
+
+def test_another_machine_holds_no_trace_of_the_run(tmp_path: Path) -> None:
+    rows, _ = _own_trace_rows(tmp_path, hosts=("h", "other"))
+    assert rows == [(OTHER_NAME, "modified"), (OWN_NAME, "modified")]
+
+
+def test_another_hive_holds_no_trace_of_the_run(tmp_path: Path) -> None:
+    rows, _ = _own_trace_rows(tmp_path, label=SOFTWARE)
+    assert rows == [(OTHER_NAME, "modified"), (OWN_NAME, "modified")]
+
+
+def test_a_silent_change_is_never_self(tmp_path: Path) -> None:
+    rows, _ = _own_trace_rows(tmp_path, new_write=1)
+    assert rows == [(OTHER_NAME, "silent"), (OWN_NAME, "silent")]
+
+
+def test_a_changed_type_is_never_self(tmp_path: Path) -> None:
+    rows, _ = _own_trace_rows(tmp_path, old_type=1)
+    assert OWN_NAME in {name for name, category in rows if category != "self"}
+
+
+def test_large_changed_values_are_not_all_held_before_they_are_written(tmp_path: Path) -> None:
+    """Forty changed values of 1 MiB are 160 MiB of text; a batch by rows alone would hold them all."""
+    size = 1024 * 1024
+    for side in (0, 1):
+        items = [key(0, ""), *(value(0, f"v{number:02d}", bytes([side]) * size) for number in range(40))]
+        write_registry_snapshot(tmp_path / f"{side}.sdsnap", {SOFTWARE: items})
+    request = DiffRequest(
+        old=tmp_path / "0.sdsnap", new=tmp_path / "1.sdsnap", output=tmp_path / "out.sddiff", tool_version="1"
+    )
+    tracemalloc.start()
+    try:
+        diff_snapshots(request)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 64 * size

@@ -6,6 +6,7 @@ import hashlib
 from typing import TYPE_CHECKING
 
 import pytest
+from changing_key import ChangingKey
 from hive_builder import HiveBuilder, K, V
 from lib_registry import RegistryKeyAccessDeniedError, RegistryKeyNotFoundError, open_hive
 
@@ -127,6 +128,29 @@ class _Guarded:
 
     def close(self) -> None:
         self._opened.remove(self._name)
+
+
+@pytest.mark.parametrize("after", [["B", "C", "D"], ["0", "A", "B", "C", "D"]])
+def test_a_sibling_that_comes_or_goes_moves_no_other_key_out_of_the_walk(after: list[str]) -> None:
+    names = ["A", "B", "C", "D"]
+
+    def change() -> None:
+        names[:] = after
+
+    changes: dict[str, Callable[[], None]] = {"\\B": change}
+    walk = RegistryWalk(keep_data_max_bytes=100, names_first=True)
+    lines = _lines(walk.items(lambda: ChangingKey({"": names}, "", changes)))
+    assert [line.split("'")[1] for line in lines] == ["", "A", "B", "C", "D"]
+    assert changes == {}
+
+
+def test_a_listing_that_breaks_off_keeps_the_subkeys_it_gave(tmp_path: Path) -> None:
+    opened: list[str] = []
+    with open_hive(_hive(tmp_path, TREE)) as hive:
+        walk = RegistryWalk(keep_data_max_bytes=100, names_first=True)
+        lines = _lines(walk.items(lambda: _Guarded(hive.root, {"subkeys ": DENIED}, opened)))
+    assert lines[-2:] == ["3 key 'B' @0", "0 failure RegistryKeyAccessDeniedError unread=True"]
+    assert opened == []
 
 
 DENIED = RegistryKeyAccessDeniedError("denied")

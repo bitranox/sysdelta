@@ -17,8 +17,8 @@ NAME = "\\Device\\HarddiskVolume3\\Tools\\python.exe"
 PROGRAMS = ("C:\\Tools\\python.exe",)
 
 
-def _value(name: str = NAME) -> RegistryValueRecord:
-    return RegistryValueRecord(key_no=0, name=name, reg_type=3, size=0, data=b"", data_hash=b"")
+def _value(name: str = NAME, *, reg_type: int = 3, size: int = 24) -> RegistryValueRecord:
+    return RegistryValueRecord(key_no=0, name=name, reg_type=reg_type, size=size, data=None, data_hash=b"")
 
 
 @pytest.mark.os_agnostic
@@ -50,6 +50,12 @@ def test_the_last_run_time_of_an_own_program_is_a_trace(name: str, key_path: str
 )
 def test_another_program_name_or_key_is_not_a_trace(name: str, key_path: str) -> None:
     assert not is_own_trace(_value(name), key_path=key_path, programs=PROGRAMS)
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(("reg_type", "size"), [(1, 24), (3, 23), (3, 25), (3, 0)])
+def test_a_value_unlike_the_one_windows_writes_is_not_a_trace(reg_type: int, size: int) -> None:
+    assert not is_own_trace(_value(reg_type=reg_type, size=size), key_path=KEY, programs=PROGRAMS)
 
 
 @pytest.mark.os_agnostic

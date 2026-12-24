@@ -159,9 +159,10 @@ def cli_show(
 ) -> None:
     """List the rows of FILE, a snapshot or a diff, one line per row.
 
-    A diff hides noise (access time only), volatile (cache and temp areas) and self (the
-    tool's own files) unless --include shows them; --category and --include apply to a diff
-    only. --path matches the full path, with * crossing directories. The last line counts the
+    A diff hides noise (only an access time, or only the last write of a registry key), volatile
+    (cache and temp areas) and self (sysdelta's own files and the last run time Windows keeps of
+    the program that ran it) unless --include shows them; --category and --include apply to a
+    diff only. --path matches the full path, with * crossing directories. The last line counts the
     rows shown and the rows that pass the filters. Exit codes: 0 listed, 1 the file is not a
     readable sysdelta store, 2 a usage error.
 

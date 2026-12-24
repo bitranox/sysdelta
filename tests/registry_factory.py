@@ -37,6 +37,7 @@ def write_registry_snapshot(
     *,
     source_kind: SourceKind = SourceKind.HIVE,
     self_programs: tuple[str, ...] = (),
+    host: str = "h",
 ) -> Path:
     """Write a snapshot whose roots are registry hives, by label."""
     writer = create_snapshot(path, force=False)
@@ -55,7 +56,7 @@ def write_registry_snapshot(
     writer.finish(
         SnapshotMeta(
             tool_version="1",
-            host="h",
+            host=host,
             os="linux",
             os_release="1",
             started_utc="a",

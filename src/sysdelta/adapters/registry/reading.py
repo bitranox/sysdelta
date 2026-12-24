@@ -127,7 +127,7 @@ class _Reading:
     def walk(self, root: RootInfo) -> Iterator[RegistryItem]:
         source = self._sources[root.label]
         if isinstance(source, _LiveRoot):
-            walk = RegistryWalk(keep_data_max_bytes=self._keep, with_subkeys=source.with_subkeys)
+            walk = RegistryWalk(keep_data_max_bytes=self._keep, with_subkeys=source.with_subkeys, names_first=True)
             return walk.items(source.open_start)
         return self._walk_hive(source.info)
 
@@ -213,7 +213,12 @@ def _add_named_hive(reading: _Reading, hive: HiveRequest) -> None:
 
 
 def _add_windows_root(reading: _Reading, windows_root: str) -> None:
-    """Add every hive of a Windows folder; one that is missing or unreadable is a warning."""
+    """Add every hive of a Windows folder; one that is missing or unreadable is a warning.
+
+    Raises:
+        RegistrySourceError: No hive of the folder can be read.
+    """
+    before = len(reading.roots)
     for hive in find_hives(windows_root):
         if hive.path is None:
             reading.warn(NoticeCode.HIVE_MISSING, f"{hive.label}: no hive read: {hive.problem}")
@@ -222,6 +227,9 @@ def _add_windows_root(reading: _Reading, windows_root: str) -> None:
             reading.add_hive(hive.label, str(hive.path))
         except (*READ_ERRORS, RegistrySourceError) as exc:
             reading.warn(NoticeCode.HIVE_MISSING, f"{hive.label}: cannot read {printable(str(hive.path))}: {exc}")
+    if len(reading.roots) == before:
+        msg = f"no hive could be read in {printable(windows_root)}: {reading.notices[-1].message}"
+        raise RegistrySourceError(msg)
 
 
 @contextmanager
@@ -243,7 +251,7 @@ def open_registry(
 
     Raises:
         RegistrySourceError: This is not Windows, a named hive file cannot be read, a Windows folder
-            holds no Windows, or the protected hives cannot be saved.
+            holds no Windows or no readable hive, or the protected hives cannot be saved.
     """
     reading = _Reading(keep_data_max_bytes=request.keep_data_max_bytes)
     if not request.live:

@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 import pytest
+from changing_key import ChangingKey
 from hive_builder import HiveBuilder, K, V
 from lib_registry import open_hive
 
@@ -18,7 +19,7 @@ from sysdelta.domain.errors import RegistrySourceError
 from sysdelta.domain.registry import RegistryKeyFailure, RegistryKeyRecord, RegistryValueRecord
 
 if TYPE_CHECKING:
-    from collections.abc import Generator, Mapping
+    from collections.abc import Callable, Generator, Mapping
     from pathlib import Path
 
     from sysdelta.adapters.registry.walk import ReadableKey
@@ -163,6 +164,17 @@ def test_a_missing_or_broken_hive_of_a_windows_folder_is_a_warning(tmp_path: Pat
     assert not {"HKLM\\SAM", "HKLM\\SECURITY", "HKLM\\SOFTWARE"} & set(labels)
 
 
+def test_a_windows_folder_without_one_readable_hive_is_refused(tmp_path: Path) -> None:
+    config = tmp_path / "Windows" / "System32" / "config"
+    config.mkdir(parents=True)
+    (config / "SOFTWARE").write_bytes(b"broken")
+    with (
+        pytest.raises(RegistrySourceError, match="no hive could be read"),
+        open_registry(RegistryRequest(windows_root=str(tmp_path))),
+    ):
+        pass
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="making a symlink needs a right there")
 @pytest.mark.parametrize(
     ("link", "label"),
@@ -273,6 +285,17 @@ def test_the_running_registry_has_one_root_per_hive_and_no_link(tmp_path: Path) 
             f"HKU\\{SID}_Classes": [""],
         }
         assert reading.notices == ()
+
+
+def test_a_key_deleted_during_the_reading_hides_no_other_key() -> None:
+    subkeys = ["A", "B", "C"]
+    trees = {"HKLM": {"": ["SOFTWARE"], "\\SOFTWARE": subkeys}, "HKU": {"": list[str]()}}
+    changes: dict[str, Callable[[], None]] = {"\\SOFTWARE\\A": lambda: subkeys.remove("A")}
+    with open_registry(
+        RegistryRequest(live=True), open_live_key=lambda top: ChangingKey(trees[top], "", changes)
+    ) as reading:
+        assert _keys(reading)["HKLM\\SOFTWARE"] == ["", "A", "B", "C"]
+    assert subkeys == ["B", "C"]
 
 
 def test_protected_hives_are_read_from_their_copies(tmp_path: Path) -> None:

@@ -166,9 +166,10 @@ def cli_diff(
 ) -> None:
     """Compare snapshot OLD with snapshot NEW and write every difference to a diff file.
 
-    The summary counts the changes per category; noise (access time only), volatile (cache
-    and temp areas) and self (the tool's own files) are counted apart unless --include shows
-    them. Exit codes: 0 written, 1 the diff could not be written, 2 a usage error, 78 an
+    The summary counts the changes per category; noise (only an access time, or only
+    the last write of a registry key), volatile (cache and temp areas) and self (sysdelta's own
+    files and the last run time Windows keeps of the program that ran it) are counted apart
+    unless --include shows them. Exit codes: 0 written, 1 the diff could not be written, 2 a usage error, 78 an
     invalid configuration.
 
     \f

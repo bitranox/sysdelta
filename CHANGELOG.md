@@ -29,7 +29,9 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   (`old_type`, `new_type`, `old_data`, `new_data` in a diff). `--protected-hives` includes all of
   SAM and SECURITY, account password hashes among them. A hive whose last write did not finish
   gives a warning, because its newest changes may be missing. Windows notes when a program last ran;
-  that note about the Python program running sysdelta is in the category `self`.
+  that note about the Python program running sysdelta is in the category `self` when both snapshots
+  read the running registry of one computer. What a snapshot lacks in or below a key it could not read
+  whole is not reported as added or deleted.
 - On Windows a snapshot, diff or export can be read only by the user who made it, administrators and
   the system, whatever the folder it is written to allows. On Linux and macOS its mode is 0600.
 - Configuration section `[registry]`: `keep_data_max_bytes` (default 65536), the largest registry

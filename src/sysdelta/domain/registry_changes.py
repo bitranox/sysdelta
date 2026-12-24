@@ -3,7 +3,7 @@ r"""What changed between the registry entries of one root in two snapshots.
 The keys and values of a root come as one ascending stream (:func:`row_order`): a key, its values, then
 everything below it. Which entry is which follows the rules of :mod:`~sysdelta.domain.pairing`.
 
-What lies below a key that one side could not read is unknown, not deleted, so nothing is reported there.
+What a side lacks in or below a key it could not read whole is unknown, not deleted, so it is not reported.
 
 Example:
     >>> from sysdelta.domain.registry import RegistryKeyRecord
@@ -70,28 +70,48 @@ def row_order(row: RegistryRow) -> tuple[str, tuple[str, str]]:
     return _match_key(row), _exact_name(row)
 
 
-def _is_below(match_key: str, unread: str | None) -> bool:
-    """Tell whether an entry lies in or below the unread key *unread*; the root key holds every entry."""
-    if unread is None:
-        return False
-    return not unread or match_key.startswith((unread + _VALUE_SEPARATOR, unread + MATCH_SEPARATOR))
+class _UnreadPart:
+    """The topmost key around the current entry that one side could not read whole."""
+
+    __slots__ = ("_key",)
+
+    def __init__(self) -> None:
+        self._key: str | None = None
+
+    def holds(self, match_key: str) -> bool:
+        """Tell whether an entry lies in or below that key; the root key holds every entry."""
+        if self._key is None:
+            return False
+        return not self._key or match_key.startswith((self._key + _VALUE_SEPARATOR, self._key + MATCH_SEPARATOR))
+
+    def enter(self, match_key: str, record: RegistryKeyRecord | None) -> None:
+        # A damaged key below another one must not end what is unknown because of the upper one.
+        if record is not None and record.error is not None and not self.holds(match_key):
+            self._key = match_key
 
 
 class _KeyState:
     """What the last key pair says about the entries that follow it."""
 
-    __slots__ = ("same_last_write", "unread")
+    __slots__ = ("same_last_write", "unread_new", "unread_old")
 
     def __init__(self) -> None:
-        self.unread: str | None = None
+        self.unread_old = _UnreadPart()
+        self.unread_new = _UnreadPart()
         self.same_last_write = False
 
     def enter(self, match_key: str, old: RegistryKeyRecord | None, new: RegistryKeyRecord | None) -> None:
         self.same_last_write = (
             old is not None and new is not None and old.last_write is not None and old.last_write == new.last_write
         )
-        if (old is not None and old.unread) or (new is not None and new.unread):
-            self.unread = match_key
+        self.unread_old.enter(match_key, old)
+        self.unread_new.enter(match_key, new)
+
+    def is_unknown(self, pair: EntryPair[RegistryRow]) -> bool:
+        """Tell whether the side that lacks the entry could have lost it to a read error or damage."""
+        return (pair.old is None and self.unread_old.holds(pair.match_key)) or (
+            pair.new is None and self.unread_new.holds(pair.match_key)
+        )
 
 
 def _key_of(row: RegistryRow | None) -> RegistryKeyRecord | None:
@@ -111,6 +131,14 @@ def _classified(pair: EntryPair[RegistryRow], state: _KeyState) -> Classificatio
     return classify_value_pair(_value_of(pair.old), _value_of(pair.new), same_last_write=state.same_last_write)
 
 
+def _is_own(pair: EntryPair[RegistryRow], category: DiffCategory, programs: Collection[str]) -> bool:
+    """Tell whether a change is one Windows makes when a program runs: a new or newer value, its key written."""
+    if not programs or pair.new is None or category not in {DiffCategory.ADDED, DiffCategory.MODIFIED}:
+        return False
+    sides = [pair.new] if pair.old is None else [pair.old, pair.new]
+    return all(is_own_trace(_value_of(row), key_path=row.path, programs=programs) for row in sides)
+
+
 def registry_changes(
     old: Iterable[RegistryRow], new: Iterable[RegistryRow], *, own_programs: Collection[str] = ()
 ) -> Iterator[RegistryChange]:
@@ -120,6 +148,7 @@ def registry_changes(
         old: The earlier snapshot's rows, ascending by :func:`row_order`.
         new: The later snapshot's rows, in the same order.
         own_programs: Full paths of the programs that took the snapshots; what Windows notes about them is ``self``.
+            Pass them only for the ``SYSTEM`` hive of one running Windows.
 
     Yields:
         Every difference, a key before its values and these before the keys below it. Memory does not
@@ -133,13 +162,11 @@ def registry_changes(
         is_own=lambda _old, _new: False,
     )
     for pair in pairs:
-        if _is_below(pair.match_key, state.unread):
+        if state.is_unknown(pair):
             continue
         classification = _classified(pair, state)
         if classification is not None:
-            if is_own_trace(
-                _value_of(pair.new), key_path="" if pair.new is None else pair.new.path, programs=own_programs
-            ):
+            if _is_own(pair, classification.category, own_programs):
                 classification = replace(classification, category=DiffCategory.SELF)
             yield RegistryChange(pair.match_key, pair.old, pair.new, classification)
 

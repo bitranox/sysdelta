@@ -57,12 +57,33 @@ def _error_name(error: Exception) -> str:
     return type(error).__name__
 
 
+def _listed(key: ReadableKey) -> Iterator[RawSubkey]:
+    """Read the whole subkey listing of *key* now; an error that ended it is raised after the last subkey."""
+    subkeys: list[RawSubkey] = []
+    failure: Exception | None = None
+    try:
+        subkeys.extend(key.subkeys())
+    except READ_ERRORS as exc:
+        failure = exc
+    return _replayed(subkeys, failure)
+
+
+def _replayed(subkeys: list[RawSubkey], failure: Exception | None) -> Iterator[RawSubkey]:
+    yield from subkeys
+    if failure is not None:
+        raise failure
+
+
 class RegistryWalk:
-    """One walk; it holds the open keys from the root down to the current one and nothing else.
+    """One walk; it holds the open keys from the root down to the current one, and the
+    names of their subkeys with ``names_first``.
 
     Args:
         keep_data_max_bytes: Larger data is passed on as its size and hash only.
         with_subkeys: Whether to go below the start key.
+        names_first: Whether the names of a key's subkeys are read together before the first one is entered.
+            Windows lists the subkeys of a live key by position, so one created or deleted during a lazy
+            listing would hide another subkey or give it twice. A hive file does not change.
         take_damage: Returns the error of the first damaged record met since the last call, None without one.
     """
 
@@ -71,10 +92,12 @@ class RegistryWalk:
         *,
         keep_data_max_bytes: int,
         with_subkeys: bool = True,
+        names_first: bool = False,
         take_damage: Callable[[], Exception | None] = lambda: None,
     ) -> None:
         self._keep = keep_data_max_bytes
         self._with_subkeys = with_subkeys
+        self._names_first = names_first
         self._take_damage = take_damage
         self._stack: list[_OpenKey] = []
         self._next_no = 0
@@ -127,7 +150,7 @@ class RegistryWalk:
         yield RegistryKeyRecord(key_no=key_no, path=path, last_write=last_write)
         yield from self._values(current)
         if self._with_subkeys:
-            current.subkeys = key.subkeys()
+            current.subkeys = _listed(key) if self._names_first else key.subkeys()
 
     def _values(self, current: _OpenKey) -> Iterator[RegistryItem]:
         values = current.key.values()

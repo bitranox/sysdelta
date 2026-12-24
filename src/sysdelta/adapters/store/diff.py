@@ -27,8 +27,9 @@ from itertools import chain
 from typing import TYPE_CHECKING, Final
 
 from ...application.models import DiffResult, DiffRootSummary, Notice
+from ...application.registry import BATCH_DATA_MAX_BYTES
 from ...domain.classify import OwnNames, classify_pair, explains_as_self
-from ...domain.enums import DiffCategory, EntrySetOption, HashOption, NoticeCode
+from ...domain.enums import DiffCategory, EntrySetOption, HashOption, NoticeCode, SourceKind
 from ...domain.errors import RootMismatchError
 from ...domain.pairing import RenamedFolders, pair_entries
 from ...domain.paths import display_path, is_filesystem_root, path_below_root, safe_text
@@ -119,6 +120,9 @@ _INSERT_CHANGE: Final = (
 #: The registry columns of a row that describes a filesystem entry.
 _NO_VALUE_CELLS: Final = (None, None, None, None, None)
 
+#: The hive in which Windows notes which programs ran.
+_SYSTEM_HIVE: Final = "HKLM\\SYSTEM"
+
 _TallyKey = tuple[DiffCategory, bool, bool]
 
 
@@ -146,10 +150,11 @@ class _RootPair:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class _Change:
-    """One output row: its bound values and the tally key it counts toward."""
+    """One output row: its bound values, the tally key it counts toward and the length of its value data."""
 
     values: tuple[object, ...]
     key: _TallyKey
+    data_length: int = 0
 
 
 def _json_text(value: object) -> str:
@@ -283,7 +288,7 @@ def _registry_errors_notices(pairs: tuple[_RootPair, ...]) -> tuple[Notice, ...]
             code=NoticeCode.REGISTRY_UNREAD,
             message=(
                 f"the {side} snapshot could not read {errors} of its registry keys whole (see its error column); "
-                "what lies below a key that one snapshot could not read is not compared"
+                "what that snapshot lacks in or below such a key is unknown and not reported"
             ),
         )
         for side, errors in sides
@@ -489,7 +494,8 @@ def _registry_change(pair: _RootPair, change: RegistryChange) -> _Change:
         *_side_by_side(old, new, lambda cells: cells.data),
     )
     key = (classification.category, classification.noise, False)
-    return _Change(values=tuple(bindable(value) for value in values), key=key)
+    data_length = sum(len(cells.data or "") for cells in (old, new) if cells is not None)
+    return _Change(values=tuple(bindable(value) for value in values), key=key, data_length=data_length)
 
 
 def _side_by_side(
@@ -505,10 +511,21 @@ def _registry_side(reader: SnapshotReader, root: StoredRoot | None) -> Generator
         yield from reader.registry_rows(root.root_id)
 
 
+def _own_programs(pair: _RootPair, old: SnapshotMeta, new: SnapshotMeta) -> frozenset[str]:
+    """The programs whose traces a root can hold: none unless both sides are the running registry of one machine.
+
+    A hive file, or the registry of another machine, was not written by the runs that took the snapshots.
+    """
+    running = all(root is not None and root.info.source_kind is SourceKind.REGISTRY for root in (pair.old, pair.new))
+    if not running or pair.label != _SYSTEM_HIVE or old.host != new.host:
+        return frozenset()
+    return frozenset((*old.self_programs, *new.self_programs))
+
+
 def _registry_changes(pair: _RootPair, old: SnapshotReader, new: SnapshotReader) -> Iterator[_Change]:
     """The rows of one registry root in ascending ``match_key`` order."""
     old_rows, new_rows = _registry_side(old, pair.old), _registry_side(new, pair.new)
-    own_programs = frozenset((*old.meta.self_programs, *new.meta.self_programs))
+    own_programs = _own_programs(pair, old.meta, new.meta)
     try:
         for change in registry_changes(old_rows, new_rows, own_programs=own_programs):
             yield _registry_change(pair, change)
@@ -536,24 +553,27 @@ def _root_changes(pair: _RootPair, old: SnapshotReader, new: SnapshotReader) -> 
 
 
 class _Batch:
-    """Collects output rows and inserts them every ``size`` rows, counting them into the tally."""
+    """Collects output rows and inserts them every ``size`` rows, or sooner when they hold much value data."""
 
     def __init__(self, connection: sqlite3.Connection, size: int) -> None:
         self._connection = connection
         self._size = size
         self._rows: list[tuple[object, ...]] = []
+        self._data_length = 0
         self.tally: dict[_TallyKey, int] = {}
 
     def add(self, change: _Change) -> None:
         self._rows.append(change.values)
         self.tally[change.key] = self.tally.get(change.key, 0) + 1
-        if len(self._rows) >= self._size:
+        self._data_length += change.data_length
+        if len(self._rows) >= self._size or self._data_length >= BATCH_DATA_MAX_BYTES:
             self.flush()
 
     def flush(self) -> None:
         if self._rows:
             self._connection.executemany(_INSERT_CHANGE, self._rows)
             self._rows.clear()
+            self._data_length = 0
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

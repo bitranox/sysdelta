@@ -21,7 +21,8 @@ moves or removes a module, a CLI option or a public name.
 - `src/sysdelta/domain/acl.py`  -  Readable text of a Linux POSIX ACL extended attribute value
 - `src/sysdelta/domain/registry.py`  -  Registry keys and values: their records, paths and names (`safe_name` escapes what text cannot hold), match keys, readable data and the classification of one pair
 - `src/sysdelta/domain/own_traces.py`  -  The registry values Windows writes because sysdelta ran: the last run
-  time (BAM) of a program either snapshot names in `self_programs`; `diff` gives them the category `self`
+  time (BAM) of a program either snapshot names in `self_programs`. `diff` gives such a value the category
+  `self` when both snapshots read the running registry of one host and the value is new or `modified`
 - `src/sysdelta/domain/registry_changes.py`  -  Pairs the ordered keys and values of one hive in two snapshots
 - `src/sysdelta/domain/classify.py`  -  Diff classification of one entry pair, the self rule and the summary counts
 
@@ -511,7 +512,8 @@ allows, which is one key each.
 `NTUSER.DAT` and `UsrClass.dat` of the folders below `Users` and `Windows/ServiceProfiles`, and
 takes a user's SID from the profile list of the SOFTWARE hive. It follows no link in that folder,
 because a link of another machine can lead to a file of this one. A registry that cannot be read
-at all (`--registry` off Windows, a `--hive` that is no hive, a `--windows-root` without Windows,
+at all (`--registry` off Windows, a `--hive` that is no hive, a `--windows-root` without Windows or
+without one readable hive,
 `--protected-hives` without administrator rights) is a usage error, and no file is created.
 
 Registry warnings, before those about files: `hive_missing` (`--windows-root`: a hive is not
@@ -613,8 +615,9 @@ there as kind `other` with its error; beside the other snapshot's row it is `met
 Registry keys and values of a hive are paired by name without regard to case, as Windows does. A
 value whose data differs is `modified`, or `silent` when the last write of its key did not move;
 one whose type alone differs is `type_changed`. A key whose last write alone differs is `metadata`
-and `noise`, because every change of a value brings one. What lies below a key that one snapshot
-could not read is not compared, and one `registry_unread` warning per snapshot counts those keys.
+and `noise`, because every change of a value brings one. What a snapshot lacks in or below a
+key it could not read whole is unknown and not reported; what both hold there is compared, and what
+only the other one lacks is reported. One `registry_unread` warning per snapshot counts those keys.
 
 Roots are paired by label. A label present in one snapshot only gives an `unpaired_root`
 warning and all its entries as `added` or `deleted`. A label captured case-insensitive in one

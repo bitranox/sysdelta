@@ -17,6 +17,9 @@ if TYPE_CHECKING:
     from .registry import RegistryValueRecord
 
 _BAM_KEY: Final = re.compile(r"ControlSet[0-9]{3}\\Services\\bam\\State\\UserSettings\\S-[0-9-]+", re.IGNORECASE)
+#: The type (``REG_BINARY``) and size of every such value on the Windows 11 it was measured on.
+_BAM_TYPE: Final = 3
+_BAM_SIZE: Final = 24
 _DEVICE: Final = re.compile(r"\\Device\\HarddiskVolume[0-9]+", re.IGNORECASE)
 
 
@@ -35,12 +38,14 @@ def is_own_trace(value: RegistryValueRecord | None, *, key_path: str, programs: 
     Example:
         >>> from sysdelta.domain.registry import RegistryValueRecord
         >>> name = "\\Device\\HarddiskVolume3\\Tools\\python.exe"
-        >>> value = RegistryValueRecord(key_no=0, name=name, reg_type=3, size=0, data=b"", data_hash=b"")
+        >>> value = RegistryValueRecord(key_no=0, name=name, reg_type=3, size=24, data=None, data_hash=b"")
         >>> key = "ControlSet001\\Services\\bam\\State\\UserSettings\\S-1-5-18"
         >>> is_own_trace(value, key_path=key, programs=["C:\\Tools\\python.exe"])
         True
     """
     if value is None or not programs or not _BAM_KEY.fullmatch(key_path):
+        return False
+    if (value.reg_type, value.size) != (_BAM_TYPE, _BAM_SIZE):
         return False
     device = _DEVICE.match(value.name)
     if device is None:
