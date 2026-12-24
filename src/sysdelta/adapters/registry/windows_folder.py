@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Final
 from lib_registry import RegistryKeyError, open_hive
 
 from ...domain.errors import RegistrySourceError
+from ...domain.paths import printable
 from ...domain.registry import data_text, join_key_path, registry_match_key
 from .walk import READ_ERRORS
 
@@ -34,31 +35,53 @@ _MACHINE_HIVES: Final = (
 #: The folders that hold one folder per user.
 _PROFILE_PARENTS: Final = (("Users",), ("Windows", "ServiceProfiles"))
 _USER_CLASSES: Final = ("AppData", "Local", "Microsoft", "Windows", "UsrClass.dat")
+_NOT_THERE: Final = "it is not there"
 _PROFILE_LIST: Final = ("Microsoft", "Windows NT", "CurrentVersion", "ProfileList")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class FoundHive:
-    """A hive file a Windows folder should hold; ``path`` is None when it is not there."""
+    """A hive file a Windows folder should hold; without a ``path``, ``problem`` says why."""
 
     label: str
-    path: Path | None
+    path: Path | None = None
+    problem: str = _NOT_THERE
+
+
+class _UnusableError(Exception):
+    """A file or folder that exists but is not read, with the reason."""
+
+
+def _is_link(path: Path) -> bool:
+    return path.is_symlink() or path.is_junction()
 
 
 def _entry(folder: Path, name: str) -> Path | None:
-    """Return the entry *name* of *folder*, found without regard to case where the exact name is missing."""
-    exact = folder / name
-    if exact.exists():
-        return exact
+    """Return the entry *name* of *folder*, found without regard to case where the exact name is missing.
+
+    Raises:
+        _UnusableError: The entry is a link, or *folder* cannot be read.
+    """
+    found: Path | None = folder / name
     try:
-        with os.scandir(folder) as entries:
-            return next((folder / entry.name for entry in entries if entry.name.casefold() == name.casefold()), None)
-    except OSError:
+        if not os.path.lexists(folder / name):
+            with os.scandir(folder) as entries:
+                same = (entry.name for entry in entries if entry.name.casefold() == name.casefold())
+                found = next((folder / other for other in same), None)
+    except NotADirectoryError:
         return None
+    except OSError as exc:
+        msg = f"cannot read {printable(str(folder))}: {exc.strerror}"
+        raise _UnusableError(msg) from exc
+    if found is not None and _is_link(found):
+        # The disk can come from another machine, where a link's target means nothing here or a file of this one.
+        msg = f"{printable(str(found))} is a link, which is not followed"
+        raise _UnusableError(msg)
+    return found
 
 
 def _below(folder: Path, names: tuple[str, ...]) -> Path | None:
-    """Follow *names* down from *folder* without regard to case."""
+    """Follow *names* down from *folder* without regard to case and without following a link."""
     current: Path | None = folder
     for name in names:
         if current is None:
@@ -67,17 +90,49 @@ def _below(folder: Path, names: tuple[str, ...]) -> Path | None:
     return current
 
 
-def _profile_folders(root: Path) -> Iterator[Path]:
-    """Yield the folder of every user, sorted; links such as ``All Users`` lead to a folder listed elsewhere."""
-    for names in _PROFILE_PARENTS:
-        parent = _below(root, names)
-        if parent is None:
-            continue
-        try:
-            folders = sorted(parent.iterdir())
-        except OSError:
-            continue
-        yield from (folder for folder in folders if not folder.is_symlink() and not folder.is_junction())
+def _hive(label: str, folder: Path, names: tuple[str, ...]) -> FoundHive:
+    """Look for a hive file at *names* below *folder*."""
+    try:
+        path = _below(folder, names)
+    except _UnusableError as exc:
+        return FoundHive(label=label, problem=str(exc))
+    if path is None:
+        return FoundHive(label=label)
+    if not path.is_file():
+        return FoundHive(label=label, problem=f"{printable(str(path))} is not a file")
+    return FoundHive(label=label, path=path)
+
+
+def _profile_folders(root: Path, names: tuple[str, ...]) -> list[Path]:
+    """Return the folder of every user below *names*, sorted.
+
+    Links are left out: Windows makes some itself, such as ``All Users``, and none leads to a user's own folder.
+
+    Raises:
+        _UnusableError: The folder that holds them is a link or cannot be read.
+    """
+    parent = _below(root, names)
+    if parent is None:
+        return []
+    try:
+        return sorted(folder for folder in parent.iterdir() if folder.is_dir() and not _is_link(folder))
+    except OSError as exc:
+        msg = f"cannot read {printable(str(parent))}: {exc.strerror}"
+        raise _UnusableError(msg) from exc
+
+
+def _user_hives(root: Path, names: tuple[str, ...], sids: Mapping[str, str]) -> Iterator[FoundHive]:
+    """Yield the hives of the users below *names*; a user without one, such as ``Public``, is none."""
+    try:
+        folders = _profile_folders(root, names)
+    except _UnusableError as exc:
+        yield FoundHive(label="HKU", problem=str(exc))
+        return
+    for folder in folders:
+        user = join_key_path("HKU", sids.get(_folder_key(folder.parts), folder.name))
+        for hive in (_hive(user, folder, ("NTUSER.DAT",)), _hive(f"{user}_Classes", folder, _USER_CLASSES)):
+            if hive.path is not None or hive.problem != _NOT_THERE:
+                yield hive
 
 
 def _folder_key(parts: tuple[str, ...]) -> str:
@@ -129,25 +184,25 @@ def find_hives(windows_root: str) -> tuple[FoundHive, ...]:
         windows_root: The folder that holds the ``Windows`` folder, such as the mount point of its drive.
 
     Returns:
-        The machine's hives, a missing one without a path, then those of each user that has one. A
-        user no profile list names is labelled after the folder.
+        The machine's hives, then those of each user that has one; without a path where one is missing
+        or not read. A user no profile list names is labelled after the folder.
 
     Raises:
         RegistrySourceError: There is no ``Windows\System32\config`` in *windows_root*.
     """
     root = Path(windows_root)
-    config = _below(root, _CONFIG)
+    try:
+        config = _below(root, _CONFIG)
+    except _UnusableError as exc:
+        msg = f"no Windows installation in {printable(windows_root)}: {exc}"
+        raise RegistrySourceError(msg) from exc
     if config is None:
-        msg = f"no Windows installation in {windows_root}: it has no Windows/System32/config folder"
+        msg = f"no Windows installation in {printable(windows_root)}: it has no Windows/System32/config folder"
         raise RegistrySourceError(msg)
-    found = [FoundHive(label=label, path=_entry(config, name)) for name, label in _MACHINE_HIVES]
+    found = [_hive(label, config, (name,)) for name, label in _MACHINE_HIVES]
     sids = _user_sids(found[0].path)
-    for folder in _profile_folders(root):
-        user = join_key_path("HKU", sids.get(_folder_key(folder.parts), folder.name))
-        for label, names in ((user, ("NTUSER.DAT",)), (f"{user}_Classes", _USER_CLASSES)):
-            path = _below(folder, names)
-            if path is not None:
-                found.append(FoundHive(label=label, path=path))
+    for names in _PROFILE_PARENTS:
+        found.extend(_user_hives(root, names, sids))
     return tuple(found)
 
 

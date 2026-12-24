@@ -216,7 +216,7 @@ def _add_windows_root(reading: _Reading, windows_root: str) -> None:
     """Add every hive of a Windows folder; one that is missing or unreadable is a warning."""
     for hive in find_hives(windows_root):
         if hive.path is None:
-            reading.warn(NoticeCode.HIVE_MISSING, f"{hive.label}: no hive file in {printable(windows_root)}")
+            reading.warn(NoticeCode.HIVE_MISSING, f"{hive.label}: no hive read: {hive.problem}")
             continue
         try:
             reading.add_hive(hive.label, str(hive.path))

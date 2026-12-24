@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
@@ -160,6 +161,62 @@ def test_a_missing_or_broken_hive_of_a_windows_folder_is_a_warning(tmp_path: Pat
         assert _codes(reading) == ["hive_missing"] * 3
     assert "HKU\\bob" in labels
     assert not {"HKLM\\SAM", "HKLM\\SECURITY", "HKLM\\SOFTWARE"} & set(labels)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="making a symlink needs a right there")
+@pytest.mark.parametrize(
+    ("link", "label"),
+    [
+        ("WINDOWS/system32/Config/SAM", "HKLM\\SAM"),
+        ("Users", "HKU"),
+        ("Users/bob/ntuser.dat", f"HKU\\{SID}"),
+        ("Users/bob/AppData", f"HKU\\{SID}_Classes"),
+    ],
+)
+def test_a_link_in_a_foreign_windows_is_never_followed(tmp_path: Path, link: str, label: str) -> None:
+    root = _windows(tmp_path)
+    outside = tmp_path / "outside"
+    (root / link).rename(outside)
+    (root / link).symlink_to(outside)
+    with open_registry(RegistryRequest(windows_root=str(root))) as reading:
+        assert label not in {found.label for found in reading.roots}
+        messages = [notice.message for notice in reading.notices if notice.code.value == "hive_missing"]
+    assert len(messages) == 1
+    assert messages[0].startswith(f"{label}: ")
+    assert messages[0].endswith("is a link, which is not followed")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="making a symlink needs a right there")
+def test_a_windows_folder_that_is_a_link_is_refused(tmp_path: Path) -> None:
+    root = _windows(tmp_path)
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "Windows").symlink_to(root / "WINDOWS")
+    with pytest.raises(RegistrySourceError, match="is a link"), open_registry(RegistryRequest(windows_root=str(other))):
+        pass
+
+
+def test_a_folder_in_the_place_of_a_hive_is_a_warning(tmp_path: Path) -> None:
+    root = _windows(tmp_path)
+    sam = root / "WINDOWS" / "system32" / "Config" / "SAM"
+    sam.unlink()
+    sam.mkdir()
+    with open_registry(RegistryRequest(windows_root=str(root))) as reading:
+        assert reading.notices[0].message.endswith("is not a file")
+
+
+@pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="needs a folder its owner cannot read")
+def test_a_user_folder_that_cannot_be_read_is_a_warning(tmp_path: Path) -> None:
+    root = _windows(tmp_path)
+    bob = root / "Users" / "bob"
+    bob.chmod(0)
+    try:
+        with open_registry(RegistryRequest(windows_root=str(root))) as reading:
+            messages = [notice.message for notice in reading.notices if notice.code.value == "hive_missing"]
+    finally:
+        bob.chmod(0o755)
+    assert len(messages) == 2
+    assert all("cannot read" in message for message in messages)
 
 
 def test_two_folders_of_one_user_are_a_warning_not_the_end(tmp_path: Path) -> None:
