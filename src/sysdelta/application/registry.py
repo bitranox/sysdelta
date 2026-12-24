@@ -13,6 +13,7 @@ Example:
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
 from ..domain.enums import NoticeCode, SourceKind
@@ -64,6 +65,14 @@ def registry_batches(
         yield tuple(batch)
 
 
+@dataclass(slots=True)
+class _OpenKey:
+    """A key on the way from the root to the current one, and whether it was counted."""
+
+    record: RegistryKeyRecord
+    counted: bool = False
+
+
 class UnreadKeys:
     r"""Counts the keys that could not be read whole, each once, and keeps the paths of the first few.
 
@@ -75,8 +84,7 @@ class UnreadKeys:
         """Start with nothing counted."""
         self.tally = PathTally()
         self._label = ""
-        self._open: list[RegistryKeyRecord] = []
-        self._counted: set[int] = set()
+        self._open: list[_OpenKey] = []
 
     def watch(self, label: str, items: Iterator[RegistryItem]) -> Iterator[RegistryItem]:
         """Pass on the items of one root's walk and count its unread keys.
@@ -90,7 +98,6 @@ class UnreadKeys:
         """
         self._label = label
         self._open.clear()
-        self._counted.clear()
         for item in items:
             if isinstance(item, RegistryKeyRecord):
                 self._enter(item)
@@ -99,16 +106,17 @@ class UnreadKeys:
             yield item
 
     def _enter(self, record: RegistryKeyRecord) -> None:
-        while self._open and not _is_below(record.path, self._open[-1].path):
-            self._counted.discard(self._open.pop().key_no)
-        self._open.append(record)
+        while self._open and not _is_below(record.path, self._open[-1].record.path):
+            self._open.pop()
+        self._open.append(_OpenKey(record))
 
     def _count(self, key_no: int) -> None:
-        if key_no in self._counted:
-            return
-        path = next((record.path for record in reversed(self._open) if record.key_no == key_no), "")
-        self._counted.add(key_no)
-        self.tally.add(full_key_path(self._label, path))
+        for key in reversed(self._open):
+            if key.record.key_no == key_no:
+                if not key.counted:
+                    key.counted = True
+                    self.tally.add(full_key_path(self._label, key.record.path))
+                return
 
 
 def _is_below(path: str, parent: str) -> bool:

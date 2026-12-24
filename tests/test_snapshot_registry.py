@@ -2,6 +2,7 @@ r"""The registry part of ``take_snapshot``: its order, its warnings and what it 
 
 from __future__ import annotations
 
+import tracemalloc
 from contextlib import contextmanager
 from dataclasses import replace
 from typing import TYPE_CHECKING
@@ -11,7 +12,7 @@ from registry_factory import key, value
 from snapshot_fakes import FakeReading, FakeSink, Harness, snapshot_request
 
 from sysdelta.application.models import Notice, RegistryRequest, RootRequest
-from sysdelta.application.registry import registry_batches
+from sysdelta.application.registry import UnreadKeys, registry_batches
 from sysdelta.application.snapshot import take_snapshot
 from sysdelta.domain.enums import NoticeCode, SourceKind
 from sysdelta.domain.errors import DuplicateRootLabelError, RegistrySourceError
@@ -201,3 +202,24 @@ def test_the_registry_is_written_in_batches() -> None:
     harness = Harness(reading=FakeReading({"HKLM\\A": items}))
     take_snapshot(snapshot_request(roots=(), registry=REQUEST, batch_rows=2), ports=harness.ports())
     assert [len(batch) for _, batch in _sink(harness).registry] == [2, 2, 1]
+
+
+def _peak_of_counting(keys: int) -> int:
+    """The most memory it takes to count *keys* unread keys that lie side by side."""
+    unread = UnreadKeys()
+    items = (_unread(number, f"key{number:06d}") for number in range(keys))
+    tracemalloc.start()
+    try:
+        for _item in unread.watch("H", items):
+            pass
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert unread.tally.count == keys
+    return peak
+
+
+def test_counting_unread_keys_holds_only_the_keys_on_the_current_path() -> None:
+    _peak_of_counting(10)
+    small, large = _peak_of_counting(200), _peak_of_counting(5_000)
+    assert large - small < 100_000, (small, large)

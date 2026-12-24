@@ -50,7 +50,6 @@ class _OpenKey:
     key_no: int
     path: str
     subkeys: Iterator[RawSubkey]
-    damage_reported: bool = False
 
 
 def _error_name(error: Exception) -> str:
@@ -155,10 +154,9 @@ class RegistryWalk:
         )
 
     def _damage(self, current: _OpenKey) -> Iterator[RegistryItem]:
-        """Yield one failure for the first damaged record met while reading *current*."""
+        """Yield a failure when a damaged record was met since the last call; the store keeps a key's first one."""
         error = self._take_damage()
-        if error is not None and not current.damage_reported:
-            current.damage_reported = True
+        if error is not None:
             yield RegistryKeyFailure(key_no=current.key_no, error=_error_name(error), unread=False)
 
 
