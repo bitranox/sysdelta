@@ -1,4 +1,4 @@
-"""The ``snap`` command: take a snapshot of one or more directory trees, or of the whole system.
+"""The ``snap`` command: take a snapshot of directory trees, the whole system or the registry.
 
 Contents:
     * :func:`cli_snap` - parse the command line, run ``take_snapshot`` and report the result.
@@ -16,11 +16,16 @@ import lib_log_rich.runtime
 import rich_click as click
 
 from sysdelta import __init__conf__
-from sysdelta.adapters.config.settings import SnapshotSettings, load_snapshot_settings
+from sysdelta.adapters.config.settings import (
+    RegistrySettings,
+    SnapshotSettings,
+    load_registry_settings,
+    load_snapshot_settings,
+)
 from sysdelta.adapters.fs.roots import absolute_path
 from sysdelta.application.models import KEEP_TEXT_MAX_BYTES, RootRequest, SnapshotRequest
 from sysdelta.domain.enums import HashAlgorithm, SourceKind
-from sysdelta.domain.errors import ConfigurationError, DuplicateRootLabelError, SysdeltaError
+from sysdelta.domain.errors import ConfigurationError, DuplicateRootLabelError, RegistrySourceError, SysdeltaError
 from sysdelta.domain.paths import parse_root_argument, parse_size, safe_text
 
 from .. import safe_console
@@ -30,6 +35,7 @@ from ..context import get_cli_context
 from ..envelope import display_text, emit_failure, emit_success
 from ..exit_codes import ExitCode
 from ..output_path import output_path
+from ..registry_options import RegistryArguments, registry_request
 from ..typed_click import option
 
 if TYPE_CHECKING:
@@ -57,13 +63,14 @@ class _SnapArguments:
     ignore_case: bool | None
     signatures: bool
     force: bool
+    registry: RegistryArguments
 
 
-def _load_settings(ctx: click.Context) -> SnapshotSettings:
-    """The ``[snapshot]`` settings; a configuration that did not load or is invalid exits 78."""
+def _load_settings(ctx: click.Context) -> tuple[SnapshotSettings, RegistrySettings]:
+    """The ``[snapshot]`` and ``[registry]`` settings; a configuration that did not load or is invalid exits 78."""
     config = require_config(ctx, get_cli_context(ctx))
     try:
-        return load_snapshot_settings(config)
+        return load_snapshot_settings(config), load_registry_settings(config)
     except ConfigurationError as exc:
         for line in str(exc).splitlines():
             safe_console.echo(f"Error: {display_text(line)}", err=True)
@@ -109,13 +116,22 @@ def _system_roots(services: AppServices) -> tuple[RootRequest, ...]:
     )
 
 
-def _build_request(arguments: _SnapArguments, settings: SnapshotSettings, services: AppServices) -> SnapshotRequest:
+def _file_roots(arguments: _SnapArguments, services: AppServices) -> tuple[RootRequest, ...]:
+    if arguments.paths and arguments.system:
+        raise click.UsageError("--path and --system exclude each other")
+    return _system_roots(services) if arguments.system else _path_roots(arguments.paths)
+
+
+def _build_request(
+    arguments: _SnapArguments, *, settings: SnapshotSettings, registry_settings: RegistrySettings, services: AppServices
+) -> SnapshotRequest:
     """Check what click does not check itself and build the use case's request."""
-    if bool(arguments.paths) == arguments.system:
-        raise click.UsageError("give either --path (one or more) or --system, not both and not neither")
+    registry = registry_request(arguments.registry, keep_data_max_bytes=registry_settings.keep_data_max_bytes)
+    if registry is None and not arguments.paths and not arguments.system:
+        raise click.UsageError("give at least one of --path, --system, --registry, --hive and --windows-root")
     max_hash_size = _size("--max-hash-size", arguments.max_hash_size)
     keep_text_under = _keep_text_under(arguments.keep_text_under)
-    roots = _system_roots(services) if arguments.system else _path_roots(arguments.paths)
+    roots = _file_roots(arguments, services)
     one_file_system = arguments.one_file_system or (arguments.system and sys.platform != "win32")
     return SnapshotRequest(
         output=output_path(arguments.output),
@@ -133,6 +149,7 @@ def _build_request(arguments: _SnapArguments, settings: SnapshotSettings, servic
         hash_workers=settings.hash_workers,
         batch_rows=settings.batch_rows,
         read_chunk_bytes=settings.read_chunk_bytes,
+        registry=registry,
     )
 
 
@@ -176,10 +193,13 @@ def _echo_human(result: SnapshotResult) -> None:
 
 
 def _run(ctx: click.Context, request: SnapshotRequest, *, services: AppServices, as_json: bool) -> None:
-    """Run the use case and report its result; a failure exits 1, a duplicate label is a usage error."""
+    """Run the use case and report its result; a failure exits 1.
+
+    A duplicate label, and a registry that cannot be read at all, is a usage error.
+    """
     try:
         result = services.take_snapshot(request)
-    except DuplicateRootLabelError as exc:
+    except (DuplicateRootLabelError, RegistrySourceError) as exc:
         raise click.UsageError(display_text(str(exc))) from None
     except (SysdeltaError, OSError) as exc:
         # INFO: the Error: line reports the failure; a WARN record would repeat it at the default level.
@@ -201,6 +221,27 @@ def _run(ctx: click.Context, request: SnapshotRequest, *, services: AppServices,
     help="A directory to snapshot, or LABEL=DIRECTORY; repeat for several roots.",
 )
 @option("--system", is_flag=True, default=False, help="Snapshot the whole system instead of --path roots.")
+@option("--registry", "live", is_flag=True, default=False, help="Snapshot the registry of this Windows.")
+@option(
+    "--protected-hives",
+    is_flag=True,
+    default=False,
+    help="With --registry, as administrator: include all of SAM and SECURITY. The snapshot then holds "
+    "account password hashes.",
+)
+@option(
+    "--hive",
+    "hives",
+    multiple=True,
+    metavar="NAME=FILE",
+    help=r"A registry hive file and the name it gets, e.g. HKLM\SOFTWARE=/mnt/c/SOFTWARE; repeatable.",
+)
+@option(
+    "--windows-root",
+    metavar="DIRECTORY",
+    default=None,
+    help="Snapshot the registry of a Windows that is not running: the directory that holds its Windows folder.",
+)
 @option(
     "--hash",
     "hash_name",
@@ -216,7 +257,9 @@ def _run(ctx: click.Context, request: SnapshotRequest, *, services: AppServices,
     default=None,
     help=f"Keep the text of UTF-8 files smaller than SIZE, hashed or not, at most {_KEEP_TEXT_LIMIT_TEXT}.",
 )
-@option("--exclude", "excludes", multiple=True, metavar="PATTERN", help="A .gitignore-style rule; repeatable.")
+@option(
+    "--exclude", "excludes", multiple=True, metavar="PATTERN", help="A .gitignore-style rule for files; repeatable."
+)
 @option("--one-file-system", is_flag=True, default=False, help="Stay on the device of each root.")
 @option(
     "--ignore-case/--no-ignore-case",
@@ -233,6 +276,10 @@ def cli_snap(
     output: str,
     paths: tuple[str, ...],
     system: bool,
+    live: bool,
+    protected_hives: bool,
+    hives: tuple[str, ...],
+    windows_root: str | None,
     hash_name: str,
     max_hash_size: str | None,
     keep_text_under: str | None,
@@ -243,10 +290,12 @@ def cli_snap(
     force: bool,
     as_json: bool,
 ) -> None:
-    """Take a snapshot of directory trees (--path) or of the whole system (--system).
+    """Take a snapshot of files (--path or --system), of a registry, or of both.
 
     Records every entry's metadata and, for regular files, a content hash, the executable
-    type and optionally short text. Exit codes: 0 written, 1 the file could not be written,
+    type and optionally short text. The registry is that of the running Windows (--registry),
+    of single hive files (--hive) or of a Windows that is not running (--windows-root).
+    The options from --hash to --signatures concern files only. Exit codes: 0 written, 1 the file could not be written,
     2 a usage error, 78 an invalid configuration.
 
     \f
@@ -260,7 +309,7 @@ def cli_snap(
         >>> "--system" in result.stderr
         True
     """
-    settings = _load_settings(ctx)
+    settings, registry_settings = _load_settings(ctx)
     services = get_cli_context(ctx).services
     arguments = _SnapArguments(
         output=output,
@@ -274,8 +323,9 @@ def cli_snap(
         ignore_case=ignore_case,
         signatures=signatures,
         force=force,
+        registry=RegistryArguments(live=live, protected_hives=protected_hives, hives=hives, windows_root=windows_root),
     )
-    request = _build_request(arguments, settings, services)
+    request = _build_request(arguments, settings=settings, registry_settings=registry_settings, services=services)
     with lib_log_rich.runtime.bind(job_id="cli-snap", extra={"command": _COMMAND}):
         logger.info("Taking snapshot", extra={"roots": len(request.roots), "system": system})
         _run(ctx, request, services=services, as_json=as_json)

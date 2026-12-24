@@ -4,7 +4,8 @@
 #
 # How `sysdelta snap` and `sysdelta diff` spread their work and how much they
 # hold in memory at once. The defaults suit an ordinary machine; none of these
-# settings changes what a snapshot or a diff contains.
+# settings changes what a snapshot or a diff contains, except
+# registry.keep_data_max_bytes: it limits the value data `show` can display.
 #
 # Every value is a whole number written without quotes. A value outside its
 # range, a quoted number, a fraction, a boolean or an unknown key stops the
@@ -31,6 +32,13 @@ batch_rows = 1000
 # How many bytes one read of a file takes: 1 MiB.
 # Range: 4096..67108864 (4 KiB to 64 MiB). One buffer of this size per thread.
 read_chunk_bytes = 1048576
+
+[registry]
+
+# The largest registry value whose data the snapshot keeps: 64 KiB. Larger data is
+# stored as its size and hash, so a change is still found but not shown.
+# Range: 0..1048576 (1 MiB).
+keep_data_max_bytes = 65536
 
 [diff]
 

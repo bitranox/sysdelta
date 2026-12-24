@@ -7,8 +7,10 @@ from lib_layered_config import Config
 
 from sysdelta.adapters.config.settings import (
     DiffSettings,
+    RegistrySettings,
     SnapshotSettings,
     load_diff_settings,
+    load_registry_settings,
     load_snapshot_settings,
 )
 from sysdelta.domain.errors import ConfigurationError
@@ -24,6 +26,7 @@ def test_an_empty_configuration_gives_the_defaults() -> None:
         hash_workers=4, batch_rows=1000, read_chunk_bytes=1048576
     )
     assert load_diff_settings(_config({})) == DiffSettings(batch_rows=1000)
+    assert load_registry_settings(_config({})) == RegistrySettings(keep_data_max_bytes=65536)
 
 
 @pytest.mark.os_agnostic
@@ -53,6 +56,20 @@ def test_values_come_from_their_section() -> None:
 def test_a_bad_snapshot_value_names_its_key(section: dict[str, object], key: str) -> None:
     with pytest.raises(ConfigurationError, match=rf"^snapshot\.{key}: "):
         load_snapshot_settings(_config({"snapshot": section}))
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("value", [0, 1048576])
+def test_the_limit_of_kept_registry_data_takes_its_whole_range(value: int) -> None:
+    config = _config({"registry": {"keep_data_max_bytes": value}})
+    assert load_registry_settings(config).keep_data_max_bytes == value
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("value", [-1, 1048577, True, "8"])
+def test_a_bad_registry_value_names_its_key(value: object) -> None:
+    with pytest.raises(ConfigurationError, match=r"^registry\.keep_data_max_bytes: "):
+        load_registry_settings(_config({"registry": {"keep_data_max_bytes": value}}))
 
 
 @pytest.mark.os_agnostic

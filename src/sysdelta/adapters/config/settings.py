@@ -1,4 +1,4 @@
-"""The engine settings of ``snap`` and ``diff``: the ``[snapshot]`` and ``[diff]`` sections.
+"""The engine settings of ``snap`` and ``diff``: the ``[snapshot]``, ``[registry]`` and ``[diff]`` sections.
 
 Values are validated strictly: an integer setting takes an integer only, never a string, a
 float or a boolean (``true`` would otherwise count as 1). The dotenv and environment layers
@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, TypeVar, cast
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from ...application.models import KEEP_REGISTRY_DATA_MAX_BYTES
 from ...domain.errors import ConfigurationError
 
 if TYPE_CHECKING:
@@ -43,6 +44,18 @@ class SnapshotSettings(BaseModel):
     hash_workers: int = Field(default=4, ge=1, le=64)
     batch_rows: int = Field(default=1000, ge=1, le=100000)
     read_chunk_bytes: int = Field(default=1048576, ge=4096, le=67108864)
+
+
+class RegistrySettings(BaseModel):
+    """The ``[registry]`` section.
+
+    Attributes:
+        keep_data_max_bytes: Larger value data is stored as its size and hash only.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    keep_data_max_bytes: int = Field(default=KEEP_REGISTRY_DATA_MAX_BYTES, ge=0, le=1048576)
 
 
 class DiffSettings(BaseModel):
@@ -102,6 +115,22 @@ def load_snapshot_settings(config: Config) -> SnapshotSettings:
     return _load(SnapshotSettings, config, "snapshot")
 
 
+def load_registry_settings(config: Config) -> RegistrySettings:
+    """Read and validate the ``[registry]`` section of ``config``.
+
+    Args:
+        config: The loaded configuration.
+
+    Returns:
+        The settings; a missing section gives the defaults.
+
+    Raises:
+        ConfigurationError: A value is invalid or a key is unknown; one line per problem,
+            ``registry.<key>: <reason>``.
+    """
+    return _load(RegistrySettings, config, "registry")
+
+
 def load_diff_settings(config: Config) -> DiffSettings:
     """Read and validate the ``[diff]`` section of ``config``.
 
@@ -118,4 +147,11 @@ def load_diff_settings(config: Config) -> DiffSettings:
     return _load(DiffSettings, config, "diff")
 
 
-__all__ = ["DiffSettings", "SnapshotSettings", "load_diff_settings", "load_snapshot_settings"]
+__all__ = [
+    "DiffSettings",
+    "RegistrySettings",
+    "SnapshotSettings",
+    "load_diff_settings",
+    "load_registry_settings",
+    "load_snapshot_settings",
+]
