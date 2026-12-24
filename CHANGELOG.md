@@ -18,9 +18,9 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   fail the run.
 - `sysdelta diff OLD NEW -o FILE` compares two snapshots and writes every difference to one
   `.sddiff` SQLite file, each classified as added, deleted, modified, silent (content changed,
-  mtime known and unchanged), metadata, type_changed or self (the tool's own files). The summary hides
-  access-time-only noise, volatile cache and temp areas and the tool's own files unless
-  `--include noise|volatile|self|all` names them. Fields only one snapshot can provide are
+  mtime known and unchanged), metadata, type_changed or self (what sysdelta itself caused). The summary
+  hides noise (a changed access time or registry key time alone), volatile cache and temp areas and what
+  sysdelta caused unless `--include noise|volatile|self|all` names them. Fields only one snapshot can provide are
   reported as not comparable, never as a change. Options: `--force`, `--json`.
 - The registry in snapshots: `sysdelta snap --registry` (the running Windows), `--hive NAME=FILE`
   (single hive files, repeatable) or `--windows-root DIRECTORY` (a Windows that is not running, for
@@ -30,8 +30,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   SAM and SECURITY, account password hashes among them. A hive whose last write did not finish
   gives a warning, because its newest changes may be missing. Windows notes when a program last ran;
   that note about the Python program running sysdelta is in the category `self` when both snapshots
-  read the running registry of one computer. What a snapshot lacks in or below a key it could not read
-  whole is not reported as added or deleted.
+  read the running registry of one computer. What a snapshot could have lost with a key it could not
+  read whole is not reported as added or deleted; a warning counts such keys.
 - On Windows a snapshot, diff or export can be read only by the user who made it, administrators and
   the system, whatever the folder it is written to allows. On Linux and macOS its mode is 0600.
 - Configuration section `[registry]`: `keep_data_max_bytes` (default 65536), the largest registry

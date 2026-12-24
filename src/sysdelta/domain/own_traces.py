@@ -27,7 +27,7 @@ def is_own_trace(value: RegistryValueRecord | None, *, key_path: str, programs: 
     r"""Tell whether Windows wrote *value* because one of *programs* ran.
 
     Args:
-        value: The value in the later snapshot; None when it is gone, which running a program never causes.
+        value: The value as one snapshot holds it; None when that snapshot lacks it.
         key_path: The path of its key, relative to the ``SYSTEM`` hive.
         programs: Full paths of the programs that took the snapshots.
 

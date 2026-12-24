@@ -153,6 +153,32 @@ def test_a_listing_that_breaks_off_keeps_the_subkeys_it_gave(tmp_path: Path) -> 
     assert opened == []
 
 
+@pytest.mark.parametrize("deleted_at", ["\\A", "\\C"])
+def test_a_live_key_deleted_after_it_was_listed_is_left_out(deleted_at: str) -> None:
+    names = ["A", "B", "C", "D"]
+    changes: dict[str, Callable[[], None]] = {deleted_at: lambda: names.remove("C")}
+    walk = RegistryWalk(keep_data_max_bytes=100, names_first=True)
+    lines = _lines(walk.items(lambda: ChangingKey({"": names}, "", changes)))
+    assert lines == ["0 key '' @1", "1 key 'A' @1", "2 key 'B' @1", "3 key 'D' @1"]
+
+
+def test_the_subkeys_of_a_live_key_deleted_during_the_walk_are_left_out() -> None:
+    names = ["A", "B"]
+    tree = {"": names, "\\A": ["X", "Y"]}
+    changes: dict[str, Callable[[], None]] = {"\\A\\X": lambda: names.remove("A")}
+    walk = RegistryWalk(keep_data_max_bytes=100, names_first=True)
+    lines = _lines(walk.items(lambda: ChangingKey(tree, "", changes)))
+    assert lines == ["0 key '' @1", "1 key 'A' @1", "2 key 'B' @1"]
+
+
+@pytest.mark.parametrize("refused", ["open A", "info A"])
+def test_a_live_key_that_is_listed_but_not_found_is_noted_as_unread(tmp_path: Path, refused: str) -> None:
+    with open_hive(_hive(tmp_path, TREE)) as hive:
+        walk = RegistryWalk(keep_data_max_bytes=100, names_first=True)
+        lines = _lines(walk.items(lambda: _Guarded(hive.root, {refused: GONE}, [])))
+    assert lines[2:] == ["1 key 'A' RegistryKeyNotFoundError", "2 key 'B' @0"]
+
+
 DENIED = RegistryKeyAccessDeniedError("denied")
 GONE = RegistryKeyNotFoundError("gone")
 

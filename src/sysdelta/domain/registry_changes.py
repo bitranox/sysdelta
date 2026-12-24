@@ -3,7 +3,9 @@ r"""What changed between the registry entries of one root in two snapshots.
 The keys and values of a root come as one ascending stream (:func:`row_order`): a key, its values, then
 everything below it. Which entry is which follows the rules of :mod:`~sysdelta.domain.pairing`.
 
-What a side lacks in or below a key it could not read whole is unknown, not deleted, so it is not reported.
+What a side could have lost to a key it could not read whole is unknown, not deleted, so it is not reported:
+an entry it lacks whose closest key on that side was not read whole. A key below that one which was read whole
+shows what it holds, so a change in it is reported.
 
 Example:
     >>> from sysdelta.domain.registry import RegistryKeyRecord
@@ -70,47 +72,63 @@ def row_order(row: RegistryRow) -> tuple[str, tuple[str, str]]:
     return _match_key(row), _exact_name(row)
 
 
-class _UnreadPart:
-    """The topmost key around the current entry that one side could not read whole."""
+class _HeldKey(NamedTuple):
+    """A key one side holds."""
 
-    __slots__ = ("_key",)
+    match_key: str
+    is_whole: bool
+
+
+class _HeldKeys:
+    """The keys one side holds around the current entry, from the root down; as many as the path is deep."""
+
+    __slots__ = ("_keys",)
 
     def __init__(self) -> None:
-        self._key: str | None = None
-
-    def holds(self, match_key: str) -> bool:
-        """Tell whether an entry lies in or below that key; the root key holds every entry."""
-        if self._key is None:
-            return False
-        return not self._key or match_key.startswith((self._key + _VALUE_SEPARATOR, self._key + MATCH_SEPARATOR))
+        self._keys: list[_HeldKey] = []
 
     def enter(self, match_key: str, record: RegistryKeyRecord | None) -> None:
-        # A damaged key below another one must not end what is unknown because of the upper one.
-        if record is not None and record.error is not None and not self.holds(match_key):
-            self._key = match_key
+        """Note a key of this side; None when it lacks the key."""
+        if record is not None:
+            self._leave_for(match_key)
+            self._keys.append(_HeldKey(match_key, record.error is None))
+
+    def could_have_lost(self, match_key: str) -> bool:
+        """Tell whether the closest key around an entry this side lacks was not read whole."""
+        self._leave_for(match_key)
+        return bool(self._keys) and not self._keys[-1].is_whole
+
+    def _leave_for(self, match_key: str) -> None:
+        while self._keys and not _holds(self._keys[-1].match_key, match_key):
+            self._keys.pop()
+
+
+def _holds(key: str, match_key: str) -> bool:
+    """Tell whether an entry lies in or below *key*; the root key holds every entry."""
+    return not key or match_key.startswith((key + _VALUE_SEPARATOR, key + MATCH_SEPARATOR))
 
 
 class _KeyState:
     """What the last key pair says about the entries that follow it."""
 
-    __slots__ = ("same_last_write", "unread_new", "unread_old")
+    __slots__ = ("held_new", "held_old", "same_last_write")
 
     def __init__(self) -> None:
-        self.unread_old = _UnreadPart()
-        self.unread_new = _UnreadPart()
+        self.held_old = _HeldKeys()
+        self.held_new = _HeldKeys()
         self.same_last_write = False
 
     def enter(self, match_key: str, old: RegistryKeyRecord | None, new: RegistryKeyRecord | None) -> None:
         self.same_last_write = (
             old is not None and new is not None and old.last_write is not None and old.last_write == new.last_write
         )
-        self.unread_old.enter(match_key, old)
-        self.unread_new.enter(match_key, new)
+        self.held_old.enter(match_key, old)
+        self.held_new.enter(match_key, new)
 
     def is_unknown(self, pair: EntryPair[RegistryRow]) -> bool:
         """Tell whether the side that lacks the entry could have lost it to a read error or damage."""
-        return (pair.old is None and self.unread_old.holds(pair.match_key)) or (
-            pair.new is None and self.unread_new.holds(pair.match_key)
+        return (pair.old is None and self.held_old.could_have_lost(pair.match_key)) or (
+            pair.new is None and self.held_new.could_have_lost(pair.match_key)
         )
 
 
@@ -132,7 +150,7 @@ def _classified(pair: EntryPair[RegistryRow], state: _KeyState) -> Classificatio
 
 
 def _is_own(pair: EntryPair[RegistryRow], category: DiffCategory, programs: Collection[str]) -> bool:
-    """Tell whether a change is one Windows makes when a program runs: a new or newer value, its key written."""
+    """Tell whether a change is one Windows makes when a program runs: a value that is new or was written again."""
     if not programs or pair.new is None or category not in {DiffCategory.ADDED, DiffCategory.MODIFIED}:
         return False
     sides = [pair.new] if pair.old is None else [pair.old, pair.new]
@@ -151,8 +169,8 @@ def registry_changes(
             Pass them only for the ``SYSTEM`` hive of one running Windows.
 
     Yields:
-        Every difference, a key before its values and these before the keys below it. Memory does not
-        grow with the streams.
+        Every difference, a key before its values and these before the keys below it. Memory grows with
+        the depth of the paths, not with the streams.
     """
     state = _KeyState()
     pairs = pair_rows(

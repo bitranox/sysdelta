@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Final, Protocol
 
-from lib_registry import RegistryHiveError, RegistryKeyError
+from lib_registry import RegistryHiveError, RegistryKeyError, RegistryKeyNotFoundError
 
 from ...domain.registry import (
     RegistryKeyFailure,
@@ -74,6 +74,19 @@ def _replayed(subkeys: list[RawSubkey], failure: Exception | None) -> Iterator[R
         raise failure
 
 
+def _is_gone(parent: ReadableKey, name: str) -> bool:
+    """Tell whether *parent* no longer lists *name*, or is gone itself.
+
+    A key can be listed and still not be found, such as a link whose target is missing; that one is not gone.
+    """
+    try:
+        return all(subkey.name != name for subkey in parent.subkeys())
+    except RegistryKeyNotFoundError:
+        return True
+    except READ_ERRORS:
+        return False
+
+
 class RegistryWalk:
     """One walk; it holds the open keys from the root down to the current one, and the
     names of their subkeys with ``names_first``.
@@ -83,7 +96,8 @@ class RegistryWalk:
         with_subkeys: Whether to go below the start key.
         names_first: Whether the names of a key's subkeys are read together before the first one is entered.
             Windows lists the subkeys of a live key by position, so one created or deleted during a lazy
-            listing would hide another subkey or give it twice. A hive file does not change.
+            listing would hide another subkey or give it twice. A subkey deleted before it is entered is
+            left out. A hive file does not change.
         take_damage: Returns the error of the first damaged record met since the last call, None without one.
     """
 
@@ -133,20 +147,29 @@ class RegistryWalk:
         if subkey is None:
             self._stack.pop().key.close()
             return
-        yield from self._enter(partial(current.key.open_subkey, subkey.name), join_key_path(current.path, subkey.name))
+        yield from self._enter(
+            partial(current.key.open_subkey, subkey.name),
+            join_key_path(current.path, subkey.name),
+            is_gone=partial(_is_gone, current.key, subkey.name),
+        )
 
-    def _enter(self, open_key: Callable[[], ReadableKey], path: str) -> Iterator[RegistryItem]:
-        """Open a key and yield it with its values."""
+    def _enter(
+        self, open_key: Callable[[], ReadableKey], path: str, *, is_gone: Callable[[], bool] = lambda: False
+    ) -> Iterator[RegistryItem]:
+        """Open a key and yield it with its values; nothing when it is not found and *is_gone*."""
         key_no = self._next_no
-        self._next_no += 1
         try:
             key = open_key()
             current = _OpenKey(key=key, key_no=key_no, path=path, subkeys=iter(()))
             self._stack.append(current)
             last_write = key.info().last_modified_win_timestamp
         except READ_ERRORS as exc:
+            if isinstance(exc, RegistryKeyNotFoundError) and is_gone():
+                return
+            self._next_no += 1
             yield RegistryKeyRecord(key_no=key_no, path=path, last_write=None, error=_error_name(exc), unread=True)
             return
+        self._next_no += 1
         yield RegistryKeyRecord(key_no=key_no, path=path, last_write=last_write)
         yield from self._values(current)
         if self._with_subkeys:

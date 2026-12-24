@@ -219,16 +219,22 @@ def _add_windows_root(reading: _Reading, windows_root: str) -> None:
         RegistrySourceError: No hive of the folder can be read.
     """
     before = len(reading.roots)
+    missing: list[str] = []
+    broken: list[str] = []
     for hive in find_hives(windows_root):
         if hive.path is None:
-            reading.warn(NoticeCode.HIVE_MISSING, f"{hive.label}: no hive read: {hive.problem}")
+            missing.append(f"{hive.label}: no hive read: {hive.problem}")
+            reading.warn(NoticeCode.HIVE_MISSING, missing[-1])
             continue
         try:
             reading.add_hive(hive.label, str(hive.path))
         except (*READ_ERRORS, RegistrySourceError) as exc:
-            reading.warn(NoticeCode.HIVE_MISSING, f"{hive.label}: cannot read {printable(str(hive.path))}: {exc}")
+            broken.append(f"{hive.label}: cannot read {printable(str(hive.path))}: {exc}")
+            reading.warn(NoticeCode.HIVE_MISSING, broken[-1])
     if len(reading.roots) == before:
-        msg = f"no hive could be read in {printable(windows_root)}: {reading.notices[-1].message}"
+        # The warnings go with the refusal, and a hive that is there but broken says more than one that is not there.
+        reasons = "; ".join((broken or missing)[:_EXAMPLES])
+        msg = f"no hive could be read in {printable(windows_root)}: {reasons}"
         raise RegistrySourceError(msg)
 
 

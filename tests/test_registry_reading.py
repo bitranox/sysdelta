@@ -169,7 +169,9 @@ def test_a_windows_folder_without_one_readable_hive_is_refused(tmp_path: Path) -
     config.mkdir(parents=True)
     (config / "SOFTWARE").write_bytes(b"broken")
     with (
-        pytest.raises(RegistrySourceError, match="no hive could be read"),
+        pytest.raises(
+            RegistrySourceError, match=r"no hive could be read in .*: HKLM\\SOFTWARE: cannot read .*SOFTWARE"
+        ),
         open_registry(RegistryRequest(windows_root=str(tmp_path))),
     ):
         pass
@@ -290,7 +292,7 @@ def test_the_running_registry_has_one_root_per_hive_and_no_link(tmp_path: Path) 
 def test_a_key_deleted_during_the_reading_hides_no_other_key() -> None:
     subkeys = ["A", "B", "C"]
     trees = {"HKLM": {"": ["SOFTWARE"], "\\SOFTWARE": subkeys}, "HKU": {"": list[str]()}}
-    changes: dict[str, Callable[[], None]] = {"\\SOFTWARE\\A": lambda: subkeys.remove("A")}
+    changes: dict[str, Callable[[], None]] = {"\\SOFTWARE\\B": lambda: subkeys.remove("A")}
     with open_registry(
         RegistryRequest(live=True), open_live_key=lambda top: ChangingKey(trees[top], "", changes)
     ) as reading:

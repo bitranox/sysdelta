@@ -99,6 +99,28 @@ def test_a_damaged_key_below_another_does_not_end_what_is_unknown() -> None:
     assert _changes(old, new) == ["metadata A", "metadata A\\B", "deleted D"]
 
 
+def test_a_deletion_in_a_whole_key_below_a_damaged_one_is_reported() -> None:
+    whole = [
+        _key(""),
+        _value("", "r"),
+        _key("A"),
+        _key("A\\B"),
+        _value("A\\B", "x"),
+        _value("A\\B", "y"),
+        _key("A\\B\\C"),
+    ]
+    damaged = [_key("", damaged=True), _key("A"), _key("A\\B"), _value("A\\B", "y")]
+    assert _changes(whole, damaged) == ["metadata ", "deleted A\\B 'x'", "deleted A\\B\\C"]
+    assert _changes(damaged, whole) == ["metadata ", "added A\\B 'x'", "added A\\B\\C"]
+
+
+def test_what_follows_a_whole_key_is_unknown_again_in_the_damaged_one_around_it() -> None:
+    whole = [_key("A"), _key("A\\B"), _key("A\\C"), _value("A\\C", "x"), _key("A\\C\\D"), _key("E")]
+    damaged = [_key("A", damaged=True), _key("A\\B")]
+    assert _changes(whole, damaged) == ["metadata A", "deleted E"]
+    assert _changes(damaged, whole) == ["metadata A", "added E"]
+
+
 def test_everything_is_unknown_when_the_root_key_could_not_be_read() -> None:
     old = [_key(""), _value("", "x"), _key("A"), _value("A", "y")]
     assert _changes(old, [_key("", last_write=None, unread=True)]) == ["metadata "]

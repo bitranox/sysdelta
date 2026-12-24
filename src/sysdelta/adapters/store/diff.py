@@ -288,7 +288,7 @@ def _registry_errors_notices(pairs: tuple[_RootPair, ...]) -> tuple[Notice, ...]
             code=NoticeCode.REGISTRY_UNREAD,
             message=(
                 f"the {side} snapshot could not read {errors} of its registry keys whole (see its error column); "
-                "what that snapshot lacks in or below such a key is unknown and not reported"
+                "what that snapshot could have lost with such a key is unknown and not reported"
             ),
         )
         for side, errors in sides

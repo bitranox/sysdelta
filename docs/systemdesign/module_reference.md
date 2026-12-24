@@ -572,10 +572,11 @@ both sides and the same; when the file's own name differs, or a folder above it 
 and is not the same folder renamed, only while the file ids do not show another file), `metadata`,
 `type_changed` or `self` (the tool's own output files,
 their partial files `<output>.<16 lowercase hex>.partial` when every side of the row is a
-regular file or the error row of one that vanished while it was walked, and the times of their
-parent directories). Three groups are hidden
+regular file or the error row of one that vanished while it was walked, the times of their
+parent directories, and the last run time Windows notes in the registry for the program running
+sysdelta). Three groups are hidden
 from the summary unless `--include` names them: `noise` (a metadata change of the access time
-alone), `volatile` (cache and temp areas, such as `/tmp/` or `/var/cache/` below a filesystem
+alone, or of a registry key's last write alone), `volatile` (cache and temp areas, such as `/tmp/` or `/var/cache/` below a filesystem
 root, or a `.cache` directory anywhere) and `self`. The diff file holds every row whatever
 `--include` says.
 
@@ -615,9 +616,9 @@ there as kind `other` with its error; beside the other snapshot's row it is `met
 Registry keys and values of a hive are paired by name without regard to case, as Windows does. A
 value whose data differs is `modified`, or `silent` when the last write of its key did not move;
 one whose type alone differs is `type_changed`. A key whose last write alone differs is `metadata`
-and `noise`, because every change of a value brings one. What a snapshot lacks in or below a
-key it could not read whole is unknown and not reported; what both hold there is compared, and what
-only the other one lacks is reported. One `registry_unread` warning per snapshot counts those keys.
+and `noise`, because every change of a value brings one. An entry a snapshot
+lacks is unknown and not reported when the closest key around it that this snapshot holds was not read
+whole; below a damaged key, one that was read whole shows what it holds, so its changes are reported. One `registry_unread` warning per snapshot counts those keys.
 
 Roots are paired by label. A label present in one snapshot only gives an `unpaired_root`
 warning and all its entries as `added` or `deleted`. A label captured case-insensitive in one
