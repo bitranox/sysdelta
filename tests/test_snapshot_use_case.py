@@ -37,6 +37,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping, Sequence
 
     from sysdelta.application.ports import SnapshotSink
+    from sysdelta.domain.registry import RegistryItem
 
 OUTPUT = "/opt/out/snap.sdsnap"
 
@@ -57,7 +58,13 @@ class FakeSink:
     by_root: dict[int, list[FileRecord]] = field(default_factory=dict[int, list[FileRecord]])
     leftovers: tuple[Path, ...] = ()
     leftover_error: OSError | None = None
+    registry: list[tuple[int, tuple[RegistryItem, ...]]] = field(
+        default_factory=list["tuple[int, tuple[RegistryItem, ...]]"]
+    )
     own: dict[int, tuple[OwnEntry, ...]] = field(default_factory=dict[int, "tuple[OwnEntry, ...]"])
+
+    def add_registry_items(self, root_id: int, items: Sequence[RegistryItem]) -> None:
+        self.registry.append((root_id, tuple(items)))
 
     def add_own_entries(self, root_id: int, entries: Sequence[OwnEntry]) -> None:
         self.own[root_id] = tuple(entries)

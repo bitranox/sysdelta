@@ -75,22 +75,28 @@ from .connection import (
     schema_error,
     store_error,
 )
+from .registry_tables import REGISTRY_SCHEMA, RegistryTableWriter, registry_rows
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
     from pathlib import Path
     from types import TracebackType
 
+    from ...domain.registry import RegistryItem
+    from ...domain.registry_changes import RegistryRow
+
 #: ``PRAGMA application_id`` of a snapshot store: ASCII ``SDS1``.
 SNAPSHOT_APPLICATION_ID: Final = 1396986673
 #: ``PRAGMA user_version`` of the schema this release writes, the only one it reads.
-SNAPSHOT_SCHEMA_VERSION: Final = 3
+SNAPSHOT_SCHEMA_VERSION: Final = 4
 
 _FORMAT_NAME: Final = "sdsnap"
 
-_SCHEMA: Final = """
+
+_SCHEMA: Final = (
+    """
 PRAGMA application_id = 1396986673;
-PRAGMA user_version = 3;
+PRAGMA user_version = 4;
 
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 
@@ -147,6 +153,8 @@ CREATE TABLE own_entries (
     PRIMARY KEY (root_id, rel_path, name_key, role)
 ) WITHOUT ROWID;
 """
+    + REGISTRY_SCHEMA
+)
 
 _INSERT_ROOT: Final = (
     "INSERT INTO roots (label, source_kind, os_path, fs_type, case_insensitive, capabilities) VALUES (?, ?, ?, ?, ?, ?)"
@@ -177,8 +185,12 @@ _INSERT_FILE: Final = (
 _INSERT_META: Final = "INSERT INTO meta (key, value) VALUES (?, ?)"
 _UPDATE_COUNTERS: Final = (
     "UPDATE roots SET "
-    "entries = (SELECT COUNT(*) FROM files WHERE files.root_id = roots.root_id), "
+    "entries = (SELECT COUNT(*) FROM files WHERE files.root_id = roots.root_id) "
+    "+ (SELECT COUNT(*) FROM registry_keys AS k WHERE k.root_id = roots.root_id) "
+    "+ (SELECT COUNT(*) FROM registry_keys AS k JOIN registry_values AS v ON v.key_id = k.key_id "
+    "WHERE k.root_id = roots.root_id), "
     "errors = (SELECT COUNT(*) FROM files WHERE files.root_id = roots.root_id AND files.error IS NOT NULL) "
+    "+ (SELECT COUNT(*) FROM registry_keys AS k WHERE k.root_id = roots.root_id AND k.error IS NOT NULL) "
     "RETURNING root_id, entries, errors"
 )
 _SELECT_META: Final = "SELECT key, value FROM meta"
@@ -225,10 +237,23 @@ _EXACT_TIMES_MAX_LENGTH: Final = 512
 #: Each is one seek on the ``files`` primary key, where ``NOT IN (SELECT root_id FROM roots)``
 #: would read every entry row. A NULL ``root_id`` cannot be stored: it is part of the primary key
 #: of a ``WITHOUT ROWID`` table.
-_SELECT_ROOT_ID_BELOW: Final = "SELECT root_id FROM files WHERE root_id < ? LIMIT 1"
-_SELECT_ROOT_ID_BETWEEN: Final = "SELECT root_id FROM files WHERE root_id > ? AND root_id < ? LIMIT 1"
-_SELECT_ROOT_ID_ABOVE: Final = "SELECT root_id FROM files WHERE root_id > ? LIMIT 1"
-_SELECT_ANY_ROOT_ID: Final = "SELECT root_id FROM files LIMIT 1"
+#: The registry keys are looked up the same way, through their index.
+_SELECT_ROOT_ID_BELOW: Final = (
+    "SELECT * FROM (SELECT root_id FROM files WHERE root_id < ?1 LIMIT 1) "
+    "UNION ALL SELECT * FROM (SELECT root_id FROM registry_keys WHERE root_id < ?1 LIMIT 1)"
+)
+_SELECT_ROOT_ID_BETWEEN: Final = (
+    "SELECT * FROM (SELECT root_id FROM files WHERE root_id > ?1 AND root_id < ?2 LIMIT 1) "
+    "UNION ALL SELECT * FROM (SELECT root_id FROM registry_keys WHERE root_id > ?1 AND root_id < ?2 LIMIT 1)"
+)
+_SELECT_ROOT_ID_ABOVE: Final = (
+    "SELECT * FROM (SELECT root_id FROM files WHERE root_id > ?1 LIMIT 1) "
+    "UNION ALL SELECT * FROM (SELECT root_id FROM registry_keys WHERE root_id > ?1 LIMIT 1)"
+)
+_SELECT_ANY_ROOT_ID: Final = (
+    "SELECT * FROM (SELECT root_id FROM files LIMIT 1) "
+    "UNION ALL SELECT * FROM (SELECT root_id FROM registry_keys LIMIT 1)"
+)
 
 
 def _file_values(record: FileRecord) -> tuple[object, ...]:
@@ -331,6 +356,7 @@ class SnapshotWriter:
         self._connection: sqlite3.Connection | None = connection
         self._output = output
         self._partial = partial
+        self._registry = RegistryTableWriter()
         self._handed_over = False
 
     @property
@@ -400,6 +426,21 @@ class SnapshotWriter:
             # 64 bits are stored as a bound plus their exact text, so only another integer
             # field (a size, a mode) from another producer of records can get here.
             raise StoreAccessError(f"{self._partial}: cannot access the store: {exc}") from exc
+
+    def add_registry_items(self, root_id: int, items: Sequence[RegistryItem]) -> None:
+        """Store *items* of registry root *root_id* in one transaction, in the order the walk yielded them.
+
+        A root's items may come in several calls, but not mixed with another root's.
+
+        Raises:
+            StoreAccessError: An item cannot be written.
+        """
+        connection = self._open()
+        try:
+            self._registry.add(connection, root_id, items)
+            connection.commit()
+        except sqlite3.Error as exc:
+            raise store_error(exc, self._partial) from exc
 
     def add_own_entries(self, root_id: int, entries: Sequence[OwnEntry]) -> None:
         """Store which names of root *root_id* are sysdelta's own; a name stored before stays once.
@@ -784,6 +825,18 @@ class SnapshotReader:
         """
         for row in self._rows(_SELECT_ROOT_FILES, (root_id,)):
             yield _text(row["match_key"]), self._decode(row)
+
+    def registry_rows(self, root_id: int) -> Iterator[RegistryRow]:
+        """Yield the keys and values of one registry root in the order a comparison needs.
+
+        Raises:
+            StoreFormatError: A row holds a value it cannot hold.
+            StoreAccessError: The file cannot be read.
+        """
+        try:
+            yield from registry_rows(self._rows, root_id)
+        except ValueError as exc:
+            raise StoreFormatError(f"{self._path}: invalid registry row: {exc}") from exc
 
     def own_entries(self, root_id: int) -> Iterator[OwnEntry]:
         """Yield the names of one root that the snapshot's run recorded as sysdelta's own.

@@ -168,9 +168,9 @@ def test_a_finished_snapshot_has_the_pinned_schema(tmp_path: Path) -> None:
     connection = sqlite3.connect(path)
     try:
         assert connection.execute("PRAGMA application_id").fetchone()[0] == SNAPSHOT_APPLICATION_ID == 1396986673
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == SNAPSHOT_SCHEMA_VERSION == 3
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == SNAPSHOT_SCHEMA_VERSION == 4
         tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-        assert tables == {"meta", "roots", "files", "own_entries"}
+        assert tables == {"meta", "roots", "files", "own_entries", "registry_keys", "registry_values"}
         files = tuple(row[1] for row in connection.execute("PRAGMA table_info(files)"))
         key = {row[5]: (row[1], row[3]) for row in connection.execute("PRAGMA table_info(files)") if row[5]}
         roots = tuple(row[1] for row in connection.execute("PRAGMA table_info(roots)"))
@@ -191,7 +191,7 @@ def test_meta_holds_exactly_the_pinned_keys(tmp_path: Path) -> None:
         connection.close()
     assert set(meta) == PINNED_META_KEYS
     assert meta["format"] == "sdsnap"
-    assert meta["schema_version"] == "3"
+    assert meta["schema_version"] == "4"
     options: object = json.loads(meta["options"])
     assert isinstance(options, dict)
     assert set(cast("dict[str, object]", options)) == {
@@ -921,7 +921,8 @@ def test_a_sqlite_file_of_another_application_is_not_a_snapshot(tmp_path: Path) 
     [
         (1, "take the snapshot again"),
         (2, "take the snapshot again"),
-        (4, "upgrade sysdelta to read it"),
+        (3, "take the snapshot again"),
+        (5, "upgrade sysdelta to read it"),
         (99, "upgrade sysdelta to read it"),
     ],
 )
@@ -935,7 +936,7 @@ def test_an_unknown_schema_version_is_refused(tmp_path: Path, version: int, advi
     with pytest.raises(SchemaVersionError) as caught:
         open_snapshot(path)
     assert str(caught.value) == (
-        f"{path}: snapshot schema version {version} is not supported (this release reads version 3); {advice}"
+        f"{path}: snapshot schema version {version} is not supported (this release reads version 4); {advice}"
     )
 
 

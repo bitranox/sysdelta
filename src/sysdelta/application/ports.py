@@ -45,7 +45,8 @@ class SnapshotSink(Protocol):
 
     ``partial_path`` is the file the sink writes until ``finish`` puts it in place (unique to
     this run, so the walk can leave it out); ``add_root`` returns the root's number (1, 2, ...
-    in call order); ``add_files`` stores a batch of entries of that root; ``add_own_entries``
+    in call order); ``add_files`` stores a batch of entries of that root; ``add_registry_items``
+    stores a batch of what the walk of a registry root yielded, one root after the other; ``add_own_entries``
     stores which names of that root are sysdelta's own, each once; ``finish`` writes the
     metadata, puts the file in place and returns what it holds of each root, by the root number (a
     name listed twice is stored once, so only the sink can count); ``abort`` discards everything
@@ -64,6 +65,8 @@ class SnapshotSink(Protocol):
     def add_root(self, info: RootInfo) -> int: ...
 
     def add_files(self, root_id: int, records: Sequence[FileRecord]) -> None: ...
+
+    def add_registry_items(self, root_id: int, items: Sequence[RegistryItem]) -> None: ...
 
     def add_own_entries(self, root_id: int, entries: Sequence[OwnEntry]) -> None: ...
 
