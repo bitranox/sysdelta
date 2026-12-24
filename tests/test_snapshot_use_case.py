@@ -150,12 +150,14 @@ def test_meta_carries_the_options_and_self_paths() -> None:
         system=True,
         force=True,
         read_chunk_bytes=8192,
+        programs=("C:\\Tools\\python.exe",),
     )
 
     result = take_snapshot(request, ports=harness.ports())
 
     meta = _sink(harness).meta
     assert meta is not None
+    assert meta.self_programs == ("C:\\Tools\\python.exe",)
     assert meta.tool_version == "9.9.9"
     assert (meta.host, meta.os, meta.os_release) == ("host-a", "linux", "Linux-test")
     assert meta.hash_algorithm is HashAlgorithm.XXH3

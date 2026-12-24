@@ -602,6 +602,7 @@ def _meta(
         hash_algorithm=request.hash_algorithm,
         options=_options(request),
         self_paths=(*_self_paths(request, sink), *spellings),
+        self_programs=request.programs,
         atime_policy=atime_policy,
     )
 

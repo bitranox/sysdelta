@@ -176,6 +176,7 @@ class SnapshotMeta:
     options: SnapshotOptions
     self_paths: tuple[str, ...]
     atime_policy: str
+    self_programs: tuple[str, ...] = ()
 
 
 def _entry_set_value(options: SnapshotOptions, option: EntrySetOption) -> object:

@@ -36,6 +36,7 @@ from ..envelope import display_text, emit_failure, emit_success
 from ..exit_codes import ExitCode
 from ..output_path import output_path
 from ..registry_options import RegistryArguments, registry_request
+from ..running_programs import running_programs
 from ..typed_click import option
 
 if TYPE_CHECKING:
@@ -150,6 +151,7 @@ def _build_request(
         batch_rows=settings.batch_rows,
         read_chunk_bytes=settings.read_chunk_bytes,
         registry=registry,
+        programs=running_programs(),
     )
 
 

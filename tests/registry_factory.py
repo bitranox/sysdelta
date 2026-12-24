@@ -32,7 +32,11 @@ def value(number: int, name: str, data: bytes = b"1", *, reg_type: int = 3, kept
 
 
 def write_registry_snapshot(
-    path: Path, roots: Mapping[str, Sequence[RegistryItem]], *, source_kind: SourceKind = SourceKind.HIVE
+    path: Path,
+    roots: Mapping[str, Sequence[RegistryItem]],
+    *,
+    source_kind: SourceKind = SourceKind.HIVE,
+    self_programs: tuple[str, ...] = (),
 ) -> Path:
     """Write a snapshot whose roots are registry hives, by label."""
     writer = create_snapshot(path, force=False)
@@ -59,6 +63,7 @@ def write_registry_snapshot(
             hash_algorithm=HashAlgorithm.SHA256,
             options=SnapshotOptions(),
             self_paths=(),
+            self_programs=self_programs,
             atime_policy="x",
         )
     )

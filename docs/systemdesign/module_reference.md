@@ -20,6 +20,8 @@ moves or removes a module, a CLI option or a public name.
 - `src/sysdelta/domain/volatile.py`  -  Volatile-path rule and the default exclude patterns
 - `src/sysdelta/domain/acl.py`  -  Readable text of a Linux POSIX ACL extended attribute value
 - `src/sysdelta/domain/registry.py`  -  Registry keys and values: their records, paths and names (`safe_name` escapes what text cannot hold), match keys, readable data and the classification of one pair
+- `src/sysdelta/domain/own_traces.py`  -  The registry values Windows writes because sysdelta ran: the last run
+  time (BAM) of a program either snapshot names in `self_programs`; `diff` gives them the category `self`
 - `src/sysdelta/domain/registry_changes.py`  -  Pairs the ordered keys and values of one hive in two snapshots
 - `src/sysdelta/domain/classify.py`  -  Diff classification of one entry pair, the self rule and the summary counts
 
@@ -69,6 +71,7 @@ moves or removes a module, a CLI option or a public name.
   - `root.py`  -  Root command group
   - `main.py`  -  Entry point
   - `output_path.py`  -  `output_path`: the `-o/--output` value of `snap`, `diff` and `export` made absolute; an empty value is a usage error
+  - `running_programs.py`  -  The real paths of the Python programs this process consists of (Windows only)
   - `registry_options.py`  -  The registry options of `snap`, checked and turned into a `RegistryRequest`
   - `typed_click.py`  -  Strictly typed wrappers for rich_click's `option`, `argument`, `version_option` and `get_current_context`
   - `envelope.py`  -  The `--json` envelope and the `Warning:`/`Error:` lines the snapshot commands share; `emit_rows` streams a row listing; `display_text` (`safe_text`, then `printable`) is how every command shows a path or message
@@ -720,7 +723,8 @@ in the snapshot's `roots` table stops `show`, `export` and `diff`
   `self_paths` (JSON list: the output, this run's partial file name, then every other path a
   walk spelled the output as, such as the root's spelling of an output given through a
   symbolic link into a root, each once in the order first seen; `diff` knows the output by it
-  where no walk recorded an own entry).
+  where no walk recorded an own entry), `self_programs` (JSON list: on Windows the real paths of the
+  Python programs that took the snapshot, else empty; see `own_traces.py`).
 - `roots`: `root_id`, `label` (unique), `source_kind` (`live`, `path`, `registry` or `hive`), `os_path`, `fs_type`,
   `case_insensitive`, `capabilities` (JSON list), `entries`, `errors`.
 - `files`, primary key `(root_id, match_key, rel_path, name_key)`: `match_key`,

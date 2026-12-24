@@ -104,6 +104,7 @@ PINNED_META_KEYS = {
     "atime_policy",
     "options",
     "self_paths",
+    "self_programs",
 }
 
 

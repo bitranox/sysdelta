@@ -14,8 +14,11 @@ Example:
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING, Final, NamedTuple
 
+from .enums import DiffCategory
+from .own_traces import is_own_trace
 from .pairing import EntryPair, pair_rows
 from .registry import (
     MATCH_SEPARATOR,
@@ -27,7 +30,7 @@ from .registry import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator
+    from collections.abc import Collection, Iterable, Iterator
 
     from .classify import Classification
 
@@ -108,12 +111,15 @@ def _classified(pair: EntryPair[RegistryRow], state: _KeyState) -> Classificatio
     return classify_value_pair(_value_of(pair.old), _value_of(pair.new), same_last_write=state.same_last_write)
 
 
-def registry_changes(old: Iterable[RegistryRow], new: Iterable[RegistryRow]) -> Iterator[RegistryChange]:
+def registry_changes(
+    old: Iterable[RegistryRow], new: Iterable[RegistryRow], *, own_programs: Collection[str] = ()
+) -> Iterator[RegistryChange]:
     """Compare the registry entries of one root in two snapshots.
 
     Args:
         old: The earlier snapshot's rows, ascending by :func:`row_order`.
         new: The later snapshot's rows, in the same order.
+        own_programs: Full paths of the programs that took the snapshots; what Windows notes about them is ``self``.
 
     Yields:
         Every difference, a key before its values and these before the keys below it. Memory does not
@@ -131,6 +137,10 @@ def registry_changes(old: Iterable[RegistryRow], new: Iterable[RegistryRow]) -> 
             continue
         classification = _classified(pair, state)
         if classification is not None:
+            if is_own_trace(
+                _value_of(pair.new), key_path="" if pair.new is None else pair.new.path, programs=own_programs
+            ):
+                classification = replace(classification, category=DiffCategory.SELF)
             yield RegistryChange(pair.match_key, pair.old, pair.new, classification)
 
 

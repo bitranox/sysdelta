@@ -14,6 +14,7 @@ from lib_layered_config import Config
 from snapshot_fakes import FakeReading, Harness
 
 from sysdelta.adapters import cli as cli_mod
+from sysdelta.adapters.cli.running_programs import running_programs
 from sysdelta.adapters.store.view import open_store
 from sysdelta.application.models import HiveRequest, RegistryRequest, RowQuery
 from sysdelta.application.snapshot import take_snapshot
@@ -192,3 +193,14 @@ def test_a_wrong_data_limit_stops_the_run(cli_runner: CliRunner, tmp_path: Path)
     assert result.exit_code == 78
     assert "registry.keep_data_max_bytes: " in flat(result.stderr)
     assert harness.registry_asked == []
+
+
+def test_a_snapshot_names_the_programs_that_took_it(cli_runner: CliRunner, tmp_path: Path) -> None:
+    """On Windows there is at least one; elsewhere none is noted, so none is named."""
+    harness, services = _recording()
+    result = _snap(cli_runner, "-o", str(tmp_path / "s"), "--hive", f"H={_hive(tmp_path / 'h')}", obj=services)
+    assert result.exit_code == 0, result.output
+    assert harness.sink is not None
+    assert harness.sink.meta is not None
+    assert harness.sink.meta.self_programs == running_programs()
+    assert bool(running_programs()) == (sys.platform == "win32")

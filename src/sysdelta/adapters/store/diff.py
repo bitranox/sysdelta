@@ -508,8 +508,9 @@ def _registry_side(reader: SnapshotReader, root: StoredRoot | None) -> Generator
 def _registry_changes(pair: _RootPair, old: SnapshotReader, new: SnapshotReader) -> Iterator[_Change]:
     """The rows of one registry root in ascending ``match_key`` order."""
     old_rows, new_rows = _registry_side(old, pair.old), _registry_side(new, pair.new)
+    own_programs = frozenset((*old.meta.self_programs, *new.meta.self_programs))
     try:
-        for change in registry_changes(old_rows, new_rows):
+        for change in registry_changes(old_rows, new_rows, own_programs=own_programs):
             yield _registry_change(pair, change)
     finally:
         old_rows.close()

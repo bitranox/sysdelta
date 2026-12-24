@@ -276,6 +276,7 @@ class SnapshotRequest:
         batch_rows: The most entries written in one batch.
         read_chunk_bytes: How many bytes one read takes.
         registry: The registry to read, before the files; None reads none. With one, *roots* may be empty.
+        programs: Full paths of the programs this run consists of; Windows notes in its registry that they ran.
     """
 
     output: Path
@@ -294,6 +295,7 @@ class SnapshotRequest:
     batch_rows: int = 1000
     read_chunk_bytes: int = 1048576
     registry: RegistryRequest | None = None
+    programs: tuple[str, ...] = ()
 
 
 class RootCounts(NamedTuple):

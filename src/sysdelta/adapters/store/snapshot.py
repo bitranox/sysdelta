@@ -342,6 +342,7 @@ def _meta_rows(meta: SnapshotMeta) -> tuple[tuple[str, object], ...]:
         ("atime_policy", bindable(meta.atime_policy)),
         ("options", _options_json(meta.options)),
         ("self_paths", _json_text([safe_text(path) for path in meta.self_paths])),
+        ("self_programs", _json_text([safe_text(path) for path in meta.self_programs])),
     )
 
 
@@ -717,6 +718,7 @@ def _meta_from_rows(rows: dict[str, str]) -> SnapshotMeta:
         hash_algorithm=HashAlgorithm(rows["hash_algorithm"]),
         options=_options_from_json(rows["options"]),
         self_paths=_text_list(_json_value(rows["self_paths"])),
+        self_programs=_text_list(_json_value(rows["self_programs"])),
         atime_policy=rows["atime_policy"],
     )
 

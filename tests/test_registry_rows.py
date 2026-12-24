@@ -16,7 +16,7 @@ from sysdelta.adapters.store.export import export_store
 from sysdelta.adapters.store.view import open_store
 from sysdelta.application.models import DIFF_COLUMNS, SNAPSHOT_COLUMNS, DiffRequest, RowQuery
 from sysdelta.composition import build_testing
-from sysdelta.domain.enums import DiffCategory, ExportFormat, NoticeCode, SourceKind
+from sysdelta.domain.enums import DiffCategory, ExportFormat, IncludeGroup, NoticeCode, SourceKind
 from sysdelta.domain.errors import RootMismatchError
 from sysdelta.domain.registry import RegistryKeyFailure
 
@@ -206,3 +206,34 @@ def test_show_names_the_value_a_line_is_about(tmp_path: Path, cli_runner: CliRun
         f"value {SOFTWARE}\\App Mode",
     ]
     assert changed.output.splitlines()[0] == f"added {SOFTWARE}\\App Mo\\x1bre"
+
+
+BAM = "ControlSet001\\Services\\bam\\State\\UserSettings"
+PYTHON = "C:\\Tools\\python.exe"
+
+
+@pytest.mark.parametrize("recorded_in", ["old", "new"])
+def test_the_last_run_time_of_the_program_that_took_a_snapshot_is_self(tmp_path: Path, recorded_in: str) -> None:
+    """Windows notes it once the program ran, so either snapshot can be the one that names the program."""
+    names = ("\\Device\\HarddiskVolume3\\tools\\Python.exe", "\\Device\\HarddiskVolume3\\Tools\\other.exe")
+
+    def items(data: bytes, last_write: int) -> list[RegistryItem]:
+        return [key(0, f"{BAM}\\S-1-5-18", last_write=last_write), *(value(0, name, data) for name in names)]
+
+    paths = {
+        side: write_registry_snapshot(
+            tmp_path / f"{side}.sdsnap",
+            {"HKLM\\SYSTEM": items(side.encode(), number)},
+            self_programs=(PYTHON,) if side == recorded_in else (),
+        )
+        for number, side in enumerate(("old", "new"), start=1)
+    }
+    output = tmp_path / "out.sddiff"
+    result = diff_snapshots(DiffRequest(old=paths["old"], new=paths["new"], output=output, tool_version="1"))
+    everything = RowQuery(include=frozenset(IncludeGroup))
+    assert [_cells(row, "value_name", "category") for row in _rows(output, everything)] == [
+        (None, "metadata"),
+        (names[1], "modified"),
+        (names[0], "self"),
+    ]
+    assert result.tally[DiffCategory.SELF, False, False] == 1
