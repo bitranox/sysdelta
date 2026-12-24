@@ -29,6 +29,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   (`old_type`, `new_type`, `old_data`, `new_data` in a diff). `--protected-hives` includes all of
   SAM and SECURITY, account password hashes among them. A hive whose last write did not finish
   gives a warning, because its newest changes may be missing.
+- On Windows a snapshot, diff or export can be read only by the user who made it, administrators and
+  the system, whatever the folder it is written to allows. On Linux and macOS its mode is 0600.
 - Configuration section `[registry]`: `keep_data_max_bytes` (default 65536), the largest registry
   value whose data a snapshot keeps.
 - `sysdelta show FILE` lists the rows of a snapshot or a diff, filtered by `--category`,

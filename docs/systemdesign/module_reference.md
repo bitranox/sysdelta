@@ -52,6 +52,7 @@ moves or removes a module, a CLI option or a public name.
   - `__init__.py`  -  Package marker
   - `connection.py`  -  The only place that opens SQLite: connection helpers, the URI a store is opened through (`sqlite_file_uri`: a UNC path gets an empty authority), error mapping (`store_error`), rows fetched one at a time, so a row generator closed after its connection raises nothing (`fetched_rows`), output preparation (`prepare_output`, returning the checked `PreparedOutput` the placement takes), the 0600 file mode, the partial-file lifecycle every writer shares (`write_via_partial`, `create_store`, `put_in_place` with its no-replace placement without `--force`, `discard_partial`) and the output-is-an-input refusal (`refuse_output_among`)
   - `snapshot.py`  -  The `.sdsnap` writer (`create_snapshot`) and reader (`open_snapshot`)
+  - `private_file.py`  -  Creates a file on Windows that only its user, administrators and the system can open
   - `registry_tables.py`  -  The registry tables of a snapshot: schema, writer and reader
   - `registry_cells.py`  -  What the listed columns hold for a registry key or value
   - `diff.py`  -  `diff_snapshots`: pairs two snapshots by root label and their entries by name (`domain/pairing.py`) and writes the `.sddiff` store
@@ -166,6 +167,7 @@ moves or removes a module, a CLI option or a public name.
 - `tests/test_permission_defaults.py`  -  `config-deploy` hands permissions to lib_layered_config: `--set` overrides, `.env` and deployed destinations never decide a mode, refusals exit 78
 - `tests/test_platform_markers.py`  -  The `os_*` markers skip a test off its platform
 - `tests/test_ports.py`  -  Protocol conformance tests
+- `tests/test_private_file.py`  -  Who may read the files sysdelta writes on Windows
 - `tests/test_property_overrides.py`  -  Property-based `--set` override tests
 - `tests/test_quickstart_notebook.py`  -  The Quickstart notebook installs a checkout whatever its path looks like
 - `tests/test_registry_reading.py`  -  Which hives a snapshot reads, under which names, and what it warns about
@@ -403,7 +405,8 @@ unless it is the run's own current partial file. Only a regular file can be a pa
 (for `diff`, also the error row of one that vanished while it was walked): a directory, a
 symbolic link, a FIFO, a socket or a device with such a name is none, and neither is a `diff`
 row whose kind changed between the snapshots. The written file is
-mode 0600 on POSIX. A store on a UNC path (`\\server\share\...`, an administrative share such as
+mode 0600 on POSIX; on Windows only its user, administrators and the system have rights on it, whatever
+its folder allows (`private_file.py`; FAT and exFAT keep no rights). A store on a UNC path (`\\server\share\...`, an administrative share such as
 `\\localhost\C$\...` included), written or read, is opened through `file:////server/share/...`:
 `Path.as_uri()` puts the server in the URI authority, which SQLite refuses (and drops when it is
 `localhost`), while an empty authority hands the Windows build the path `//server/share/...`,
@@ -1110,7 +1113,8 @@ exists, or that the test replacing it is named below.
   `--force`. The code also refuses, even with `--force`, an output that is not a regular file,
   and `diff` and `export` refuse an output that is one of their inputs, checked before the
   existing-file check (so `-o <input>` without `--force` reports `StoreAccessError`, not
-  `OutputExistsError`). Store files are created with mode 0600 on POSIX.
+  `OutputExistsError`). Store files are created with mode 0600 on POSIX and with rights for
+  their user, administrators and the system on Windows.
 - **`diff` warns with `options_differ` for options that change the entry set or keep files
   from a content compare, before `unpaired_root`.** Plan lines 171-172 and Task 8 rule 6 name
   `unpaired_root` as the only `diff` notice, and plan lines 285-287 pin four `NoticeCode`

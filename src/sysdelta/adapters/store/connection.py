@@ -39,6 +39,7 @@ from typing import TYPE_CHECKING, Final, TypeVar
 
 from ...domain.errors import OutputExistsError, SchemaVersionError, StoreAccessError, StoreFormatError, SysdeltaError
 from ...domain.paths import PARTIAL_SUFFIX, PARTIAL_TOKEN_HEX_DIGITS, own_name_key, partial_owner, safe_text
+from .private_file import create_private_file
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
@@ -361,14 +362,16 @@ def partial_name(output: Path) -> str:
 
 
 def _create_exclusive(path: Path) -> None:
-    """Create the empty file *path*; fail if anything is already there. Mode 0600 on POSIX."""
+    """Create the empty file *path*, readable by this user only; fail if anything is already there."""
+    if sys.platform == "win32":
+        create_private_file(path)
+        return
     # O_EXCL makes the create fail on any existing entry, a symlink planted there included, so
     # the file this run writes is one no other run or user can have opened first.
     descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, _PRIVATE_FILE_MODE)
     try:
-        if sys.platform != "win32":
-            # The umask may have narrowed the mode; pin it so the owner can write the file.
-            os.fchmod(descriptor, _PRIVATE_FILE_MODE)
+        # The umask may have narrowed the mode; pin it so the owner can write the file.
+        os.fchmod(descriptor, _PRIVATE_FILE_MODE)
     except OSError:
         os.close(descriptor)
         path.unlink(missing_ok=True)
@@ -380,8 +383,9 @@ def create_partial(output: Path) -> Path:
     """Create an empty partial file of *output* in its directory, owned by this run alone.
 
     The name is :func:`partial_name`; the file is created exclusively (``O_CREAT | O_EXCL``),
-    with mode 0600 on POSIX, before any content is written to it, so it is never readable by
-    others and never shared with another run. The caller writes it, renames it onto *output*
+    with mode 0600 on POSIX and rights for this user, administrators and the system on Windows,
+    before any content is written to it, so it is never readable by others and
+    never shared with another run. The caller writes it, renames it onto *output*
     and deletes only this file on failure.
 
     Args:
