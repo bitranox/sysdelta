@@ -1,4 +1,4 @@
-"""Peak memory of snap, diff, show and export does not grow with the size of the tree.
+"""Peak memory of snap, diff, show and export does not grow with the size of the tree or the hive.
 
 Each command runs as its own process, started by the small launcher in ``rss_probe`` so its peak
 resident size is its own. A tree of 2,000 files and one of 40,000 are measured; the bound on the
@@ -6,6 +6,10 @@ difference is 8 MiB. Measured on a prototype of the store's SQL shapes, the SQL 
 than 1 MiB between such sizes, inside a run-to-run spread of about 0.6 MiB; the rest of the bound is
 margin for the walker, the hashing threads and the allocator. Keeping one record per entry would add
 38,000 records between the two sizes, well over 20 MiB by estimate, and fail the bound.
+
+The registry is measured with hives of 2,000 and 40,000 keys, two values each: `snap` grew by 5.6 MiB
+between them and by 1.5 MiB more up to 160,000 keys. The hive reader marks each place it has listed, one
+byte per 32 bytes of the file.
 """
 
 from __future__ import annotations
@@ -17,6 +21,7 @@ import sys
 from typing import TYPE_CHECKING
 
 import pytest
+from hive_builder import HiveBuilder, K, V
 from layer_roots import SYSTEM_LAYER_ROOT_VARIABLES, USER_LAYER_ROOT_VARIABLES
 from rss_probe import run_and_measure
 
@@ -130,6 +135,50 @@ def test_show_and_export_peak_memory_is_flat_across_diff_sizes(runs: tuple[SizeR
 
     assert large.show_rss - small.show_rss <= BOUND_BYTES, (small.show_rss, large.show_rss)
     assert large.export_rss - small.export_rss <= BOUND_BYTES, (small.export_rss, large.export_rss)
+
+
+def _write_hive(path: Path, keys: int, *, content: int) -> None:
+    """A hive of *keys* keys, a hundred below each key of the first level; *content* changes every one."""
+    groups = [
+        K(
+            f"g{group:04d}",
+            subkeys=[
+                K(f"k{index:03d}", values=[V("a", b"%032d" % (group * 100 + index + content)), V("b", b"x")])
+                for index in range(100)
+            ],
+        )
+        for group in range(keys // 100)
+    ]
+    path.write_bytes(HiveBuilder().build(K("root", subkeys=groups)).data)
+
+
+def _registry_run(base: Path, keys: int) -> dict[str, int]:
+    """The peak memory of each command on two hives of *keys* keys."""
+    base.mkdir()
+    before, after, diff = base / "before.sdsnap", base / "after.sdsnap", base / "out.sddiff"
+    peaks: list[int] = []
+    for content, snapshot in enumerate((before, after)):
+        hive = base / f"{content}.hiv"
+        _write_hive(hive, keys, content=content)
+        peaks.append(_measured("snap", "-o", str(snapshot), "--hive", f"H={hive}"))
+    diff_peak = _measured("diff", str(before), str(after), "-o", str(diff))
+    assert _count_changes(diff) == keys
+    export = ("export", str(diff), "--format", "jsonl", "-o", str(base / "out.jsonl"))
+    return {
+        "snap": max(peaks),
+        "diff": diff_peak,
+        "show": _measured("show", str(diff), "--json"),
+        "export": _measured(*export),
+    }
+
+
+@pytest.mark.os_posix
+def test_registry_peak_memory_is_flat_across_hive_sizes(tmp_path: Path) -> None:
+    small = _registry_run(tmp_path / "small", SMALL_FILES)
+    large = _registry_run(tmp_path / "large", LARGE_FILES)
+
+    grown = {command: large[command] - peak for command, peak in small.items() if large[command] - peak > BOUND_BYTES}
+    assert grown == {}, (small, large)
 
 
 @pytest.mark.os_posix
