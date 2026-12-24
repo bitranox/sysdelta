@@ -16,17 +16,21 @@ from typing import TYPE_CHECKING, Final, Protocol
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping, Sequence
+    from contextlib import AbstractContextManager
     from pathlib import Path
 
     from lib_layered_config import Config
 
     from ..domain.enums import DeployTarget, ExportFormat, OutputFormat, SourceKind, StoreKind
     from ..domain.records import FileRecord, OwnEntry, RootInfo, SnapshotMeta
+    from ..domain.registry import RegistryItem
     from .models import (
         ContentPlan,
         DiffRequest,
         DiffResult,
         ExportResult,
+        Notice,
+        RegistryRequest,
         RootCounts,
         RowQuery,
         SnapshotRequest,
@@ -66,6 +70,31 @@ class SnapshotSink(Protocol):
     def finish(self, meta: SnapshotMeta) -> Mapping[int, RootCounts]: ...
 
     def abort(self) -> None: ...
+
+
+class RegistryReading(Protocol):
+    """The registry a snapshot reads, open: its roots, one walk per root, and what to warn about.
+
+    ``walk`` yields a key, then its values, then everything below it; a key or value that cannot be
+    read is an item with an error, never an exception. ``notices`` is complete once every root was walked.
+    """
+
+    @property
+    def roots(self) -> Sequence[RootInfo]: ...
+
+    @property
+    def notices(self) -> Sequence[Notice]: ...
+
+    def walk(self, root: RootInfo) -> Iterator[RegistryItem]: ...
+
+
+class OpenRegistry(Protocol):
+    """Open the registry *request* names; leaving the context removes whatever reading it put on the disk.
+
+    Raises :class:`~sysdelta.domain.errors.RegistrySourceError` when it cannot be read at all.
+    """
+
+    def __call__(self, request: RegistryRequest) -> AbstractContextManager[RegistryReading]: ...
 
 
 class CreateSnapshot(Protocol):
@@ -289,8 +318,10 @@ __all__ = [
     "IsInsideRoot",
     "ListSystemRoots",
     "MakeReadContent",
+    "OpenRegistry",
     "OpenStore",
     "ReadContent",
+    "RegistryReading",
     "ReportingWalkFiles",
     "SnapshotSink",
     "StoreView",

@@ -216,6 +216,41 @@ class RootRequest:
     source_kind: SourceKind = SourceKind.PATH
 
 
+#: Registry data larger than this is stored as its size and hash only, unless configured otherwise.
+KEEP_REGISTRY_DATA_MAX_BYTES: Final = 64 * 1024
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class HiveRequest:
+    """One hive file and the label its root gets."""
+
+    label: str
+    path: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RegistryRequest:
+    """Which registry a snapshot reads: the running one, single hive files, or those of a Windows drive.
+
+    Attributes:
+        live: Read the registry of the running Windows.
+        protected_hives: Read SAM and SECURITY from saved copies, because Windows denies reading them live.
+        hives: The hive files to read.
+        windows_root: The folder that holds the ``Windows`` folder whose hives to read.
+        keep_data_max_bytes: Larger value data is stored as its size and hash only.
+
+    Example:
+        >>> RegistryRequest(live=True).keep_data_max_bytes
+        65536
+    """
+
+    live: bool = False
+    protected_hives: bool = False
+    hives: tuple[HiveRequest, ...] = ()
+    windows_root: str | None = None
+    keep_data_max_bytes: int = KEEP_REGISTRY_DATA_MAX_BYTES
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class SnapshotRequest:
     """Everything one snapshot run needs: output, roots, options and engine settings.
@@ -424,6 +459,7 @@ class ExportResult:
 
 __all__ = [
     "DIFF_COLUMNS",
+    "KEEP_REGISTRY_DATA_MAX_BYTES",
     "KEEP_TEXT_MAX_BYTES",
     "SNAPSHOT_COLUMNS",
     "ContentPlan",
@@ -431,7 +467,9 @@ __all__ = [
     "DiffResult",
     "DiffRootSummary",
     "ExportResult",
+    "HiveRequest",
     "Notice",
+    "RegistryRequest",
     "RootCounts",
     "RootRequest",
     "RootSummary",
