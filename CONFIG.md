@@ -520,17 +520,18 @@ The file must exist and be readable; Click validates this before the command run
 
 ## Snapshot and Diff Settings
 
-The `[snapshot]` and `[diff]` sections tune how `sysdelta snap` and `sysdelta diff` spread their
-work and how much they hold in memory at once. None of them changes what a snapshot or a diff
-contains. The bundled defaults are in `defaultconfig.d/50-snapshot.toml`, which `config-deploy`
+The `[snapshot]`, `[registry]` and `[diff]` sections tune how `sysdelta snap` and `sysdelta diff`
+spread their work and how much they hold in memory at once. Only `registry.keep_data_max_bytes`
+changes what a snapshot contains: how large a registry value may be for its data to be kept. The bundled defaults are in `defaultconfig.d/50-snapshot.toml`, which `config-deploy`
 writes as `config.d/50-snapshot.toml`.
 
-| Key                         | Default   | Range          | Effect                                                                                                                                        |
-|-----------------------------|-----------|----------------|-----------------------------------------------------------------------------------------------------------------------------------------------|
-| `snapshot.hash_workers`     | `4`       | 1..64          | Threads reading file content (hash, executable type, kept text). More help on SSD and network storage, rarely on one disk.                    |
-| `snapshot.batch_rows`       | `1000`    | 1..100000      | The most entries written to the snapshot file in one batch. A batch is also written once its kept text reaches 64 MiB, whichever comes first. |
-| `snapshot.read_chunk_bytes` | `1048576` | 4096..67108864 | Bytes one read of a file takes (4 KiB to 64 MiB). Each thread holds one buffer of this size.                                                  |
-| `diff.batch_rows`           | `1000`    | 1..100000      | The most rows `diff` writes to the diff file in one batch.                                                                                    |
+| Key                            | Default   | Range          | Effect                                                                                                                                        |
+|--------------------------------|-----------|----------------|-----------------------------------------------------------------------------------------------------------------------------------------------|
+| `snapshot.hash_workers`        | `4`       | 1..64          | Threads reading file content (hash, executable type, kept text). More help on SSD and network storage, rarely on one disk.                    |
+| `snapshot.batch_rows`          | `1000`    | 1..100000      | The most entries written to the snapshot file in one batch. A batch is also written once its kept text reaches 64 MiB, whichever comes first. |
+| `snapshot.read_chunk_bytes`    | `1048576` | 4096..67108864 | Bytes one read of a file takes (4 KiB to 64 MiB). Each thread holds one buffer of this size.                                                  |
+| `registry.keep_data_max_bytes` | `65536`   | 0..1048576     | The largest registry value whose data is kept. Of larger data the snapshot holds size and hash, so `diff` finds a change but cannot show it.  |
+| `diff.batch_rows`              | `1000`    | 1..100000      | The most rows `diff` writes to the diff file in one batch.                                                                                    |
 
 ```toml
 [snapshot]
@@ -538,12 +539,15 @@ hash_workers = 4
 batch_rows = 1000
 read_chunk_bytes = 1048576
 
+[registry]
+keep_data_max_bytes = 65536
+
 [diff]
 batch_rows = 1000
 ```
 
 Every value is a whole number. A value outside its range, a quoted number (`"8"`), a fraction, a
-boolean or an unknown key in either section stops `snap` or `diff` before it writes anything,
+boolean or an unknown key in one of these sections stops `snap` or `diff` before it writes anything,
 with exit 78 and one line per problem naming the key:
 
 ```text

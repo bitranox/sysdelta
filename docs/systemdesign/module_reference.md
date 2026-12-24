@@ -11,37 +11,49 @@ moves or removes a module, a CLI option or a public name.
 
 ### Domain Layer
 - `src/sysdelta/domain/behaviors.py`  -  Pure domain functions (greeting)
-- `src/sysdelta/domain/enums.py`  -  Type-safe enums (OutputFormat, DeployTarget) and the snapshot vocabulary (EntryKind, HashAlgorithm, HashState, SourceKind, Capability, ExeType, DiffCategory, IncludeGroup, ExportFormat, StoreKind, NoticeCode)
-- `src/sysdelta/domain/errors.py`  -  Domain exceptions: ConfigurationError, and the SysdeltaError family (OutputExistsError, StoreFormatError, SchemaVersionError, StoreAccessError, RootMismatchError, DuplicateRootLabelError)
+- `src/sysdelta/domain/enums.py`  -  Type-safe enums (OutputFormat, DeployTarget) and the snapshot vocabulary (EntryKind, HashAlgorithm, HashState, SourceKind, Capability, ExeType, DiffCategory, IncludeGroup, ExportFormat, StoreKind, RegistryEntryKind, NoticeCode)
+- `src/sysdelta/domain/errors.py`  -  Domain exceptions: ConfigurationError, and the SysdeltaError family (OutputExistsError, StoreFormatError, SchemaVersionError, StoreAccessError, RootMismatchError, DuplicateRootLabelError, RegistrySourceError)
 - `src/sysdelta/domain/records.py`  -  Immutable snapshot records: FileRecord (one entry), RootInfo, SnapshotOptions, SnapshotMeta
 - `src/sysdelta/domain/paths.py`  -  String-only path rules: match keys, absolute keys, root labels, display paths, sizes, `LABEL=PATH` arguments, `safe_text` and `printable`
 - `src/sysdelta/domain/pairing.py`  -  Which entry of one snapshot is which entry of the other: same name first, then a rename that changed only case
 - `src/sysdelta/domain/exetype.py`  -  Executable type (PE, ELF, Mach-O, script) from the first bytes of a file
 - `src/sysdelta/domain/volatile.py`  -  Volatile-path rule and the default exclude patterns
 - `src/sysdelta/domain/acl.py`  -  Readable text of a Linux POSIX ACL extended attribute value
+- `src/sysdelta/domain/registry.py`  -  Registry keys and values: their records, paths and names (`safe_name` escapes what text cannot hold), match keys, readable data and the classification of one pair
+- `src/sysdelta/domain/registry_changes.py`  -  Pairs the ordered keys and values of one hive in two snapshots
 - `src/sysdelta/domain/classify.py`  -  Diff classification of one entry pair, the self rule and the summary counts
 
 ### Application Layer
 - `src/sysdelta/application/ports.py`  -  Callable Protocol definitions for adapter functions
 - `src/sysdelta/application/models.py`  -  Requests, results, plans, the walked entry (`WalkedEntry`: path, record and device) and the pinned column lists (`SNAPSHOT_COLUMNS`, `DIFF_COLUMNS`) of the stores
 - `src/sysdelta/application/snapshot.py`  -  The `take_snapshot` use case: describe the roots, walk them, read content on a thread pool, write in bounded batches
+- `src/sysdelta/application/registry.py`  -  The registry part of `take_snapshot`: batches bounded by rows and by bytes, and the count of keys that could not be read
+- `src/sysdelta/application/tally.py`  -  `PathTally`: counts the paths a warning reports and keeps the first three
 
 ### Adapters Layer
 - `src/sysdelta/adapters/config/loader.py`  -  Configuration loading with LRU caching
 - `src/sysdelta/adapters/config/deploy.py`  -  Configuration deployment
 - `src/sysdelta/adapters/config/display.py`  -  Configuration display (TOML/JSON output, redaction)
 - `src/sysdelta/adapters/config/overrides.py`  -  CLI `--set` override parsing and deep-merge
-- `src/sysdelta/adapters/config/settings.py`  -  The `[snapshot]` and `[diff]` engine settings, validated strictly (`ConfigurationError` with one `<section>.<key>: <reason>` line per problem)
+- `src/sysdelta/adapters/config/settings.py`  -  The `[snapshot]`, `[registry]` and `[diff]` engine settings, validated strictly (`ConfigurationError` with one `<section>.<key>: <reason>` line per problem)
 - `src/sysdelta/adapters/fs/`  -  Filesystem adapters:
   - `__init__.py`  -  Package marker
   - `mountinfo.py`  -  The Linux mount table: one parser of `/proc/self/mountinfo` lines (mount point, filesystem type, device) that the root description and the walker share
   - `roots.py`  -  `absolute_path`, root description (case sensitivity, filesystem type, capabilities), the system roots and the host facts
   - `walker.py`  -  The scandir walker: one `WalkedEntry` (its `FileRecord` and device) per entry, `.gitignore`-style excludes through igittigitt, never following a symlink or junction below a root, and listing a directory only while its path still names the directory it recorded (`DirectoryChangedError` otherwise)
   - `content.py`  -  The content reader: hash, executable type and kept text of one regular file, read once in chunks, stored only when the open file is the walked entry (same device and inode, `FileReplacedError` otherwise) and its size and mtime match the walk before and after the read (`FileChangedError` otherwise); its text holds at most the walked size, and `ContentReader` gives a read up after the chunk in progress once the run stops (`ReadStoppedError`)
+- `src/sysdelta/adapters/registry/`  -  Registry adapters, on top of lib_registry:
+  - `__init__.py`  -  Package marker
+  - `reading.py`  -  `open_registry`: the hives a request names, one root each, and the warnings about them
+  - `walk.py`  -  The walk over one hive, depth first, holding only the open keys from its root down to the current one
+  - `windows_folder.py`  -  The hive files of a Windows folder and of its users; follows no link
+  - `protected.py`  -  Saves SAM and SECURITY into a private temp folder and deletes it
 - `src/sysdelta/adapters/store/`  -  SQLite stores:
   - `__init__.py`  -  Package marker
   - `connection.py`  -  The only place that opens SQLite: connection helpers, the URI a store is opened through (`sqlite_file_uri`: a UNC path gets an empty authority), error mapping (`store_error`), rows fetched one at a time, so a row generator closed after its connection raises nothing (`fetched_rows`), output preparation (`prepare_output`, returning the checked `PreparedOutput` the placement takes), the 0600 file mode, the partial-file lifecycle every writer shares (`write_via_partial`, `create_store`, `put_in_place` with its no-replace placement without `--force`, `discard_partial`) and the output-is-an-input refusal (`refuse_output_among`)
   - `snapshot.py`  -  The `.sdsnap` writer (`create_snapshot`) and reader (`open_snapshot`)
+  - `registry_tables.py`  -  The registry tables of a snapshot: schema, writer and reader
+  - `registry_cells.py`  -  What the listed columns hold for a registry key or value
   - `diff.py`  -  `diff_snapshots`: pairs two snapshots by root label and their entries by name (`domain/pairing.py`) and writes the `.sddiff` store
   - `view.py`  -  `open_store`: rows of a snapshot or a diff as mappings of the pinned columns, filtered by a `RowQuery`
   - `export.py`  -  `export_store`: every row of a store to CSV or JSON Lines
@@ -56,6 +68,7 @@ moves or removes a module, a CLI option or a public name.
   - `root.py`  -  Root command group
   - `main.py`  -  Entry point
   - `output_path.py`  -  `output_path`: the `-o/--output` value of `snap`, `diff` and `export` made absolute; an empty value is a usage error
+  - `registry_options.py`  -  The registry options of `snap`, checked and turned into a `RegistryRequest`
   - `typed_click.py`  -  Strictly typed wrappers for rich_click's `option`, `argument`, `version_option` and `get_current_context`
   - `envelope.py`  -  The `--json` envelope and the `Warning:`/`Error:` lines the snapshot commands share; `emit_rows` streams a row listing; `display_text` (`safe_text`, then `printable`) is how every command shows a path or message
   - `commands/snap.py`  -  snap command
@@ -92,6 +105,9 @@ moves or removes a module, a CLI option or a public name.
 - `tests/layer_roots.py`  -  The environment variables that place each configuration layer, shared by both conftests and the subprocess tests
 - `tests/isolated_cli.py`  -  Runs the real CLI in a subprocess without the developer's configuration or `LOG_*` variables
 - `tests/fs_walk_helpers.py`  -  Helpers of the walker tests: describe a `tmp_path` root and walk it
+- `tests/hive_builder.py`  -  Writes small registry hive files byte by byte
+- `tests/registry_factory.py`  -  Builds snapshots with registry roots through the production writer
+- `tests/snapshot_fakes.py`  -  Fakes behind the ports of `take_snapshot` that record what it does with them
 - `tests/snapshot_factory.py`  -  Builds `.sdsnap` files with exactly the records a test states, through the production writer
 - `tests/rss_probe.py`  -  Measures the peak resident memory of one command in a child process
 - `tests/toml_files.py`  -  Reads a TOML file in the tests, on every interpreter the CI matrix runs
@@ -112,6 +128,7 @@ moves or removes a module, a CLI option or a public name.
 - `tests/test_cli_overrides.py`  -  `--set` through the CLI
 - `tests/test_cli_show.py`  -  `show` through the real CLI
 - `tests/test_cli_snap.py`  -  `snap` through the real CLI with the real filesystem and store adapters
+- `tests/test_cli_snap_registry.py`  -  The registry options of `snap` through the real CLI, on built hive files
 - `tests/test_cli_snapshot_integrity.py`  -  A damaged `.sdsnap` (an entry of a root with no `roots` row, a malformed entry row) is one `StoreFormatError` in `show`, `export` and `diff`
 - `tests/test_cli_undecodable_paths.py`  -  A path holding an undecodable byte is shown in its stored (`safe_text`) form in the human lines and the `--json` envelope
 - `tests/test_cli_validation.py`  -  Profile name validation
@@ -127,6 +144,8 @@ moves or removes a module, a CLI option or a public name.
 - `tests/test_domain_exetype.py`  -  Executable type detection from a file's first bytes
 - `tests/test_domain_paths.py`  -  String-only path rules: keys, labels, display paths, sizes, root arguments, printable names
 - `tests/test_domain_records.py`  -  Pinned enum values, record defaults, immutability and the error hierarchy
+- `tests/test_domain_registry.py`  -  Registry names, paths, readable data and the classification of one pair
+- `tests/test_domain_registry_changes.py`  -  Pairing the registry rows of two snapshots
 - `tests/test_domain_volatile.py`  -  Volatile-path rule and the pinned default exclude patterns
 - `tests/test_e2e_workflow.py`  -  The whole workflow: snap, change the tree, snap again, diff, show and export
 - `tests/test_enums.py`  -  Domain enum tests
@@ -149,13 +168,18 @@ moves or removes a module, a CLI option or a public name.
 - `tests/test_ports.py`  -  Protocol conformance tests
 - `tests/test_property_overrides.py`  -  Property-based `--set` override tests
 - `tests/test_quickstart_notebook.py`  -  The Quickstart notebook installs a checkout whatever its path looks like
+- `tests/test_registry_reading.py`  -  Which hives a snapshot reads, under which names, and what it warns about
+- `tests/test_registry_rows.py`  -  Registry keys and values in `diff`, `show` and `export`
+- `tests/test_registry_walk.py`  -  The registry walk over built hive files
 - `tests/test_reset_git_history.py`  -  `reset_git_history.sh` publishes the whole project tree, untracked files included
 - `tests/test_safe_console.py`  -  Legacy-codepage output tests, plus the guard forbidding direct `click.echo`
-- `tests/test_settings.py`  -  The `[snapshot]` and `[diff]` engine settings
+- `tests/test_settings.py`  -  The `[snapshot]`, `[registry]` and `[diff]` engine settings
 - `tests/test_settings_dotenv_numbers.py`  -  Digit-only `.env` values reach every text setting as the text the operator wrote
+- `tests/test_snapshot_registry.py`  -  The registry part of `take_snapshot`: its order, warnings and batches
 - `tests/test_snapshot_use_case.py`  -  The `take_snapshot` use case, driven through its ports with small fakes
 - `tests/test_spec_test_names.py`  -  Every test the P1 plan names exists, or its replacement is named in "Departures from the P1 plan"
 - `tests/test_store_diff.py`  -  The `.sddiff` store: pinned schema and the diff rules, on snapshots built with exact records
+- `tests/test_store_registry.py`  -  The registry tables of a snapshot store
 - `tests/test_store_snapshot.py`  -  The `.sdsnap` store: pinned schema, writer, reader and the output refusals
 - `tests/test_store_view.py`  -  The store view: rows of a `.sdsnap` or `.sddiff` file as pinned mappings, filtered as asked
 
@@ -407,8 +431,9 @@ own text. Before writing, the output is refused (exit 1):
 
 ### snap
 
-Take a snapshot of directory trees (`--path`) or of the whole system (`--system`) into one
-`.sdsnap` file. Every entry gets its metadata; a regular file also gets a content hash, its
+Take a snapshot of directory trees (`--path`) or of the whole system (`--system`), of a registry
+(`--registry`, `--hive` or `--windows-root`), or of files and a registry together, into one
+`.sdsnap` file. Every file entry gets its metadata; a regular file also gets a content hash, its
 executable type and, below `--keep-text-under`, its text when it is valid UTF-8 without a NUL
 character. The text is kept whether or not the file is hashed: a file over `--max-hash-size`
 but under `--keep-text-under` gets `hash_state` `skipped_size` and its text. The text holds at
@@ -420,17 +445,23 @@ size 0) keeps no text. A file that is not hashed is read only as far as its text
 | `-o, --output FILE`                   | The snapshot file to write  -  required                                                    |
 | `--path ROOT`                         | A directory to snapshot, or `LABEL=DIRECTORY`; repeatable                                  |
 | `--system`                            | Snapshot the whole system instead of `--path` roots                                        |
+| `--registry`                          | Snapshot the registry of the running Windows                                               |
+| `--protected-hives`                   | With `--registry`, as administrator: include all of SAM and SECURITY                       |
+| `--hive NAME=FILE`                    | A registry hive file and the name it gets; repeatable                                      |
+| `--windows-root DIRECTORY`            | The registry of a Windows that is not running: the directory that holds its Windows folder |
 | `--hash [sha256\|xxh3\|blake3\|none]` | The content hash; `none` records no hash (default: `sha256`)                               |
 | `--max-hash-size SIZE`                | Do not hash files larger than SIZE (e.g. `100M`)                                           |
 | `--keep-text-under SIZE`              | Keep the text of UTF-8 files smaller than SIZE, hashed or not, at most `16M`               |
-| `--exclude PATTERN`                   | A `.gitignore`-style rule; repeatable                                                      |
+| `--exclude PATTERN`                   | A `.gitignore`-style rule for files; repeatable                                            |
 | `--one-file-system`                   | Stay on the device of each root                                                            |
 | `--ignore-case / --no-ignore-case`    | Treat names as case-insensitive or sensitive; default: the platform's rule                 |
 | `--signatures`                        | Record signature status (not available yet: a warning, and the field stays not comparable) |
 | `--force`                             | Replace an existing snapshot file                                                          |
 | `--json`                              | Print one JSON document instead of text                                                    |
 
-Exactly one of `--path` and `--system` is required. A SIZE is ASCII digits with an optional
+At least one source is required. `--path` and `--system` exclude each other, and so do
+`--registry`, `--hive` and `--windows-root`. The options from `--hash` to `--signatures` concern
+files only. A SIZE is ASCII digits with an optional
 ASCII `K`, `M` or `G` suffix in either case (powers of 1024); anything else, U+212A KELVIN SIGN
 included, is a usage error naming the option. A root's label is the text before the first `=` when it matches
 `[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}`, else the root's absolute path (with `/` separators,
@@ -456,7 +487,35 @@ after the read (else `FileChangedError`); such a row holds no hash and no text. 
 are written in batches of `[snapshot] batch_rows`, and a batch is also written once its kept
 text reaches 64 MiB, whichever comes first.
 
-Warnings: `output_inside_root` (the output's real location, symlinks resolved, lies below the
+**Registry.** Each hive is a root of its own, so a snapshot of a running Windows and one of the
+same disk mounted elsewhere compare with each other: `HKLM\SOFTWARE`, `HKLM\SYSTEM`, ...,
+`HKU\.DEFAULT` and, per user, `HKU\<SID>` and `HKU\<SID>_Classes`. A key that only links to another
+one (`HKLM\SYSTEM\CurrentControlSet`, `HKCU`, `HKCR`) is not followed. `--registry` also gives
+`HKLM` itself as a root without its subkeys, and hives that exist only while Windows runs
+(`HKLM\HARDWARE`). `--hive` splits its value at the first `=`.
+
+The registry is read before the files, on one thread, and written in batches of `[snapshot]
+batch_rows` that also end at 16 MiB. Value data above `[registry] keep_data_max_bytes` is stored
+as its size and hash. `--protected-hives` saves SAM and SECURITY into a new private folder below
+the system's temp folder, reads them there and deletes them before the first file is read; a run
+that is killed can leave that folder behind. Without it the two hives are read as far as Windows
+allows, which is one key each.
+
+`--windows-root` looks for `Windows/System32/config` (without regard to case) and for
+`NTUSER.DAT` and `UsrClass.dat` of the folders below `Users` and `Windows/ServiceProfiles`, and
+takes a user's SID from the profile list of the SOFTWARE hive. It follows no link in that folder,
+because a link of another machine can lead to a file of this one. A registry that cannot be read
+at all (`--registry` off Windows, a `--hive` that is no hive, a `--windows-root` without Windows,
+`--protected-hives` without administrator rights) is a usage error, and no file is created.
+
+Registry warnings, before those about files: `hive_missing` (`--windows-root`: a hive is not
+there or cannot be read), `hive_not_recovered` (the last write to the hive did not finish, for
+example after a crash or in a copy of a running Windows' disk; its newest changes are in
+transaction logs sysdelta does not read, and may be missing), `hive_damaged` (damaged records were
+left out), `protected_hives` (the snapshot holds account password hashes), `registry_unread` (N
+keys could not be read whole; the first three are named).
+
+Warnings about files: `output_inside_root` (the output's real location, symlinks resolved, lies below the
 real location of a scanned root, so writing it changes what is examined), `leftover_partials`
 (N partial files of the output from other runs lie beside it, left by runs that stopped or
 written by a run still in progress; the warning counts all of them, names the first three, and
@@ -545,6 +604,12 @@ themselves keep their category. An entry one snapshot listed but could not stat 
 there as kind `other` with its error; beside the other snapshot's row it is `metadata` with
 `changed` `["error"]`, not `type_changed`.
 
+Registry keys and values of a hive are paired by name without regard to case, as Windows does. A
+value whose data differs is `modified`, or `silent` when the last write of its key did not move;
+one whose type alone differs is `type_changed`. A key whose last write alone differs is `metadata`
+and `noise`, because every change of a value brings one. What lies below a key that one snapshot
+could not read is not compared, and one `registry_unread` warning per snapshot counts those keys.
+
 Roots are paired by label. A label present in one snapshot only gives an `unpaired_root`
 warning and all its entries as `added` or `deleted`. A label captured case-insensitive in one
 snapshot and case-sensitive in the other is refused (`RootMismatchError`, exit 1). Fields of a
@@ -576,18 +641,19 @@ hidden: self 0, noise 0, volatile 0
 List the rows of FILE, a snapshot or a diff (told apart by the file's content, not its name),
 one line per row.
 
-| Option                                                                        | Description                                             |
-|-------------------------------------------------------------------------------|---------------------------------------------------------|
-| `FILE`                                                                        | A `.sdsnap` or `.sddiff` file  -  required, must exist  |
-| `--category [added\|deleted\|modified\|silent\|metadata\|type_changed\|self]` | Only rows of this diff category; repeatable             |
-| `--path GLOB`                                                                 | Only rows whose full path matches GLOB; `*` crosses `/` |
-| `--limit N`                                                                   | Show at most N rows (N >= 1)                            |
-| `--include [noise\|volatile\|self\|all]`                                      | Also show a hidden diff group; repeatable               |
-| `--json`                                                                      | Print one JSON document instead of text                 |
+| Option                                                                        | Description                                                      |
+|-------------------------------------------------------------------------------|------------------------------------------------------------------|
+| `FILE`                                                                        | A `.sdsnap` or `.sddiff` file  -  required, must exist           |
+| `--category [added\|deleted\|modified\|silent\|metadata\|type_changed\|self]` | Only rows of this diff category; repeatable                      |
+| `--path GLOB`                                                                 | Only rows whose full path matches GLOB; `*` crosses `/` and `\\` |
+| `--limit N`                                                                   | Show at most N rows (N >= 1)                                     |
+| `--include [noise\|volatile\|self\|all]`                                      | Also show a hidden diff group; repeatable                        |
+| `--json`                                                                      | Print one JSON document instead of text                          |
 
 `--category` and `--include` apply to a diff only; given for a snapshot they are a usage error.
 `--path` is matched case-folded on a case-insensitive root. A snapshot line is `<kind> <path>`, a
-diff line `<category> <path> [<changed fields>]`, followed by ` (was <old relative path>)` when the
+diff line `<category> <path> [<changed fields>]`; after the path of a registry value comes its name,
+`(Default)` for the nameless one. The line is followed by ` (was <old relative path>)` when the
 entry is paired with one whose path in the old snapshot differs in case: the entry or a folder above
 it was renamed so, or another one took its place. The last line counts the rows shown and the rows
 that pass the filters:
@@ -630,7 +696,7 @@ data: `output`, `format`, `kind`, `rows` (the count).
 Both are SQLite databases (ADR 0002), told apart by `PRAGMA application_id`. A reader refuses a
 file whose application id is not the expected one (`StoreFormatError`) or whose
 `PRAGMA user_version` it does not know (`SchemaVersionError`, which says to take the snapshot, or
-make the comparison, again, and for a newer file to upgrade sysdelta); this release reads snapshot schema 3 and diff schema 2. Every column of every row read
+make the comparison, again, and for a newer file to upgrade sysdelta); this release reads snapshot schema 4 and diff schema 3. Every column of every row read
 from either kind is checked against its type and vocabulary; a row holding a value its column
 cannot hold stops `show`, `diff` or `export` with `StoreFormatError` naming the row kind and
 column (`invalid entry row: ...`, `invalid change row: <column> ...`). A change row whose
@@ -641,7 +707,7 @@ in the snapshot's `roots` table stops `show`, `export` and `diff`
 
 ### Snapshot (`.sdsnap`)
 
-`application_id` 1396986673 (ASCII `SDS1`), `user_version` 3.
+`application_id` 1396986673 (ASCII `SDS1`), `user_version` 4.
 
 - `meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`, keys: `format` (`sdsnap`),
   `schema_version`, `tool_version`, `host`, `os` (`sys.platform`), `os_release`, `started_utc`,
@@ -652,7 +718,7 @@ in the snapshot's `roots` table stops `show`, `export` and `diff`
   walk spelled the output as, such as the root's spelling of an output given through a
   symbolic link into a root, each once in the order first seen; `diff` knows the output by it
   where no walk recorded an own entry).
-- `roots`: `root_id`, `label` (unique), `source_kind` (`live` or `path`), `os_path`, `fs_type`,
+- `roots`: `root_id`, `label` (unique), `source_kind` (`live`, `path`, `registry` or `hive`), `os_path`, `fs_type`,
   `case_insensitive`, `capabilities` (JSON list), `entries`, `errors`.
 - `files`, primary key `(root_id, match_key, rel_path, name_key)`: `match_key`,
   `rel_path` (`/` separators, `.` for the root itself), `kind` (`file`, `dir`, `symlink`, `other`), `size`, `mode`, `uid`, `gid`,
@@ -681,7 +747,13 @@ in the snapshot's `roots` table stops `show`, `export` and `diff`
   since a second name is a hard link the user made. A folder the excludes leave out has no row and
   no own entry.
 
-`match_key` is `rel_path`, case-folded on a case-insensitive root. Entries of one root can share it;
+- `registry_keys`: `key_id`, `root_id`, `match_key`, `path` (below the root, empty for the root
+  key), `last_write` (the raw 64-bit Windows time, in a signed column: from 2^63 on it is negative
+  there), `error`, `unread` (1 when its values and subkeys are not known).
+- `registry_values`, primary key `(key_id, match_key, seq)`: `name` (empty for the default value),
+  `reg_type`, `size`, `data` (NULL when larger than the snapshot keeps), `data_hash` (SHA-256).
+
+`match_key` of a file is `rel_path`, case-folded on a case-insensitive root. Entries of one root can share it;
 each keeps its own row, told apart by `rel_path` and `name_key`. Every read is ordered by `match_key`,
 `rel_path`, `name_key`.
 
@@ -690,7 +762,7 @@ listed later. `entries` and `errors` count the rows, and `snap` prints these cou
 
 ### Diff (`.sddiff`)
 
-`application_id` 1396982833 (ASCII `SDD1`), `user_version` 2.
+`application_id` 1396982833 (ASCII `SDD1`), `user_version` 3.
 
 - `meta`, keys: `format` (`sddiff`), `schema_version`, `tool_version`, `created_utc`,
   `old_snapshot` and `new_snapshot` (JSON: `path`, `host`, `started_utc`, `finished_utc`,
@@ -712,7 +784,8 @@ listed later. `entries` and `errors` count the rows, and `snap` prints these cou
   differs), `old_kind`, `new_kind`,
   `old_size`, `new_size`, `old_mtime_ns`, `new_mtime_ns` (NULL for a side without the entry or
   for a time outside the signed 64-bit range: `changed` still names the field, and the
-  snapshots keep the exact value), `old_hash`, `new_hash`.
+  snapshots keep the exact value), `old_hash`, `new_hash`, and for registry rows `value_name`, `old_type`, `new_type`, `old_data`,
+  `new_data`.
 
 ### Exported columns
 
@@ -720,9 +793,16 @@ listed later. `entries` and `errors` count the rows, and `snap` prints these cou
 `application/models.py`. A snapshot row: `root` (the label), `path`, `rel_path`, `kind`, `size`,
 `mode`, `uid`, `gid`, `owner`, `group`, `win_attributes`, `reparse_tag`, `link_target`,
 `file_id`, `nlink`, `mtime_ns`, `ctime_ns`, `atime_ns`, `birth_ns`, `acl_hash`, `acl_text`,
-`exe_type`, `signature`, `hash_state`, `content_hash`, `error`. A diff row: `root`, `path`,
+`exe_type`, `signature`, `hash_state`, `content_hash`, `error`, `value_name`, `value_type`, `data`. A diff row: `root`, `path`,
 `rel_path`, `old_rel_path`, `category`, `noise`, `volatile`, `changed`, `old_kind`, `new_kind`, `old_size`,
-`new_size`, `old_mtime_ns`, `new_mtime_ns`, `old_hash`, `new_hash`.
+`new_size`, `old_mtime_ns`, `new_mtime_ns`, `old_hash`, `new_hash`, `value_name`, `old_type`,
+`new_type`, `old_data`, `new_data`.
+
+A registry row has the kind `key` or `value`; `path` is the full path of the key, `mtime_ns` its
+last write, `value_name` is NULL for a key. The data columns hold text for `REG_SZ`,
+`REG_EXPAND_SZ` and `REG_LINK`, a number for `REG_DWORD` and `REG_QWORD`, a JSON list for
+`REG_MULTI_SZ`, and `hex:` with the bytes for every other type and for data that would not turn back
+into the same bytes; NULL means the data was larger than the snapshot keeps.
 
 ---
 

@@ -68,7 +68,11 @@ results in Excel or compare them with your own tools.
 - `sysdelta show` and `sysdelta export`: browse a snapshot or a diff, or export it as CSV or
   JSON Lines.
 - Offline registry: read the hive files of a Windows installation that is not running, for example
-  a Windows disk mounted on Linux or macOS.
+  a Windows disk mounted on Linux or macOS. When Windows was not shut down cleanly, sysdelta warns
+  that the newest registry changes may be missing.
+- With `--protected-hives` a registry snapshot includes all of SAM and SECURITY, and so the
+  password hashes of the accounts: keep such a snapshot private. sysdelta copies the two hives into
+  a private temp folder while it reads them. If the run is killed, delete that folder yourself.
 - `sysdelta procmon`: match a Process Monitor log (PML or CSV) against a diff and list which
   process caused which change.
 - A Windows build that needs no Python: `sysdelta.exe` and its libraries in one folder, shipped as

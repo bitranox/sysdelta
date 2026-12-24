@@ -22,6 +22,15 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   access-time-only noise, volatile cache and temp areas and the tool's own files unless
   `--include noise|volatile|self|all` names them. Fields only one snapshot can provide are
   reported as not comparable, never as a change. Options: `--force`, `--json`.
+- The registry in snapshots: `sysdelta snap --registry` (the running Windows), `--hive NAME=FILE`
+  (single hive files, repeatable) or `--windows-root DIRECTORY` (a Windows that is not running, for
+  example a mounted disk; on Linux and macOS too), alone or together with files. `diff`, `show` and
+  `export` treat keys and values like files, with the columns `value_name`, `value_type` and `data`
+  (`old_type`, `new_type`, `old_data`, `new_data` in a diff). `--protected-hives` includes all of
+  SAM and SECURITY, account password hashes among them. A hive whose last write did not finish
+  gives a warning, because its newest changes may be missing.
+- Configuration section `[registry]`: `keep_data_max_bytes` (default 65536), the largest registry
+  value whose data a snapshot keeps.
 - `sysdelta show FILE` lists the rows of a snapshot or a diff, filtered by `--category`,
   `--include` (diff only), `--path GLOB` and `--limit N`, with `--json` for one JSON document.
 - `sysdelta export FILE --format csv|jsonl -o OUT` writes every row of a snapshot or a diff to
