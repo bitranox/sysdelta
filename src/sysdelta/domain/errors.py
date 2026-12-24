@@ -62,10 +62,15 @@ class DuplicateRootLabelError(SysdeltaError):
     """Two roots of one snapshot request have the same label."""
 
 
+class RegistrySourceError(SysdeltaError):
+    """The registry source a snapshot was asked for cannot be read: not Windows, no hive file, not enough rights."""
+
+
 __all__ = [
     "ConfigurationError",
     "DuplicateRootLabelError",
     "OutputExistsError",
+    "RegistrySourceError",
     "RootMismatchError",
     "SchemaVersionError",
     "StoreAccessError",

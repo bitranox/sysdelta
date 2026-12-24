@@ -58,7 +58,7 @@ def _stream(names: Iterable[Identity], *, case_insensitive: bool = True) -> list
     return sorted(rows, key=lambda row: (row[0], row[1].rel_path, row[1].name_key or ""))
 
 
-def _rows(pairs: Iterable[EntryPair]) -> list[Row]:
+def _rows(pairs: Iterable[EntryPair[FileRecord]]) -> list[Row]:
     return [
         (key, None if old is None else _identity(old), None if new is None else _identity(new))
         for key, old, new in pairs

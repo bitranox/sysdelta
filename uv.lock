@@ -15,6 +15,7 @@ igittigitt = false
 lib-cli-exit-tools = false
 lib-layered-config = false
 lib-log-rich = false
+lib-registry = false
 
 [[package]]
 name = "annotated-types"
@@ -367,6 +368,25 @@ wheels = [
 ]
 
 [[package]]
+name = "fake-winreg"
+version = "1.13.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "click" },
+    { name = "lib-cli-exit-tools" },
+    { name = "lib-layered-config" },
+    { name = "lib-log-rich" },
+    { name = "pydantic" },
+    { name = "pydantic-core" },
+    { name = "python-dotenv" },
+    { name = "rich-click" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/bd/61/30a6cf8e8f980b34184b24eed57b03501c9d4502bbea21dc1bf51650d52a/fake_winreg-1.13.1.tar.gz", hash = "sha256:616ca0717339321a43acfdf29df590b992487e82a25715565d37d78b5958239a", size = 220674, upload-time = "2026-12-13T03:42:44.727Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/5c/57/b198cab361fac692bc3524757b03d178fbf15161fdcb1d3dbe3920c3195f/fake_winreg-1.13.1-py3-none-any.whl", hash = "sha256:656377bbd9e73dc62883047a882dc15e75c08a4d860fb80e22215e979a0dd587", size = 127527, upload-time = "2026-12-13T03:42:42.967Z" },
+]
+
+[[package]]
 name = "filelock"
 version = "4.6.1"
 source = { registry = "https://pypi.org/simple" }
@@ -674,6 +694,19 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/b2/d8/214f10678307fc427053b5ce0b36940147c4ca75f3bd4c8ee9311dee1991/lib_log_rich-8.3.1.tar.gz", hash = "sha256:3069301ffd1d54a84c008c9b01b6535a4515be1a10524be38316014aaa1291da", size = 420595, upload-time = "2026-12-12T22:52:36.134Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/18/89/f5e1e46462ab73c922cedad2a81b653e8051c54e56e5b436e84e28ecef8f/lib_log_rich-8.3.1-py3-none-any.whl", hash = "sha256:4fcdad42d7e270a72e392d6f8d1d73ee1b1d3f609a56cc9bcbb8be3018d98ab9", size = 243483, upload-time = "2026-12-12T22:52:34.714Z" },
+]
+
+[[package]]
+name = "lib-registry"
+version = "3.6.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "fake-winreg", marker = "sys_platform != 'win32'" },
+    { name = "rich-click" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/48/c3/d721e68fcf72147a3498ebe194a1dc6ef4ae6ae505a3b002fac97e47970f/lib_registry-3.6.0.tar.gz", hash = "sha256:8cb97b4388738e46af768c86341057251931485ca687b553aca75c7dfb449bab", size = 114661, upload-time = "2026-12-24T07:41:32.037Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/9b/a2/3f063406726801fdb6d86bb998d8cbc470874515053c76af7a5186ace9b9/lib_registry-3.6.0-py3-none-any.whl", hash = "sha256:e6bca9915cb87046b8cacb9032d6339945ea0daa272e0f5957d632773d6dc2f5", size = 61983, upload-time = "2026-12-24T07:41:30.825Z" },
 ]
 
 [[package]]
@@ -1294,6 +1327,7 @@ dependencies = [
     { name = "lib-cli-exit-tools" },
     { name = "lib-layered-config" },
     { name = "lib-log-rich" },
+    { name = "lib-registry" },
     { name = "pydantic" },
     { name = "pydantic-core" },
     { name = "python-dotenv" },
@@ -1342,6 +1376,7 @@ requires-dist = [
     { name = "lib-cli-exit-tools", specifier = ">=2.5.0" },
     { name = "lib-layered-config", specifier = ">=9.2.1" },
     { name = "lib-log-rich", specifier = ">=8.3.1" },
+    { name = "lib-registry", specifier = ">=3.6.0" },
     { name = "pip-audit", marker = "extra == 'dev'", specifier = ">=2.10.1" },
     { name = "pydantic", specifier = ">=2.14.4" },
     { name = "pydantic-core" },

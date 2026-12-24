@@ -27,6 +27,7 @@ dependencies = [
     "xxhash>=4.1.0",
     # 1.0.11 is the first release with cp315 wheels for Windows, Linux and macOS
     "blake3>=1.0.12",
+    "lib_registry>=3.6.0", # 3.6.0: open_hive, the reader of registry hive files
 ]
 license = { text = "MIT" }
 authors = [{ name = "bitranox", email = "bitranox@gmail.com" }]
@@ -330,4 +331,4 @@ ignores = ["E003"]
 
 [tool.uv]
 exclude-newer = "7 days"
-exclude-newer-package = {lib-cli-exit-tools = false, lib-layered-config = false, lib-log-rich = false, igittigitt = false}
+exclude-newer-package = {lib-cli-exit-tools = false, lib-layered-config = false, lib-log-rich = false, igittigitt = false, lib-registry = false}

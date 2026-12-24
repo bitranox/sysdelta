@@ -17,13 +17,14 @@ Entries are paired independently of their directories: with old ``D/x`` and new 
 
 Contents:
     * :class:`EntryPair` - one row of the pairing
-    * :func:`pair_entries` - pair two ascending streams
+    * :func:`pair_rows` - pair two ascending streams of any records
+    * :func:`pair_entries` - pair the file entries of two snapshots
     * :class:`RenamedFolders` - which folders of the rows seen so far were renamed in case
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Generic, NamedTuple, TypeVar
 
 from .enums import EntryKind
 from .records import file_ids_differ, own_name, raw_path
@@ -34,15 +35,18 @@ if TYPE_CHECKING:
     from .records import FileRecord
 
 
-class EntryPair(NamedTuple):
+_T = TypeVar("_T")
+
+
+class EntryPair(NamedTuple, Generic[_T]):
     """One entry of either side, or the two that are the same entry; never neither."""
 
     match_key: str
-    old: FileRecord | None
-    new: FileRecord | None
+    old: _T | None
+    new: _T | None
 
 
-class _Unpaired:
+class _Unpaired(Generic[_T]):
     """The entries of the current group that have no partner yet: at most one per side.
 
     Rule 2 needs to know that a side has exactly one entry left, which is certain only at the end
@@ -54,31 +58,32 @@ class _Unpaired:
 
     def __init__(self, key: str) -> None:
         self._key = key
-        self._old: FileRecord | None = None
-        self._new: FileRecord | None = None
+        self._old: _T | None = None
+        self._new: _T | None = None
         self._settled = False
 
-    def add(self, pair: EntryPair) -> Iterator[EntryPair]:
+    def add(self, pair: EntryPair[_T]) -> Iterator[EntryPair[_T]]:
         """Hold the one entry of *pair*, or yield it, and all that is held, once the group cannot pair."""
         if self._settled:
             yield pair
             return
         waiting = self._old if pair.old is not None else self._new
         if waiting is None:
-            self._old, self._new = pair.old or self._old, pair.new or self._new
+            self._old = self._old if pair.old is None else pair.old
+            self._new = self._new if pair.new is None else pair.new
             return
         self._settled = True
         yield from self._apart()
         yield pair
 
-    def close(self) -> Iterator[EntryPair]:
+    def close(self) -> Iterator[EntryPair[_T]]:
         """End the group: yield what is held, as one pair when each side has its one entry."""
         if self._old is not None and self._new is not None:
             yield EntryPair(self._key, self._old, self._new)
         else:
             yield from self._apart()
 
-    def _apart(self) -> Iterator[EntryPair]:
+    def _apart(self) -> Iterator[EntryPair[_T]]:
         old, new = self._old, self._new
         self._old = self._new = None
         if old is not None:
@@ -87,17 +92,18 @@ class _Unpaired:
             yield EntryPair(self._key, None, new)
 
 
-def _sort_key(row: tuple[str, FileRecord]) -> tuple[str, str, str]:
-    key, record = row
-    return key, record.rel_path, record.name_key or ""
+def _exact_name(record: FileRecord) -> tuple[str, str]:
+    return record.rel_path, record.name_key or ""
 
 
-def _by_exact_name(old: Iterable[tuple[str, FileRecord]], new: Iterable[tuple[str, FileRecord]]) -> Iterator[EntryPair]:
+def _by_exact_name(
+    old: Iterable[tuple[str, _T]], new: Iterable[tuple[str, _T]], *, exact_name: Callable[[_T], tuple[str, str]]
+) -> Iterator[EntryPair[_T]]:
     """Merge two ascending streams; an entry both have, by folded path and exact name, is one pair."""
     olds, news = iter(old), iter(new)
     left, right = next(olds, None), next(news, None)
     while left is not None and right is not None:
-        left_key, right_key = _sort_key(left), _sort_key(right)
+        left_key, right_key = (left[0], exact_name(left[1])), (right[0], exact_name(right[1]))
         if left_key < right_key:
             yield EntryPair(left[0], left[1], None)
             left = next(olds, None)
@@ -115,12 +121,43 @@ def _by_exact_name(old: Iterable[tuple[str, FileRecord]], new: Iterable[tuple[st
         right = next(news, None)
 
 
+def pair_rows(
+    old: Iterable[tuple[str, _T]],
+    new: Iterable[tuple[str, _T]],
+    *,
+    exact_name: Callable[[_T], tuple[str, str]],
+    is_own: Callable[[_T | None, _T | None], bool],
+) -> Iterator[EntryPair[_T]]:
+    """Pair the records of two ascending streams by the rules of the module docstring.
+
+    Args:
+        old: The earlier ``(match_key, record)`` rows, ascending by match key and exact name.
+        new: The later rows, in the same order.
+        exact_name: The exact name of a record, in the order the streams come in.
+        is_own: As for :func:`pair_entries`.
+
+    Yields:
+        As :func:`pair_entries`.
+    """
+    group: str | None = None
+    unpaired: _Unpaired[_T] = _Unpaired("")
+    for pair in _by_exact_name(old, new, exact_name=exact_name):
+        if pair.match_key != group:
+            yield from unpaired.close()
+            group, unpaired = pair.match_key, _Unpaired(pair.match_key)
+        if (pair.old is not None and pair.new is not None) or is_own(pair.old, pair.new):
+            yield pair
+        else:
+            yield from unpaired.add(pair)
+    yield from unpaired.close()
+
+
 def pair_entries(
     old: Iterable[tuple[str, FileRecord]],
     new: Iterable[tuple[str, FileRecord]],
     *,
     is_own: Callable[[FileRecord | None, FileRecord | None], bool],
-) -> Iterator[EntryPair]:
+) -> Iterator[EntryPair[FileRecord]]:
     r"""Pair the entries of one root in two snapshots; see the module docstring for the rules.
 
     At most one entry per side is held at any time, so memory does not grow with the streams or
@@ -143,24 +180,14 @@ def pair_entries(
         >>> from sysdelta.domain.records import FileRecord
         >>> def rows(*names: str) -> list[tuple[str, FileRecord]]:
         ...     return [(name.casefold(), FileRecord(rel_path=name, kind=EntryKind.FILE)) for name in names]
-        >>> def names(pairs: Iterable[EntryPair]) -> list[tuple[str | None, str | None]]:
+        >>> def names(pairs: Iterable[EntryPair[FileRecord]]) -> list[tuple[str | None, str | None]]:
         ...     return [(old and old.rel_path, new and new.rel_path) for _, old, new in pairs]
         >>> names(pair_entries(rows("a"), rows("A"), is_own=lambda old, new: False))
         [('a', 'A')]
         >>> names(pair_entries(rows("a"), rows("A", "a"), is_own=lambda old, new: False))
         [('a', 'a'), (None, 'A')]
     """
-    group: str | None = None
-    unpaired = _Unpaired("")
-    for pair in _by_exact_name(old, new):
-        if pair.match_key != group:
-            yield from unpaired.close()
-            group, unpaired = pair.match_key, _Unpaired(pair.match_key)
-        if (pair.old and pair.new) or is_own(pair.old, pair.new):
-            yield pair
-        else:
-            yield from unpaired.add(pair)
-    yield from unpaired.close()
+    return pair_rows(old, new, exact_name=_exact_name, is_own=is_own)
 
 
 class RenamedFolders:
@@ -188,7 +215,7 @@ class RenamedFolders:
     def __init__(self) -> None:
         self._kept: list[tuple[str, bytes, bytes]] = []
 
-    def note(self, pair: EntryPair) -> None:
+    def note(self, pair: EntryPair[FileRecord]) -> None:
         """Take the next row of :func:`pair_entries`; every row must come here, in order."""
         while self._kept and not _can_come_below(self._kept[-1][0], pair.match_key):
             self._kept.pop()
@@ -224,4 +251,4 @@ def _can_come_below(folder_key: str, key: str) -> bool:
     return key < below or key.startswith(below)
 
 
-__all__ = ["EntryPair", "RenamedFolders", "pair_entries"]
+__all__ = ["EntryPair", "RenamedFolders", "pair_entries", "pair_rows"]

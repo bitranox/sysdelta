@@ -370,7 +370,7 @@ def _side_values(record: FileRecord | None) -> tuple[object, object, object, obj
     return record.kind.value, record.size, mtime_ns, record.content_hash
 
 
-def _change(pair: _RootPair, entry: EntryPair, renamed: RenamedFolders) -> _Change | None:
+def _change(pair: _RootPair, entry: EntryPair[FileRecord], renamed: RenamedFolders) -> _Change | None:
     """The output row of one entry pair, or None when nothing comparable differs."""
     key, old, new = entry
     classification = classify_pair(

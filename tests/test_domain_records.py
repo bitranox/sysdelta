@@ -53,7 +53,7 @@ PINNED_ENUM_VALUES: tuple[tuple[type[StrEnum], tuple[str, ...]], ...] = (
     (EntryKind, ("file", "dir", "symlink", "other")),
     (HashAlgorithm, ("sha256", "xxh3", "blake3", "none")),
     (HashState, ("hashed", "disabled", "skipped_size", "not_applicable", "error")),
-    (SourceKind, ("live", "path")),
+    (SourceKind, ("live", "path", "registry", "hive")),
     (
         Capability,
         ("mode", "owner", "ctime", "file_id", "nlink", "win_attributes", "birth_time", "acl", "signature"),
@@ -73,6 +73,11 @@ PINNED_ENUM_VALUES: tuple[tuple[type[StrEnum], tuple[str, ...]], ...] = (
             "mounts_skipped",
             "options_differ",
             "leftover_partials",
+            "registry_unread",
+            "hive_not_recovered",
+            "hive_damaged",
+            "hive_missing",
+            "protected_hives",
         ),
     ),
 )
