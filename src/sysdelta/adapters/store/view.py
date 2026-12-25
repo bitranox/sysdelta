@@ -24,19 +24,29 @@ Example:
 from __future__ import annotations
 
 import fnmatch
-import json
 import sqlite3
 from itertools import product
 from typing import TYPE_CHECKING, Final, cast
 
 from ...application.models import SNAPSHOT_COLUMNS
 from ...domain.classify import summarise
-from ...domain.enums import DiffCategory, EntryKind, HashState, RegistryEntryKind, StoreKind
+from ...domain.enums import DiffCategory, HashState, StoreKind
 from ...domain.errors import StoreFormatError
 from ...domain.paths import display_path
 from ...domain.registry import full_key_path
-from .connection import fetched_rows, open_reader, read_identity, schema_error, store_error
-from .diff import DIFF_APPLICATION_ID, DIFF_SCHEMA_VERSION
+from .change_cells import (
+    category_cell,
+    changed_cell,
+    check_diff_version,
+    flag_cell,
+    optional_int_cell,
+    optional_kind_cell,
+    optional_text_cell,
+    require_root,
+    text_cell,
+)
+from .connection import fetched_rows, open_reader, read_identity, store_error
+from .diff import DIFF_APPLICATION_ID
 from .registry_cells import registry_cells
 from .snapshot import SNAPSHOT_APPLICATION_ID, open_snapshot
 
@@ -61,9 +71,6 @@ _SELECT_CHANGES: Final = (
     "FROM changes LEFT JOIN roots ON roots.label = changes.root "
     "ORDER BY changes.change_id"
 )
-
-#: Every kind a change row can hold.
-_KINDS: Final = frozenset(kind.value for kinds in (EntryKind, RegistryEntryKind) for kind in kinds)
 
 _Row = dict[str, object]
 _TallyKey = tuple[DiffCategory, bool, bool]
@@ -203,60 +210,6 @@ class _SnapshotView:
         self._reader.close()
 
 
-def _text(value: object, column: str, path: Path) -> str:
-    if not isinstance(value, str):
-        raise StoreFormatError(f"{path}: invalid change row: {column} is not text")
-    return value
-
-
-def _optional_text(value: object, column: str, path: Path) -> str | None:
-    return None if value is None else _text(value, column, path)
-
-
-def _optional_int(value: object, column: str, path: Path) -> int | None:
-    if value is None:
-        return None
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise StoreFormatError(f"{path}: invalid change row: {column} is not an integer")
-    return value
-
-
-def _optional_kind(value: object, column: str, path: Path) -> str | None:
-    """The stored kind of a filesystem or registry entry, as its stored text."""
-    if value is None:
-        return None
-    kind = _text(value, column, path)
-    if kind not in _KINDS:
-        raise StoreFormatError(f"{path}: invalid change row: {column} holds unknown kind {value!r}")
-    return kind
-
-
-def _changed(value: object, path: Path) -> list[str]:
-    """The stored ``changed`` JSON as a list of field names."""
-    try:
-        decoded: object = json.loads(_text(value, "changed", path))
-    except json.JSONDecodeError as exc:
-        raise StoreFormatError(f"{path}: invalid change row: changed is not JSON") from exc
-    if not isinstance(decoded, list):
-        raise StoreFormatError(f"{path}: invalid change row: changed is not a JSON array")
-    # json.loads builds an array as a list of JSON values.
-    items = cast("list[object]", decoded)
-    return [_text(item, "changed", path) for item in items]
-
-
-def _flag(value: object, column: str, path: Path) -> int:
-    if isinstance(value, int) and not isinstance(value, bool) and value in (0, 1):
-        return value
-    raise StoreFormatError(f"{path}: invalid change row: {column} is not 0 or 1")
-
-
-def _category(value: object, path: Path) -> DiffCategory:
-    try:
-        return DiffCategory(_text(value, "category", path))
-    except ValueError as exc:
-        raise StoreFormatError(f"{path}: invalid change row: unknown category {value!r}") from exc
-
-
 class _DiffFilter:
     """``query`` prepared once: the visible tally keys, the categories and the path matcher."""
 
@@ -296,29 +249,29 @@ class _DiffView:
     def _decode(self, stored: sqlite3.Row) -> tuple[_Row, DiffCategory]:
         """Check every column of one change row; ``StoreFormatError`` names the first bad one."""
         path = self._path
-        category = _category(stored["category"], path)
+        category = category_cell(stored["category"], path)
         row: _Row = {
-            "root": _text(stored["root"], "root", path),
-            "path": _text(stored["path"], "path", path),
-            "rel_path": _text(stored["rel_path"], "rel_path", path),
-            "old_rel_path": _optional_text(stored["old_rel_path"], "old_rel_path", path),
+            "root": text_cell(stored["root"], "root", path),
+            "path": text_cell(stored["path"], "path", path),
+            "rel_path": text_cell(stored["rel_path"], "rel_path", path),
+            "old_rel_path": optional_text_cell(stored["old_rel_path"], "old_rel_path", path),
             "category": category.value,
-            "noise": _flag(stored["noise"], "noise", path),
-            "volatile": _flag(stored["volatile"], "volatile", path),
-            "changed": _changed(stored["changed"], path),
-            "old_kind": _optional_kind(stored["old_kind"], "old_kind", path),
-            "new_kind": _optional_kind(stored["new_kind"], "new_kind", path),
-            "old_size": _optional_int(stored["old_size"], "old_size", path),
-            "new_size": _optional_int(stored["new_size"], "new_size", path),
-            "old_mtime_ns": _optional_int(stored["old_mtime_ns"], "old_mtime_ns", path),
-            "new_mtime_ns": _optional_int(stored["new_mtime_ns"], "new_mtime_ns", path),
-            "old_hash": _optional_text(stored["old_hash"], "old_hash", path),
-            "new_hash": _optional_text(stored["new_hash"], "new_hash", path),
-            "value_name": _optional_text(stored["value_name"], "value_name", path),
-            "old_type": _optional_text(stored["old_type"], "old_type", path),
-            "new_type": _optional_text(stored["new_type"], "new_type", path),
-            "old_data": _optional_text(stored["old_data"], "old_data", path),
-            "new_data": _optional_text(stored["new_data"], "new_data", path),
+            "noise": flag_cell(stored["noise"], "noise", path),
+            "volatile": flag_cell(stored["volatile"], "volatile", path),
+            "changed": changed_cell(stored["changed"], path),
+            "old_kind": optional_kind_cell(stored["old_kind"], "old_kind", path),
+            "new_kind": optional_kind_cell(stored["new_kind"], "new_kind", path),
+            "old_size": optional_int_cell(stored["old_size"], "old_size", path),
+            "new_size": optional_int_cell(stored["new_size"], "new_size", path),
+            "old_mtime_ns": optional_int_cell(stored["old_mtime_ns"], "old_mtime_ns", path),
+            "new_mtime_ns": optional_int_cell(stored["new_mtime_ns"], "new_mtime_ns", path),
+            "old_hash": optional_text_cell(stored["old_hash"], "old_hash", path),
+            "new_hash": optional_text_cell(stored["new_hash"], "new_hash", path),
+            "value_name": optional_text_cell(stored["value_name"], "value_name", path),
+            "old_type": optional_text_cell(stored["old_type"], "old_type", path),
+            "new_type": optional_text_cell(stored["new_type"], "new_type", path),
+            "old_data": optional_text_cell(stored["old_data"], "old_data", path),
+            "new_data": optional_text_cell(stored["new_data"], "new_data", path),
         }
         return row, category
 
@@ -331,7 +284,7 @@ class _DiffView:
         try:
             for stored in fetched_rows(cursor, self._path):
                 row, category = self._decode(stored)
-                _require_root(stored, self._path)
+                require_root(stored, self._path)
                 if keep.keeps(row, category, case_insensitive=bool(stored["root_case_insensitive"])):
                     yield row
         finally:
@@ -344,26 +297,12 @@ class _DiffView:
         self._connection.close()
 
 
-def _require_root(stored: sqlite3.Row, path: Path) -> None:
-    """Refuse a change row whose root has no ``roots`` row.
-
-    The query joins ``roots`` with a LEFT JOIN so such a row still arrives here: an inner join
-    would leave it out of the listing, its total and the export without a word.
-    """
-    if stored["root_label"] is None:
-        raise StoreFormatError(f"{path}: invalid change row: root {stored['root']!r} has no roots row")
-
-
 def _open_diff(connection: sqlite3.Connection, path: Path, user_version: int) -> StoreView:
-    if user_version != DIFF_SCHEMA_VERSION:
+    try:
+        check_diff_version(user_version, path)
+    except BaseException:
         connection.close()
-        raise schema_error(
-            path,
-            kind="diff",
-            found=user_version,
-            supported=DIFF_SCHEMA_VERSION,
-            redo="compare the two snapshots again",
-        )
+        raise
     connection.row_factory = sqlite3.Row
     return _DiffView(connection, path)
 
