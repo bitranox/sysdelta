@@ -556,6 +556,17 @@ def test_a_file_renamed_there_and_back_before_its_folder_was_replaced_has_its_ac
 
 
 @pytest.mark.os_agnostic
+def test_a_key_moved_to_the_path_of_a_deleted_value_does_not_replace_the_value(log: TraceLog) -> None:
+    """A key and a value of one key can have the same name."""
+    log.write(3, value("d", "v"))
+    log.delete(3, value("d", "v"))
+    log.rename(4, key("e"), key("d\\v"))
+    log.delete(5, value("d", "v"))
+
+    assert {Found(3, "write"), Found(5, "delete")} <= set(log.found(value("d", "v")))
+
+
+@pytest.mark.os_agnostic
 def test_a_file_that_came_back_with_its_folder_and_left_keeps_its_acts(log: TraceLog) -> None:
     """The last life of ``e\\b`` began with the last move of its folder, so nothing came in its place."""
     log.write(1, file("e\\b"))

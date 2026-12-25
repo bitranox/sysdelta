@@ -64,7 +64,7 @@ from typing import TYPE_CHECKING, Final, NamedTuple, Self
 
 from ...application.models import Act
 from ...domain.enums import ChangeEffect, SubjectKind
-from ...domain.procmon_paths import SEPARATOR, Subject, ancestors
+from ...domain.procmon_paths import SEPARATOR, Subject, ancestors, is_at_or_below
 from .connection import bindable, create_store, fetched_rows, store_error
 
 if TYPE_CHECKING:
@@ -593,7 +593,7 @@ class TraceStore:
             self._begin(old, began="seen", started=0)
         self._move_tree(old, move)
         self._run(_DROP_ALIASES_AT_OR_BELOW, space=new.kind, top=new.key)
-        if not _is_at_or_below(new.key, old.key):
+        if not is_at_or_below(new.key, old.key):
             self._lead_on(old, move)
         self._count_child(event, old)
         if _parent(new) != _parent(old):
@@ -643,7 +643,7 @@ class TraceStore:
         for _ in range(_ALIAS_STEPS_MAX):
             names = json.dumps(holders(subject))
             row: tuple[str, str] | None = self._run(_FIND_ALIAS, space=space, names=names).fetchone()
-            if row is None or _is_at_or_below(row[1], row[0]):
+            if row is None or is_at_or_below(row[1], row[0]):
                 break
             subject = Subject(subject.kind, row[1] + subject.key[len(row[0]) :])
         return subject
@@ -833,11 +833,6 @@ class TraceStore:
         space, names = _alias_space(asked.subject.kind), json.dumps(_moved_with(asked))
         for sql in (_REACH_MOVES_FROM, _REACH_MOVES_TO):
             self._run(sql, space=space, names=names, name=asked.subject.key, started=last.started)
-
-
-def _is_at_or_below(name: str, top: str) -> bool:
-    """Tell whether *name* is *top* or lies in it."""
-    return f"{name}{SEPARATOR}".startswith(f"{top}{SEPARATOR}")
 
 
 def _names_from(name: str) -> list[str]:
