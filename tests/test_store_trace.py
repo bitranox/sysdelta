@@ -26,8 +26,10 @@ from sysdelta.domain.enums import ChangeEffect
 from sysdelta.domain.errors import StoreAccessError
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
     from random import Random
+
+    from trace_log import Name
 
     from sysdelta.application.ports import Trace
 
@@ -469,6 +471,108 @@ def test_a_file_whose_folder_was_replaced_has_its_acts_as_earlier(log: TraceLog)
         Found(3, "rename", via="C:\\e -> C:\\i"),
         Found(4, "rename", via="C:\\j -> C:\\e"),
     ]
+
+
+def _replace_folder(log: TraceLog, folder: Callable[[str], Name]) -> None:
+    """``e`` moves away and ``j`` comes in its place, with what is in it."""
+    log.rename(3, folder("e"), folder("i"))
+    log.rename(4, folder("j"), folder("e"))
+
+
+@pytest.mark.os_agnostic
+def test_a_write_in_a_replaced_folder_goes_to_the_file_that_came_with_it(log: TraceLog) -> None:
+    log.write(3, file("e\\b"))
+    _replace_folder(log, file)
+    log.write(5, file("e\\b"))
+
+    assert log.found(file("e\\b")) == [
+        Found(3, "write", earlier=True),
+        Found(3, "rename", earlier=True, via="C:\\e -> C:\\i"),
+        Found(4, "rename", via="C:\\j -> C:\\e"),
+        Found(5, "write"),
+    ]
+    assert Found(5, "write") not in log.found(file("i\\b"))
+
+
+@pytest.mark.os_agnostic
+def test_a_deletion_in_a_replaced_folder_ends_the_file_that_came_with_it(log: TraceLog) -> None:
+    log.write(3, file("e\\b"))
+    _replace_folder(log, file)
+    log.delete(5, file("e\\b"))
+
+    found = log.found(file("e\\b"))
+    assert Found(3, "write", earlier=True) in found
+    assert Found(5, "delete") in found
+    assert Found(3, "write") in log.found(file("i\\b"))
+
+
+@pytest.mark.os_agnostic
+def test_a_rename_in_a_replaced_folder_moves_the_file_that_came_with_it(log: TraceLog) -> None:
+    log.write(3, file("e\\b"))
+    _replace_folder(log, file)
+    log.rename(5, file("e\\b"), file("e\\c"))
+
+    assert log.found(file("e\\c")) == [
+        Found(3, "rename", earlier=True, via="C:\\e -> C:\\i"),
+        Found(4, "rename", via="C:\\j -> C:\\e"),
+        Found(5, "rename"),
+    ]
+    assert Found(3, "write", earlier=True) in log.found(file("e\\b"))
+
+
+@pytest.mark.os_agnostic
+def test_an_event_in_a_replaced_key_goes_to_the_key_and_value_that_came_with_it(log: TraceLog) -> None:
+    log.add(3, ChangeEffect.SECURITY, key("e\\b"))
+    log.write(3, value("e\\b", "v"))
+    _replace_folder(log, key)
+    log.add(5, ChangeEffect.SECURITY, key("e\\b"))
+    log.write(5, value("e\\b", "v"))
+
+    of_key, of_value = log.found(key("e\\b")), log.found(value("e\\b", "v"))
+    assert {Found(3, "security", earlier=True), Found(5, "security")} <= set(of_key)
+    assert {Found(3, "child", earlier=True), Found(5, "child")} <= set(of_key)
+    assert {Found(3, "write", earlier=True), Found(5, "write")} <= set(of_value)
+
+
+@pytest.mark.os_agnostic
+def test_a_value_deleted_in_a_replaced_key_is_the_one_that_came_with_it(log: TraceLog) -> None:
+    log.write(3, value("e", "v"))
+    _replace_folder(log, key)
+    log.delete(5, value("e", "v"))
+
+    assert {Found(3, "write", earlier=True), Found(5, "delete")} <= set(log.found(value("e", "v")))
+
+
+@pytest.mark.os_agnostic
+def test_a_file_renamed_there_and_back_before_its_folder_was_replaced_has_its_acts_as_earlier(log: TraceLog) -> None:
+    """The last life of ``e\\b`` holds no act, only the rename that began it."""
+    log.write(1, file("e\\b"))
+    log.rename(2, file("e\\b"), file("e\\x"))
+    log.rename(2, file("e\\x"), file("e\\b"))
+    _replace_folder(log, file)
+
+    assert Found(1, "write", earlier=True) in log.found(file("e\\b"))
+    assert Found(1, "write") in log.found(file("i\\b"))
+
+
+@pytest.mark.os_agnostic
+def test_a_file_that_came_back_with_its_folder_and_left_keeps_its_acts(log: TraceLog) -> None:
+    """The last life of ``e\\b`` began with the last move of its folder, so nothing came in its place."""
+    log.write(1, file("e\\b"))
+    log.rename(2, file("e"), file("x"))
+    log.rename(2, file("x"), file("e"))
+    log.rename(4, file("e\\b"), file("z"))
+
+    assert Found(1, "write") in log.found(file("e\\b"))
+
+
+@pytest.mark.os_agnostic
+def test_an_event_after_the_deletion_of_a_file_that_came_with_its_folder_stays_with_it(log: TraceLog) -> None:
+    log.rename(4, file("j"), file("e"))
+    log.delete(5, file("e\\b"))
+    log.add(6, ChangeEffect.METADATA, file("e\\b"))
+
+    assert {Found(5, "delete"), Found(6, "metadata")} <= set(log.found(file("e\\b")))
 
 
 @pytest.mark.os_agnostic

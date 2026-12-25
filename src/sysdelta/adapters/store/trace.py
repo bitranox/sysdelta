@@ -13,6 +13,8 @@ What an event does to the names:
 - A log can go on calling a thing by its old name, for example through a handle opened before the rename. An
   *alias* sends such an event to the new name until the old name is made again. What lies in a renamed folder has
   an old name for each older name of the folder, so its own rename adds an alias for each of those too.
+- When a move brings the folder or key around a name after the last life of that name ended, the next event under it
+  is the first of a new life: it is about what came along, which the log had not named yet.
 - What is made, removed or renamed, and every value that is set, is a CHILD act on its folder or key.
 
 What is found for a name:
@@ -24,12 +26,9 @@ c. the moves that brought it there, back to the first or to where another file t
 d. the other moves of it or of a folder around it, ``earlier`` where they lie before its last life;
 e. a hive loaded at a key around it, and for a value the deletion of its key.
 
-Two things stay wrong:
-
-- A folder with a file ``b`` moves away and another folder with a ``b`` that the log has not named yet comes in its
-  place. What is then done to the new ``b`` counts for the old one, and makes what was done to that current again.
-- A rename adds at most 100 older spellings, those with the fewest renamed folders first. An event through a further
-  one goes where its folder went: when the file there was renamed and its old name was made again, to that new file.
+One thing stays wrong: a rename adds at most 100 older spellings, those with the fewest renamed folders first. An event
+through a further one goes where its folder went: when the file there was renamed and its old name was made again, to
+that new file.
 
 Memory holds a bounded number of names and of acts not yet written, and SQLite's page cache of fixed size.
 
@@ -677,12 +676,16 @@ class TraceStore:
         return None if row is None else _Life(row[0], bool(row[1]), row[2], row[3])
 
     def _current(self, subject: Subject) -> _Life:
-        """Return the last life of the name *subject*, which begins now when the log has not named it before."""
+        """Return the life an event under the name *subject* belongs to, which begins now when there is none yet."""
         found = self._find(subject)
+        started = 0
         if found is not None:
-            return found
-        life = self._begin(subject, began="seen", started=0)
-        return _Life(life, live=True, node=life, started=0)
+            arrived = self._replaced_at(found, _alias_space(subject.kind), _holders(subject), before=self._position)
+            if arrived is None:
+                return found
+            started = arrived
+        life = self._begin(subject, began="seen", started=started)
+        return _Life(life, live=True, node=life, started=started)
 
     def _begin(self, subject: Subject, *, began: str, started: int, node: int | None = None) -> int:
         """Give the name *subject* a new life, of a file of its own unless *node* is given; return its number."""
@@ -758,7 +761,9 @@ class TraceStore:
     def _reach_acts(self, asked: RowSubject, last: _Life) -> None:
         """Rules a, b and e of the module docstring."""
         subject = asked.subject
-        node = _NO_LIFE.node if self._replaced(asked, last) else last.node
+        space, names = _alias_space(subject.kind), _moved_with(asked)
+        replaced = self._replaced_at(last, space, names, before=self._position + 1) is not None
+        node = _NO_LIFE.node if replaced else last.node
         self._run(_REACH_OWN, space=subject.kind, name=subject.key, node=node)
         if last.live:
             self._run(_REACH_OTHER_NAMES, node=last.node, name=subject.key)
@@ -767,16 +772,20 @@ class TraceStore:
         if asked.value_key is not None:
             self._run(_REACH_KEY_DELETIONS, key=asked.value_key.key, started=last.started)
 
-    def _replaced(self, asked: RowSubject, last: _Life) -> bool:
-        """Tell whether what lay under the name was gone when a move brought its folder or key there.
+    def _replaced_at(self, last: _Life, space: SubjectKind, names: list[str], *, before: int) -> int | None:
+        """Return the position of the move to one of *names* that brought something else after the life *last* ended.
 
-        The last act decides, not the start of the life: a life first seen after an older move starts at 0.
+        The last act decides beside the start: a life first seen after an older move starts at 0, and one that a
+        rename began can have no act.
         """
         if last.live:
-            return False
+            return None
+        move = self._last_move(space, names, before=before)
+        if move is None or move[0] <= last.started:
+            return None
+        self._flush()
         acted: int | None = self._run(_FIND_LAST_ACT, life=last.life).fetchone()[0]
-        move = self._last_move(_alias_space(asked.subject.kind), _moved_with(asked), before=self._position + 1)
-        return acted is not None and move is not None and move[0] > acted
+        return None if acted is not None and acted >= move[0] else move[0]
 
     def _last_move(self, space: SubjectKind, names: list[str], *, before: int) -> tuple[int, str, str] | None:
         """Return position, old and new name of the last move to one of *names* before the position *before*."""
