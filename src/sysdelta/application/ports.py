@@ -220,11 +220,11 @@ class DiffSnapshots(Protocol):
 
 
 class StoreView(Protocol):
-    """Read access to one finished store, a snapshot or a diff; ``close`` releases the file.
+    """Read access to one finished store of any kind; ``close`` releases the file.
 
     ``kind`` is read from the file itself, never from its name. ``rows`` streams the rows
     ``query`` keeps as mappings keyed by the pinned column list of the kind
-    (``SNAPSHOT_COLUMNS`` or ``DIFF_COLUMNS``), in the store's own order; nothing is collected.
+    (``SNAPSHOT_COLUMNS``, ``DIFF_COLUMNS`` or ``PROCMON_COLUMNS``), in the store's own order; nothing is collected.
     ``close`` also ends every row stream still open.
     """
 

@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, cast
 import pytest
 from cli_text import flat
 from lib_layered_config import Config, ConfigError
+from procmon_result import Change, damage, write_result, written_by
 from snapshot_factory import root_info, write_snapshot
 
 from sysdelta.adapters import cli as cli_mod
@@ -22,10 +23,11 @@ from sysdelta.adapters.store.diff import diff_snapshots
 from sysdelta.adapters.store.export import export_store
 from sysdelta.adapters.store.snapshot import PARTIAL_SUFFIX
 from sysdelta.adapters.store.view import open_store
-from sysdelta.application.models import DIFF_COLUMNS, SNAPSHOT_COLUMNS, DiffRequest, RowQuery
+from sysdelta.application.models import DIFF_COLUMNS, PROCMON_COLUMNS, SNAPSHOT_COLUMNS, DiffRequest, RowQuery
 from sysdelta.composition import build_testing
 from sysdelta.domain.enums import EntryKind, ExportFormat, StoreKind
 from sysdelta.domain.errors import OutputExistsError, StoreAccessError
+from sysdelta.domain.procmon import LogProcess
 from sysdelta.domain.records import FileRecord
 
 if TYPE_CHECKING:
@@ -573,3 +575,69 @@ def test_a_renamed_entry_is_exported_with_its_old_path(cli_runner: CliRunner, tm
     with csv_out.open(encoding="utf-8-sig", newline="") as handle:
         assert [row["old_rel_path"] for row in csv.DictReader(handle)] == ["'=Old", ""]
     assert [row["old_rel_path"] for row in _read_jsonl(jsonl_out)] == ["=Old", None]
+
+
+# --- a result of procmon ---
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("fmt", ["csv", "jsonl"])
+def test_a_result_is_exported_whole_with_its_columns_in_order(cli_runner: CliRunner, tmp_path: Path, fmt: str) -> None:
+    source, output = write_result(tmp_path / "r.sdproc"), tmp_path / f"out.{fmt}"
+
+    result = _export(cli_runner, str(source), "--format", fmt, "-o", str(output), "--json")
+
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.stdout)["data"]
+    # Seven changes, one of them with two causes; the hidden three are among them.
+    assert (data["kind"], data["rows"]) == ("procmon", 8)
+    rows = _read_csv(output) if fmt == "csv" else _read_jsonl(output)
+    assert [tuple(row) for row in rows] == [PROCMON_COLUMNS] * 8
+    stored = _view_rows(source)
+    if fmt == "csv":
+        assert rows == [{column: _csv_text(value) for column, value in row.items()} for row in stored]
+    else:
+        assert rows == stored
+    without_cause = [row for row in rows if not row["process"]]
+    assert [(row["explained"], row["events"] or None) for row in without_cause] == [("no", None)] * 3
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("prefix", ["=", "+", "-", "@", "\t", "\r"], ids=["eq", "plus", "minus", "at", "tab", "cr"])
+def test_csv_neutralises_every_text_of_a_result(cli_runner: CliRunner, tmp_path: Path, prefix: str) -> None:
+    """Whoever ran a program chose its command line, and the administrator opens the export."""
+    bad = prefix + "cmd"
+    program = LogProcess(name=bad, pid=-7, image_path=bad, user=bad, command_line=bad)
+    done = dataclasses.replace(written_by(1, first_time=bad, last_time=bad, via=bad), operation=bad)
+    change = Change(number=1, path=bad, value_name=bad, acts=[done])
+    source = write_result(tmp_path / "r.sdproc", [change], {1: program})
+
+    for fmt in ("csv", "jsonl"):
+        result = _export(cli_runner, str(source), "--format", fmt, "-o", str(tmp_path / f"out.{fmt}"))
+        assert result.exit_code == 0, result.output
+
+    (cells,) = _read_csv(tmp_path / "out.csv")
+    (kept,) = _read_jsonl(tmp_path / "out.jsonl")
+    texts = {"path", "value_name", "process", "image_path", "user", "command_line", "operation"}
+    texts |= {"first_time", "last_time", "via"}
+    assert {column for column, cell in cells.items() if cell == "'" + bad} == texts
+    assert {column for column, cell in kept.items() if cell == bad} == texts
+    assert cells["pid"] == "-7"
+
+
+@pytest.mark.os_agnostic
+def test_a_damaged_result_is_not_exported(cli_runner: CliRunner, tmp_path: Path) -> None:
+    source, output = write_result(tmp_path / "r.sdproc"), tmp_path / "out.csv"
+    damage(source, "UPDATE causes SET via = x'01' WHERE change_id = 6")
+
+    result = _export(cli_runner, str(source), "--format", "csv", "-o", str(output))
+
+    assert result.exit_code == 1, result.output
+    assert "invalid change row: via is not text" in result.stderr
+    assert not output.exists()
+    assert list(output.parent.glob(output.name + ".*" + PARTIAL_SUFFIX)) == []
+
+
+@pytest.mark.os_agnostic
+def test_the_help_of_export_names_the_result(cli_runner: CliRunner) -> None:
+    assert "a result of procmon" in flat(_export(cli_runner, "--help").output)

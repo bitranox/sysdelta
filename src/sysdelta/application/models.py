@@ -373,6 +373,30 @@ DIFF_COLUMNS: Final = (
 )
 
 
+#: The columns of a row of a ``procmon`` result as ``show`` and ``export`` stream them, in this order.
+PROCMON_COLUMNS: Final = (
+    "root",
+    "path",
+    "value_name",
+    "category",
+    "noise",
+    "volatile",
+    "explained",
+    "process",
+    "pid",
+    "image_path",
+    "user",
+    "command_line",
+    "operation",
+    "effect",
+    "events",
+    "first_time",
+    "last_time",
+    "earlier",
+    "via",
+)
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class DiffRequest:
     """Everything one diff run needs.
@@ -434,13 +458,15 @@ class RowQuery:
     """Which rows of a store ``show`` and ``export`` read.
 
     Attributes:
-        categories: Keep only diff rows of these categories; empty keeps every category. A
+        categories: Keep only changes of these categories; empty keeps every category. A
             hidden row (self, noise, volatile) stays hidden unless its group is in ``include``.
         path_glob: Keep only rows whose ``path`` matches this ``fnmatch`` pattern; ``\\`` and
             ``/`` match each other, ``*`` crosses ``/``, and case is folded on a
             case-insensitive root. None keeps every path.
-        include: The hidden diff groups to show.
-        all_rows: Every row, every filter above ignored.
+        include: The hidden groups of changes to show.
+        all_rows: Every row, every other filter ignored.
+        process: Keep only what a program of this name did, compared without case; result of ``procmon`` only.
+        unexplained: Keep only changes whose ``explained`` is ``no``; result of ``procmon`` only.
 
     Example:
         >>> RowQuery().all_rows, RowQuery().path_glob
@@ -451,6 +477,8 @@ class RowQuery:
     path_glob: str | None = None
     include: frozenset[IncludeGroup] = frozenset()
     all_rows: bool = False
+    process: str | None = None
+    unexplained: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -459,7 +487,7 @@ class ExportResult:
 
     Attributes:
         output: The file written.
-        kind: Whether the exported store was a snapshot or a diff.
+        kind: What the exported store was.
         fmt: The format written.
         rows: How many rows the file holds (the CSV header not counted).
     """
@@ -634,6 +662,7 @@ __all__ = [
     "DIFF_COLUMNS",
     "KEEP_REGISTRY_DATA_MAX_BYTES",
     "KEEP_TEXT_MAX_BYTES",
+    "PROCMON_COLUMNS",
     "SNAPSHOT_COLUMNS",
     "Act",
     "ContentPlan",

@@ -1,11 +1,12 @@
-"""The ``show`` command: list the rows of a snapshot or a diff file, filtered and limited.
+"""The ``show`` command: list the rows of a store file, filtered and limited.
 
 Contents:
     * :func:`cli_show` - parse the command line, open the store and print its rows.
 
-The kind of the file is read from the file itself. Rows are read twice from the store: once to
-count the rows that pass the filters (the ``total``), then to print them up to ``--limit``;
-neither pass holds more than one row in memory. No configuration is read.
+The kind of the file, a snapshot, a diff or a result of ``procmon``, is read from the file itself.
+Rows are read twice from the store: once to count the rows that pass the filters (the ``total``),
+then to print them up to ``--limit``; neither pass holds more than one row in memory. No
+configuration is read.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ from __future__ import annotations
 import logging
 from itertools import islice
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, NoReturn, cast
+from typing import TYPE_CHECKING, Final, NoReturn, assert_never, cast
 
 import lib_log_rich.runtime
 import rich_click as click
@@ -58,29 +59,68 @@ def _changed(value: object) -> list[str]:
     return [_text(item) for item in cast("list[object]", value)]
 
 
+def _change(row: Mapping[str, object]) -> str:
+    """What a diff row says changed, and where an entry was before."""
+    text = ""
+    changed = _changed(row["changed"])
+    if changed:
+        text += f" [{display_text(','.join(changed))}]"
+    if row["old_rel_path"] is not None:
+        text += f" (was {display_text(_text(row['old_rel_path']))})"
+    return text
+
+
+def _cause(row: Mapping[str, object]) -> str:
+    """Who made the change of a row of a ``procmon`` result."""
+    if row["process"] is None:
+        return " <- not explained"
+    pid = "" if row["pid"] is None else f" ({row['pid']})"
+    did = f"{display_text(_text(row['operation']))} x{row['events']} [{display_text(_text(row['effect']))}]"
+    text = f" <- {display_text(_text(row['process']))}{pid} {did}"
+    if row["earlier"] == 1:
+        text += " earlier"
+    if row["via"] is not None:
+        text += f" via {display_text(_text(row['via']))}"
+    return text
+
+
 def _line(kind: StoreKind, row: Mapping[str, object]) -> str:
-    """The human line of one row, its path and names escaped for the terminal."""
+    """The human line of one row, every text of the file escaped for the terminal."""
     path = display_text(_text(row["path"]))
     if row["value_name"] is not None:
         path += f" {display_text(_text(row['value_name']) or _DEFAULT_VALUE)}"
-    if kind is StoreKind.SNAPSHOT:
-        return f"{display_text(_text(row['kind']))} {path}"
-    line = f"{display_text(_text(row['category']))} {path}"
-    changed = _changed(row["changed"])
-    if changed:
-        line += f" [{display_text(','.join(changed))}]"
-    if row["old_rel_path"] is not None:
-        line += f" (was {display_text(_text(row['old_rel_path']))})"
-    return line
+    match kind:
+        case StoreKind.SNAPSHOT:
+            return f"{display_text(_text(row['kind']))} {path}"
+        case StoreKind.DIFF:
+            return f"{display_text(_text(row['category']))} {path}{_change(row)}"
+        case StoreKind.PROCMON:
+            return f"{display_text(_text(row['category']))} {path}{_cause(row)}"
+        case _:
+            assert_never(kind)
 
 
-def _refuse_diff_options(kind: StoreKind, *, categories: tuple[str, ...], include: tuple[str, ...]) -> None:
-    """``--category`` and ``--include`` given for a snapshot are usage errors."""
-    if kind is not StoreKind.SNAPSHOT:
-        return
-    for name, values in (("--category", categories), ("--include", include)):
-        if values:
-            raise click.UsageError(f"{name} applies to a diff only; this file is a snapshot")
+def _refuse_options(kind: StoreKind, query: RowQuery) -> None:
+    """A filter for another kind of file is a usage error that names the kind of this one."""
+    of_changes = (("--category", bool(query.categories)), ("--include", bool(query.include)))
+    of_causes = (("--process", query.process is not None), ("--unexplained", query.unexplained))
+    match kind:
+        case StoreKind.PROCMON:
+            return
+        case StoreKind.DIFF:
+            this_file = "a diff"
+        case StoreKind.SNAPSHOT:
+            this_file = "a snapshot"
+            _refuse_given(of_changes, where="a result of procmon or a diff", this_file=this_file)
+        case _:
+            assert_never(kind)
+    _refuse_given(of_causes, where="a result of procmon", this_file=this_file)
+
+
+def _refuse_given(options: tuple[tuple[str, bool], ...], *, where: str, this_file: str) -> None:
+    for name, given in options:
+        if given:
+            raise click.UsageError(f"{name} applies to {where} only; this file is {this_file}")
 
 
 def _count(view: StoreView, query: RowQuery) -> int:
@@ -134,7 +174,7 @@ def _open(ctx: click.Context, services: AppServices, path: Path, *, as_json: boo
     "categories",
     multiple=True,
     type=click.Choice([category.value for category in DiffCategory]),
-    help="Show only rows of this diff category; repeatable.",
+    help="Show only changes of this category; repeatable.",
 )
 @option("--path", "path_glob", metavar="GLOB", default=None, help="Show only rows whose path matches GLOB.")
 @option("--limit", type=click.IntRange(min=1), default=None, help="Show at most N rows.")
@@ -143,8 +183,16 @@ def _open(ctx: click.Context, services: AppServices, path: Path, *, as_json: boo
     "include",
     multiple=True,
     type=click.Choice(INCLUDE_CHOICES),
-    help="Also show a hidden diff group (noise, volatile, self, or all); repeatable.",
+    help="Also show a hidden group of changes (noise, volatile, self, or all); repeatable.",
 )
+@option(
+    "--process",
+    "process",
+    metavar="NAME",
+    default=None,
+    help="Show only what the program NAME did, such as app.exe; case does not matter.",
+)
+@option("--unexplained", is_flag=True, default=False, help="Show only changes the log does not explain.")
 @option("--json", "as_json", is_flag=True, default=False, help="Print one JSON document instead of text.")
 @click.pass_context
 def cli_show(
@@ -155,16 +203,20 @@ def cli_show(
     path_glob: str | None,
     limit: int | None,
     include: tuple[str, ...],
+    process: str | None,
+    unexplained: bool,
     as_json: bool,
 ) -> None:
-    """List the rows of FILE, a snapshot or a diff, one line per row.
+    """List the rows of FILE, a snapshot, a diff or a result of procmon, one line per row.
 
-    A diff hides noise (only an access time, or only the last write of a registry key), volatile
-    (cache and temp areas) and self (sysdelta's own files and the last run time Windows keeps of
-    the program that ran it) unless --include shows them; --category and --include apply to a
-    diff only. --path matches the full path, with * crossing directories. The last line counts the
-    rows shown and the rows that pass the filters. Exit codes: 0 listed, 1 the file is not a
-    readable sysdelta store, 2 a usage error.
+    A result of procmon has one line per change and program that made it. A diff and a result
+    hide noise (only an access time, or only the last write of a registry key), volatile (cache
+    and temp areas) and self (sysdelta's own files and the last run time Windows keeps of the
+    program that ran it) unless --include shows them. --category and --include apply to a diff
+    or a result only, --process and --unexplained to a result only. --path matches the full
+    path, with * crossing directories. The last line counts the rows shown and the rows that
+    pass the filters. Exit codes: 0 listed, 1 the file is not a readable sysdelta store, 2 a
+    usage error.
 
     \f
     Example:
@@ -183,12 +235,14 @@ def cli_show(
         categories=frozenset(DiffCategory(value) for value in categories),
         path_glob=path_glob,
         include=include_groups(include),
+        process=process,
+        unexplained=unexplained,
     )
     with lib_log_rich.runtime.bind(job_id="cli-show", extra={"command": _COMMAND}):
         logger.info("Showing a store")
         view = _open(ctx, services, path, as_json=as_json)
         try:
-            _refuse_diff_options(view.kind, categories=categories, include=include)
+            _refuse_options(view.kind, query)
             _list(ctx, view, query, limit=limit, as_json=as_json)
         finally:
             view.close()

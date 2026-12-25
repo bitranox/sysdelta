@@ -62,7 +62,7 @@ PINNED_ENUM_VALUES: tuple[tuple[type[StrEnum], tuple[str, ...]], ...] = (
     (DiffCategory, ("added", "deleted", "modified", "silent", "metadata", "type_changed", "self")),
     (IncludeGroup, ("noise", "volatile", "self")),
     (ExportFormat, ("csv", "jsonl")),
-    (StoreKind, ("snapshot", "diff")),
+    (StoreKind, ("snapshot", "diff", "procmon")),
     (
         NoticeCode,
         (

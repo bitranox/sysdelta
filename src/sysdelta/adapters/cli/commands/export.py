@@ -1,11 +1,11 @@
-"""The ``export`` command: write every row of a snapshot or a diff file to a CSV or JSON Lines file.
+"""The ``export`` command: write every row of a store file to a CSV or JSON Lines file.
 
 Contents:
     * :func:`cli_export` - parse the command line, run ``export_store`` and report the row count.
 
-The kind of the file is read from the file itself. Every row is written, the hidden diff groups
-included; the ``category``, ``noise`` and ``volatile`` columns let a reader filter. No
-configuration is read.
+The kind of the file, a snapshot, a diff or a result of ``procmon``, is read from the file itself.
+Every row is written, the hidden groups of changes included; the ``category``, ``noise`` and
+``volatile`` columns let a reader filter. No configuration is read.
 """
 
 from __future__ import annotations
@@ -86,9 +86,9 @@ def _run(
 @option("--json", "as_json", is_flag=True, default=False, help="Print one JSON document instead of text.")
 @click.pass_context
 def cli_export(ctx: click.Context, *, file: str, fmt: str, output: str, force: bool, as_json: bool) -> None:
-    """Write every row of FILE, a snapshot or a diff, to OUT as CSV or JSON Lines.
+    """Write every row of FILE, a snapshot, a diff or a result of procmon, to OUT as CSV or JSON Lines.
 
-    Every row is written, the hidden diff groups (noise, volatile, self) included. In CSV a
+    Every row is written, the hidden groups of changes (noise, volatile, self) included. In CSV a
     text value that a spreadsheet would run as a formula starts with a ' and the changed
     fields are joined with ;. Kept text content is never exported. Exit codes: 0 written,
     1 the file is not a readable sysdelta store or OUT cannot be written, 2 a usage error.

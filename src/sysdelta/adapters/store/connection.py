@@ -260,7 +260,7 @@ def schema_error(path: Path, *, kind: str, found: int, supported: int, redo: str
 
     Args:
         path: The store file.
-        kind: What the store is, ``snapshot`` or ``diff``.
+        kind: What the store is, ``snapshot``, ``diff`` or ``procmon result``.
         found: Its schema version.
         supported: The version this release reads.
         redo: How to make the file again, the way out for an older one. A newer file is not at

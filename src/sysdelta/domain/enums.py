@@ -325,6 +325,7 @@ class StoreKind(StrEnum):
     Attributes:
         SNAPSHOT: A snapshot store (``.sdsnap``).
         DIFF: A diff store (``.sddiff``).
+        PROCMON: A result of ``sysdelta procmon`` (``.sdproc``).
 
     Example:
         >>> StoreKind.DIFF.value
@@ -333,6 +334,7 @@ class StoreKind(StrEnum):
 
     SNAPSHOT = "snapshot"
     DIFF = "diff"
+    PROCMON = "procmon"
 
 
 class NoticeCode(StrEnum):

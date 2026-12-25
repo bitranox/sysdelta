@@ -12,15 +12,18 @@ import rich_click as click
 from cli_text import flat, squeezed
 from click.testing import CliRunner
 from lib_layered_config import Config, ConfigError
+from pml_writer import APP
+from procmon_result import Change, damage, write_result, written_by
 from snapshot_factory import root_info, write_snapshot
 
 from sysdelta.adapters import cli as cli_mod
 from sysdelta.adapters.cli.envelope import emit_rows
 from sysdelta.adapters.store.diff import diff_snapshots
-from sysdelta.application.models import DIFF_COLUMNS, SNAPSHOT_COLUMNS, DiffRequest
+from sysdelta.application.models import DIFF_COLUMNS, PROCMON_COLUMNS, SNAPSHOT_COLUMNS, DiffRequest
 from sysdelta.composition import build_testing
 from sysdelta.domain.enums import EntryKind
 from sysdelta.domain.errors import StoreAccessError
+from sysdelta.domain.procmon import LogProcess
 from sysdelta.domain.records import FileRecord
 
 if TYPE_CHECKING:
@@ -370,3 +373,146 @@ def test_a_change_row_of_a_missing_root_is_refused(cli_runner: CliRunner, diff: 
     else:
         assert result.stdout == ""
         assert "root 'data' has no roots row" in result.stderr
+
+
+# --- a result of procmon ---
+
+
+@pytest.fixture
+def result_file(tmp_path: Path) -> Path:
+    return write_result(tmp_path / "r.sdproc")
+
+
+A_LINES = [
+    r"modified C:\work\a.txt <- app.exe (100) WriteFile x3 [write]",
+    r"modified C:\work\a.txt <- indexer.exe (200) SetBasicInformationFile x1 [metadata] earlier via C:\old -> C:\work",
+]
+B_LINE = r"modified C:\work\b.txt <- not explained"
+NOISY_LINE = r"metadata C:\work\noisy.txt <- not explained"
+CACHED_LINE = r"added C:\work\cache\c.txt <- app.exe (100) CreateFile x1 [create]"
+D_LINE = r"deleted C:\work\d.txt <- indexer.exe (200) ReadFile x2 [read]"
+VALUE_LINE = r"silent HKU\.DEFAULT\App (Default) <- app.exe (100) RegSetValue x1 [write]"
+OWN_LINE = r"self C:\work\before.sdsnap <- not explained"
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("options", "lines"),
+    [
+        ([], [*A_LINES, B_LINE, D_LINE, VALUE_LINE]),
+        (["--include", "all"], [*A_LINES, B_LINE, NOISY_LINE, CACHED_LINE, D_LINE, VALUE_LINE, OWN_LINE]),
+        (["--category", "modified"], [*A_LINES, B_LINE]),
+        (["--category", "added", "--include", "volatile"], [CACHED_LINE]),
+        (["--process", "APP.EXE"], [A_LINES[0], VALUE_LINE]),
+        (["--process", "app.exe", "--include", "volatile"], [A_LINES[0], CACHED_LINE, VALUE_LINE]),
+        (["--unexplained"], [B_LINE, D_LINE]),
+        (["--unexplained", "--include", "noise"], [B_LINE, NOISY_LINE, D_LINE]),
+        (["--path", "*/a.txt"], A_LINES),
+    ],
+    ids=lambda value: " ".join(value) if value and value[0].startswith("--") else "",
+)
+def test_show_lists_who_made_each_change(
+    cli_runner: CliRunner, result_file: Path, options: list[str], lines: list[str]
+) -> None:
+    result = _show(cli_runner, str(result_file), *options)
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout.splitlines() == [*lines, f"{len(lines)} of {len(lines)} rows"]
+
+
+@pytest.mark.os_agnostic
+def test_a_program_whose_id_the_log_does_not_hold_is_shown_without_one(cli_runner: CliRunner, tmp_path: Path) -> None:
+    change = Change(number=1, path="C:\\work\\a", acts=[written_by(1)])
+    path = write_result(tmp_path / "r.sdproc", [change], {1: LogProcess(name="app.exe", pid=None)})
+
+    result = _show(cli_runner, str(path))
+
+    assert result.stdout.splitlines()[0] == r"modified C:\work\a <- app.exe WriteFile x1 [write]"
+
+
+@pytest.mark.os_agnostic
+def test_a_result_as_json_has_the_columns_in_order(cli_runner: CliRunner, result_file: Path) -> None:
+    result = _show(cli_runner, str(result_file), "--json", "--limit", "3")
+
+    data = _envelope(result)["data"]
+    assert result.exit_code == 0, result.output
+    assert (data["kind"], data["total"], data["shown"]) == ("procmon", 5, 3)
+    assert [tuple(row) for row in data["rows"]] == [PROCMON_COLUMNS] * 3
+    assert [(row["process"], row["events"], row["earlier"]) for row in data["rows"]] == [
+        ("app.exe", 3, 0),
+        ("indexer.exe", 1, 1),
+        (None, None, None),
+    ]
+    assert data["rows"][0]["command_line"] == APP.command_line
+
+
+@pytest.mark.os_agnostic
+def test_no_text_of_a_result_reaches_the_terminal_raw(cli_runner: CliRunner, tmp_path: Path) -> None:
+    """Whoever ran a program chose its name, and could have it clear the screen or fake a line."""
+    bad = "\x1b[2J\n"
+    hostile = LogProcess(name=f"p{bad}", pid=7, user=bad, command_line=bad, image_path=bad)
+    done = dataclasses.replace(written_by(1, via=f"v{bad}"), operation=f"o{bad}")
+    change = Change(number=1, path=f"C:\\work\\f{bad}", value_name=f"n{bad}", acts=[done])
+    path = write_result(tmp_path / "r.sdproc", [change], {1: hostile})
+
+    human = _show(cli_runner, str(path))
+    as_json = _show(cli_runner, str(path), "--json")
+
+    # CliRunner takes colour codes out of what it captures, so the escaped form is asked for as well.
+    shown = r"\x1b[2J\x0a"
+    assert human.stdout.splitlines() == [
+        rf"modified C:\work\f{shown} n{shown} <- p{shown} (7) o{shown} x1 [write] via v{shown}",
+        "1 of 1 rows",
+    ]
+    assert _envelope(as_json)["data"]["rows"][0]["process"] == f"p{bad}"
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("option", [["--process", "app.exe"], ["--process", ""], ["--unexplained"]])
+@pytest.mark.parametrize(("fixture", "kind"), [("snapshot", "a snapshot"), ("diff", "a diff")])
+def test_an_option_for_a_result_is_a_usage_error_for_another_file(
+    cli_runner: CliRunner, request: pytest.FixtureRequest, option: list[str], fixture: str, kind: str
+) -> None:
+    path: Path = request.getfixturevalue(fixture)
+
+    result = _show(cli_runner, str(path), *option, "--json")
+
+    assert result.exit_code == 2, result.output
+    assert f"{option[0]} applies to a result of procmon only; this file is {kind}" in flat(result.stderr)
+    assert result.stdout == ""
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("option", [["--category", "added"], ["--include", "noise"]], ids=["category", "include"])
+def test_the_refusal_of_a_filter_names_both_files_it_is_for(
+    cli_runner: CliRunner, snapshot: Path, option: list[str]
+) -> None:
+    result = _show(cli_runner, str(snapshot), *option)
+
+    assert result.exit_code == 2, result.output
+    assert f"{option[0]} applies to a result of procmon or a diff only; this file is a snapshot" in flat(result.stderr)
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("as_json", [False, True], ids=["human", "json"])
+def test_a_damaged_result_exits_1_and_names_the_column(cli_runner: CliRunner, result_file: Path, as_json: bool) -> None:
+    damage(result_file, "UPDATE processes SET command_line = x'01'")
+
+    result = _show(cli_runner, str(result_file), *(["--json"] if as_json else []))
+
+    message = "invalid change row: command_line is not text"
+    assert result.exit_code == 1, result.output
+    if as_json:
+        envelope = _envelope(result)
+        assert (envelope["ok"], envelope["error"]["type"]) == (False, "StoreFormatError")
+        assert message in envelope["error"]["message"]
+    else:
+        assert result.stdout == ""
+        assert message in result.stderr
+
+
+@pytest.mark.os_agnostic
+def test_the_help_of_show_names_the_result(cli_runner: CliRunner) -> None:
+    text = flat(_show(cli_runner, "--help").output)
+
+    assert all(word in text for word in ("a result of procmon", "--process", "--unexplained"))

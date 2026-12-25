@@ -1,9 +1,9 @@
-r"""Write every row of a snapshot or a diff store to a CSV or JSON Lines file.
+r"""Write every row of a snapshot, a diff or a result of ``procmon`` to a CSV or JSON Lines file.
 
 The rows come from :func:`~sysdelta.adapters.store.view.open_store` with
 ``RowQuery(all_rows=True)``: every row, hidden diff groups included, in the store's own order,
-streamed one at a time from the view into the file. The columns are ``SNAPSHOT_COLUMNS`` or
-``DIFF_COLUMNS``; kept text content is not among them, so it is never written.
+streamed one at a time from the view into the file. The columns are ``SNAPSHOT_COLUMNS``,
+``DIFF_COLUMNS`` or ``PROCMON_COLUMNS``; kept text content is not among them, so it is never written.
 
 CSV is ``utf-8-sig`` (a byte order mark first), written by :mod:`csv` in its default dialect,
 so records end with ``\r\n``; the header holds the column names, None is an empty field and
@@ -28,7 +28,7 @@ import csv
 import json
 from typing import TYPE_CHECKING, Final, assert_never, cast
 
-from ...application.models import DIFF_COLUMNS, SNAPSHOT_COLUMNS, ExportResult, RowQuery
+from ...application.models import DIFF_COLUMNS, PROCMON_COLUMNS, SNAPSHOT_COLUMNS, ExportResult, RowQuery
 from ...domain.enums import ExportFormat, StoreKind
 from ...domain.errors import StoreAccessError
 from .connection import PreparedOutput, prepare_output, refuse_output_among, write_via_partial
@@ -57,6 +57,14 @@ _TEXT_COLUMNS: Final = frozenset(
         "data",
         "old_data",
         "new_data",
+        "process",
+        "image_path",
+        "user",
+        "command_line",
+        "operation",
+        "first_time",
+        "last_time",
+        "via",
     }
 )
 #: First characters that make a spreadsheet read a cell as a formula.
@@ -99,9 +107,15 @@ def _write_jsonl(handle: TextIO, columns: tuple[str, ...], rows: Iterator[Mappin
 
 
 def _columns(kind: StoreKind) -> tuple[str, ...]:
-    if kind is StoreKind.SNAPSHOT:
-        return SNAPSHOT_COLUMNS
-    return DIFF_COLUMNS
+    match kind:
+        case StoreKind.SNAPSHOT:
+            return SNAPSHOT_COLUMNS
+        case StoreKind.DIFF:
+            return DIFF_COLUMNS
+        case StoreKind.PROCMON:
+            return PROCMON_COLUMNS
+        case _:
+            assert_never(kind)
 
 
 def _write(partial: Path, view: StoreView, fmt: ExportFormat) -> int:
@@ -134,7 +148,7 @@ def export_store(source: Path, output: Path, *, fmt: ExportFormat, force: bool) 
     """Write every row of the store at *source* to *output* in *fmt*.
 
     Args:
-        source: Absolute path of a snapshot or a diff store.
+        source: Absolute path of a snapshot, a diff or a result of ``procmon``.
         output: Absolute path of the file to write.
         fmt: CSV or JSON Lines.
         force: Replace an existing regular file at *output*.

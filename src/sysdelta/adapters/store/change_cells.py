@@ -1,4 +1,4 @@
-"""The checked cells of a diff's change rows, for every reader of a diff.
+"""The checked cells of change rows, for every reader of a diff or of a result of ``procmon``.
 
 Each function returns the cell in its own type and raises
 :class:`~sysdelta.domain.errors.StoreFormatError`, naming the file and the column, for a cell that holds
@@ -13,7 +13,8 @@ Example:
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING, Final, cast
+from enum import StrEnum
+from typing import TYPE_CHECKING, Final, TypeVar, cast
 
 from ...domain.enums import DiffCategory, EntryKind, RegistryEntryKind
 from ...domain.errors import StoreFormatError
@@ -23,6 +24,8 @@ from .diff import DIFF_SCHEMA_VERSION
 if TYPE_CHECKING:
     import sqlite3
     from pathlib import Path
+
+_Member = TypeVar("_Member", bound=StrEnum)
 
 #: Every kind a change row can hold.
 _KINDS: Final = frozenset(kind.value for kinds in (EntryKind, RegistryEntryKind) for kind in kinds)
@@ -40,13 +43,16 @@ def optional_text_cell(value: object, column: str, path: Path) -> str | None:
     return None if value is None else text_cell(value, column, path)
 
 
-def optional_int_cell(value: object, column: str, path: Path) -> int | None:
-    """A cell that holds an integer or nothing."""
-    if value is None:
-        return None
+def int_cell(value: object, column: str, path: Path) -> int:
+    """A cell that holds an integer."""
     if isinstance(value, bool) or not isinstance(value, int):
         raise StoreFormatError(f"{path}: invalid change row: {column} is not an integer")
     return value
+
+
+def optional_int_cell(value: object, column: str, path: Path) -> int | None:
+    """A cell that holds an integer or nothing."""
+    return None if value is None else int_cell(value, column, path)
 
 
 def optional_kind_cell(value: object, column: str, path: Path) -> str | None:
@@ -79,12 +85,18 @@ def flag_cell(value: object, column: str, path: Path) -> int:
     raise StoreFormatError(f"{path}: invalid change row: {column} is not 0 or 1")
 
 
+def enum_cell(members: type[_Member], value: object, column: str, path: Path) -> _Member:
+    """A cell that holds the value of one of *members*."""
+    text = text_cell(value, column, path)
+    try:
+        return members(text)
+    except ValueError as exc:
+        raise StoreFormatError(f"{path}: invalid change row: unknown {column} {value!r}") from exc
+
+
 def category_cell(value: object, path: Path) -> DiffCategory:
     """The category of a change."""
-    try:
-        return DiffCategory(text_cell(value, "category", path))
-    except ValueError as exc:
-        raise StoreFormatError(f"{path}: invalid change row: unknown category {value!r}") from exc
+    return enum_cell(DiffCategory, value, "category", path)
 
 
 def require_root(stored: sqlite3.Row, path: Path) -> None:
@@ -113,7 +125,9 @@ __all__ = [
     "category_cell",
     "changed_cell",
     "check_diff_version",
+    "enum_cell",
     "flag_cell",
+    "int_cell",
     "optional_int_cell",
     "optional_kind_cell",
     "optional_text_cell",

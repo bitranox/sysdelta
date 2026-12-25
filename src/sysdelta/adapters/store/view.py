@@ -1,4 +1,4 @@
-"""Read a finished store, snapshot or diff, as rows of the pinned column lists.
+"""Read a finished store, snapshot, diff or result of ``procmon``, as rows of the pinned column lists.
 
 :func:`open_store` opens a file read-only and tells its kind from ``PRAGMA application_id``,
 never from its name. The view streams rows from a cursor: memory holds one row at a time,
@@ -8,7 +8,8 @@ Which rows a :class:`~sysdelta.application.models.RowQuery` keeps is told in
 :mod:`~sysdelta.adapters.store.change_rows`; of a snapshot only ``path_glob`` and ``all_rows`` count.
 
 A diff change row whose root has no ``roots`` row raises
-:class:`~sysdelta.domain.errors.StoreFormatError` when the stream reaches it.
+:class:`~sysdelta.domain.errors.StoreFormatError` when the stream reaches it. The view of a result is in
+:mod:`~sysdelta.adapters.store.procmon_view`.
 """
 
 from __future__ import annotations
@@ -37,6 +38,8 @@ from .change_cells import (
 from .change_rows import ChangeFilter, ChangeView, PathMatcher, selected_rows
 from .connection import open_reader, read_identity
 from .diff import DIFF_APPLICATION_ID
+from .procmon import PROCMON_APPLICATION_ID
+from .procmon_view import open_result
 from .registry_cells import registry_cells
 from .snapshot import SNAPSHOT_APPLICATION_ID, open_snapshot
 
@@ -219,10 +222,10 @@ def _open_diff(connection: sqlite3.Connection, path: Path, user_version: int) ->
 
 
 def open_store(path: Path) -> StoreView:
-    """Open the store file at the absolute *path* read-only, as a snapshot or a diff view.
+    """Open the store file at the absolute *path* read-only, as the view of its kind.
 
     Args:
-        path: Absolute path of a ``.sdsnap`` or ``.sddiff`` file; the name does not matter.
+        path: Absolute path of a ``.sdsnap``, ``.sddiff`` or ``.sdproc`` file; the name does not matter.
 
     Returns:
         The view; call ``close()`` when done.
@@ -241,9 +244,11 @@ def open_store(path: Path) -> StoreView:
         raise
     if application_id == DIFF_APPLICATION_ID:
         return _open_diff(connection, path, user_version)
+    if application_id == PROCMON_APPLICATION_ID:
+        return open_result(connection, path, user_version)
     connection.close()
     if application_id != SNAPSHOT_APPLICATION_ID:
-        raise StoreFormatError(f"{path}: not a sysdelta store (neither a snapshot nor a diff)")
+        raise StoreFormatError(f"{path}: not a sysdelta store (neither a snapshot nor a diff nor a result of procmon)")
     reader = open_snapshot(path)
     try:
         return _SnapshotView(reader)

@@ -74,7 +74,8 @@ moves or removes a module, a CLI option or a public name.
   - `trace.py`  -  `TraceStore`: the working store that follows files, keys and values through the renames, links and deletions of a Process Monitor log and tells who did what to a change; a file on disk that is deleted afterwards
   - `procmon.py`  -  `write_procmon`: the `.sdproc` store, each change with the programs behind it; `open_trace`: the working store beside it, deleted when the block ends
   - `change_rows.py`  -  What the views of a list of changes share: which rows a `RowQuery` keeps (`ChangeFilter`, `PathMatcher`) and the open file behind them (`ChangeView`)
-  - `view.py`  -  `open_store`: rows of a snapshot or a diff as mappings of the pinned columns, filtered by a `RowQuery`
+  - `procmon_view.py`  -  `open_result`: the rows of a `.sdproc` file, one per change and cause, for `open_store`
+  - `view.py`  -  `open_store`: rows of a snapshot, a diff or a result of `procmon` as mappings of the pinned columns, filtered by a `RowQuery`
   - `export.py`  -  `export_store`: every row of a store to CSV or JSON Lines
 - `src/sysdelta/adapters/logging/setup.py`  -  lib_log_rich initialization; takes only the `LOG_*` lines of a `.env`, and raises `InvalidLoggingConfigError` for a refused `[lib_log_rich]` value or `LOG_*` variable, after starting logging with lib_log_rich's own defaults at the bundled console level (`BUNDLED_CONSOLE_LEVEL`, WARNING, pinned to `90-logging.toml` by a test; and without the `LOG_*` variables only when one of them is refused); `check_logging_config` refuses another configuration's logging settings through lib_log_rich's `validate_config`, without touching the running runtime; `run_logdemo` runs lib_log_rich's demo and raises `InvalidLoggingConfigError` for a `LOG_*` variable the demo refuses
 - `src/sysdelta/adapters/cli/`  -  CLI adapter package:
@@ -128,6 +129,7 @@ moves or removes a module, a CLI option or a public name.
 - `tests/hive_builder.py`  -  Writes small registry hive files byte by byte
 - `tests/pml_writer.py`  -  Writes small Process Monitor logs, as PML and as CSV, from one description of the events
 - `tests/procmon_bench.py`  -  Matches made-up logs with a made-up diff and reads the result back in a few words per change
+- `tests/procmon_result.py`  -  Writes a `.sdproc` file with exactly the rows a test names
 - `tests/registry_factory.py`  -  Builds snapshots with registry roots through the production writer
 - `tests/snapshot_fakes.py`  -  Fakes behind the ports of `take_snapshot` that record what it does with them
 - `tests/snapshot_factory.py`  -  Builds `.sdsnap` files with exactly the records a test states, through the production writer
@@ -207,6 +209,7 @@ moves or removes a module, a CLI option or a public name.
 - `tests/test_spec_test_names.py`  -  Every test the P1 plan names exists, or its replacement is named in "Departures from the P1 plan"
 - `tests/test_store_diff.py`  -  The `.sddiff` store: pinned schema and the diff rules, on snapshots built with exact records
 - `tests/test_store_procmon.py`  -  The `.sdproc` store: pinned schema, who may read it, damaged diffs, and the memory of a long log
+- `tests/test_store_procmon_view.py`  -  The view of a `.sdproc` file: its columns, each filter, damaged files, and the memory of a large result
 - `tests/test_store_registry.py`  -  The registry tables of a snapshot store
 - `tests/test_store_snapshot.py`  -  The `.sdsnap` store: pinned schema, writer, reader and the output refusals
 - `tests/test_store_trace.py`  -  The working store of Process Monitor events: every rule on small made-up logs, random logs against a model, the query plans and the memory of a long log
@@ -672,44 +675,51 @@ hidden: self 0, noise 0, volatile 0
 
 ### show
 
-List the rows of FILE, a snapshot or a diff (told apart by the file's content, not its name),
-one line per row.
+List the rows of FILE, a snapshot, a diff or a result of `procmon` (told apart by the file's
+content, not its name), one line per row.
 
 | Option                                                                        | Description                                                      |
 |-------------------------------------------------------------------------------|------------------------------------------------------------------|
-| `FILE`                                                                        | A `.sdsnap` or `.sddiff` file  -  required, must exist           |
-| `--category [added\|deleted\|modified\|silent\|metadata\|type_changed\|self]` | Only rows of this diff category; repeatable                      |
+| `FILE`                                                                        | A `.sdsnap`, `.sddiff` or `.sdproc` file  -  required            |
+| `--category [added\|deleted\|modified\|silent\|metadata\|type_changed\|self]` | Only changes of this category; repeatable                        |
 | `--path GLOB`                                                                 | Only rows whose full path matches GLOB; `*` crosses `/` and `\\` |
 | `--limit N`                                                                   | Show at most N rows (N >= 1)                                     |
-| `--include [noise\|volatile\|self\|all]`                                      | Also show a hidden diff group; repeatable                        |
+| `--include [noise\|volatile\|self\|all]`                                      | Also show a hidden group of changes; repeatable                  |
+| `--process NAME`                                                              | Only what the program NAME did; case does not matter             |
+| `--unexplained`                                                               | Only changes the log does not explain                            |
 | `--json`                                                                      | Print one JSON document instead of text                          |
 
-`--category` and `--include` apply to a diff only; given for a snapshot they are a usage error.
+`--category` and `--include` apply to a diff or a result only, `--process` and `--unexplained` to a
+result only; given for another file they are a usage error that names its kind.
 `--path` is matched case-folded on a case-insensitive root. A snapshot line is `<kind> <path>`, a
 diff line `<category> <path> [<changed fields>]`; after the path of a registry value comes its name,
 `(Default)` for the nameless one. The line is followed by ` (was <old relative path>)` when the
 entry is paired with one whose path in the old snapshot differs in case: the entry or a folder above
-it was renamed so, or another one took its place. The last line counts the rows shown and the rows
-that pass the filters:
+it was renamed so, or another one took its place. A line of a result is
+`<category> <path> <- <program> (<process id>) <operation> x<events> [<effect>]`, without
+` (<process id>)` when the log does not give it, with ` earlier` when it was done to something that
+had the name before, and with ` via <old> -> <new>` or ` via <key>` when a move or a key led to the
+entry; or `<category> <path> <- not explained`. The last line counts the rows shown and the rows that
+pass the filters:
 
 ```text
 modified /tmp/demo/data/a.txt [content_hash,ctime_ns,mtime_ns,size]
 1 of 1 rows
 ```
 
-`--json` data: `kind` (`snapshot` or `diff`), `total`, `shown`, `rows` (objects with the columns
-of the file format below; `changed` is a list).
+`--json` data: `kind` (`snapshot`, `diff` or `procmon`), `total`, `shown`, `rows` (objects with the columns
+of the file format below, for a result `PROCMON_COLUMNS`; `changed` is a list).
 
 **Exit codes:** 0, 1, 2
 
 ### export
 
-Write every row of FILE, a snapshot or a diff, to OUT as CSV or JSON Lines. Every row is written,
-the hidden diff groups included; kept text content is never exported.
+Write every row of FILE, a snapshot, a diff or a result of `procmon`, to OUT as CSV or JSON Lines.
+Every row is written, the hidden groups of changes included; kept text content is never exported.
 
 | Option                  | Description                                                                             |
 |-------------------------|-----------------------------------------------------------------------------------------|
-| `FILE`                  | A `.sdsnap` or `.sddiff` file  -  required, must exist                                  |
+| `FILE`                  | A `.sdsnap`, `.sddiff` or `.sdproc` file  -  required, must exist                       |
 | `--format [csv\|jsonl]` | `csv` (UTF-8 with a byte order mark) or `jsonl` (one JSON object per line)  -  required |
 | `-o, --output OUT`      | The file to write  -  required                                                          |
 | `--force`               | Replace an existing output file                                                         |
