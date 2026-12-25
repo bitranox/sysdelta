@@ -16,7 +16,8 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
     from pathlib import Path
 
-    from ..domain.enums import DiffCategory, ExportFormat, IncludeGroup, NoticeCode, StoreKind
+    from ..domain.enums import ChangeEffect, DiffCategory, ExportFormat, IncludeGroup, NoticeCode, StoreKind
+    from ..domain.procmon_paths import Subject
     from ..domain.records import FileRecord, RootInfo
 
 #: The columns of a snapshot row as ``show`` and ``export`` stream them, in this order.
@@ -469,11 +470,64 @@ class ExportResult:
     rows: int
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TracedEvent:
+    """One effect of an event of a Process Monitor log, as a :class:`~sysdelta.application.ports.Trace` takes it.
+
+    Attributes:
+        subject: The file, key or value the event names.
+        shown_path: Its path as the log writes it.
+        process_id: The number the log's events name the process by, not the process id of Windows.
+        operation: The name of the operation.
+        effect: What it did.
+        time: When, as the reader of the log gives it.
+        new_subject: The name a RENAME or a LINK gives; None for every other effect.
+        new_shown_path: That name as the log writes it.
+    """
+
+    subject: Subject
+    shown_path: str
+    process_id: int
+    operation: str
+    effect: ChangeEffect
+    time: str
+    new_subject: Subject | None = None
+    new_shown_path: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Act:
+    r"""What one process did to a thing with one operation, all its events counted together.
+
+    Attributes:
+        process_id: The number the log's events name the process by.
+        operation: The name of the operation.
+        effect: What it did.
+        events: How many events were counted.
+        first_time: The time of the first of them in the order of the log.
+        last_time: The time of the last of them.
+        earlier: Whether it was done to something that had the name before: a file since deleted or replaced.
+        via: The move or the key through which it reached the thing, written ``old -> new`` for a move and as
+            the key's path (in the upper case keys are compared in) for a key; None when it was done to the
+            thing itself.
+    """
+
+    process_id: int
+    operation: str
+    effect: ChangeEffect
+    events: int
+    first_time: str
+    last_time: str
+    earlier: bool = False
+    via: str | None = None
+
+
 __all__ = [
     "DIFF_COLUMNS",
     "KEEP_REGISTRY_DATA_MAX_BYTES",
     "KEEP_TEXT_MAX_BYTES",
     "SNAPSHOT_COLUMNS",
+    "Act",
     "ContentPlan",
     "DiffRequest",
     "DiffResult",
@@ -489,6 +543,7 @@ __all__ = [
     "SnapshotRequest",
     "SnapshotResult",
     "StoredRoot",
+    "TracedEvent",
     "WalkPlan",
     "WalkedEntry",
 ]

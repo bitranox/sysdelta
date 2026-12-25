@@ -23,9 +23,11 @@ if TYPE_CHECKING:
 
     from ..domain.enums import DeployTarget, ExportFormat, OutputFormat, SourceKind, StoreKind
     from ..domain.procmon import LogEvent, ProcessSeen
+    from ..domain.procmon_paths import RowSubject
     from ..domain.records import FileRecord, OwnEntry, RootInfo, SnapshotMeta
     from ..domain.registry import RegistryItem
     from .models import (
+        Act,
         ContentPlan,
         DiffRequest,
         DiffResult,
@@ -36,6 +38,7 @@ if TYPE_CHECKING:
         RowQuery,
         SnapshotRequest,
         SnapshotResult,
+        TracedEvent,
         WalkedEntry,
         WalkPlan,
     )
@@ -347,6 +350,22 @@ class OpenLogs(Protocol):
     def __call__(self, paths: Sequence[Path]) -> AbstractContextManager[Sequence[LogSource]]: ...
 
 
+class Trace(Protocol):
+    """Follows files, keys and values through renames, links and deletions, and tells who did what to them.
+
+    ``record`` takes the effects of the events in the order of the log. ``acts_on`` yields what was done to one
+    change, given as every name a log can hold it under, that of the change itself first: one act per process,
+    operation, effect, ``earlier`` and ``via``, in the order of their first events. What reaches the change over
+    two ways counts once. It may be called again for the same change, and ``record`` may follow. A ``record`` or
+    a call for another change ends the iteration before it: going on with it raises ``RuntimeError``. Both raise
+    ``StoreAccessError`` when the working file cannot be written or read.
+    """
+
+    def record(self, event: TracedEvent) -> None: ...
+
+    def acts_on(self, subjects: Sequence[RowSubject]) -> Iterator[Act]: ...
+
+
 __all__ = [
     "WALK_REPORT_KEYWORDS",
     "CheckLoggingConfig",
@@ -372,5 +391,6 @@ __all__ = [
     "SnapshotSink",
     "StoreView",
     "TakeSnapshot",
+    "Trace",
     "WalkFiles",
 ]

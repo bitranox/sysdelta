@@ -29,7 +29,7 @@ moves or removes a module, a CLI option or a public name.
 - `src/sysdelta/domain/classify.py`  -  Diff classification of one entry pair, the self rule and the summary counts
 
 ### Application Layer
-- `src/sysdelta/application/ports.py`  -  Callable Protocol definitions for adapter functions, `LogSource`, an open Process Monitor log, and `OpenLogs`, which opens several
+- `src/sysdelta/application/ports.py`  -  Callable Protocol definitions for adapter functions, `LogSource`, an open Process Monitor log, `OpenLogs`, which opens several, and `Trace`, which tells who did what to a change
 - `src/sysdelta/application/models.py`  -  Requests, results, plans, the walked entry (`WalkedEntry`: path, record and device) and the pinned column lists (`SNAPSHOT_COLUMNS`, `DIFF_COLUMNS`) of the stores
 - `src/sysdelta/application/snapshot.py`  -  The `take_snapshot` use case: describe the roots, walk them, read content on a thread pool, write in bounded batches
 - `src/sysdelta/application/registry.py`  -  The registry part of `take_snapshot`: batches bounded by rows and by bytes, and the count of keys that could not be read
@@ -68,6 +68,7 @@ moves or removes a module, a CLI option or a public name.
   - `registry_tables.py`  -  The registry tables of a snapshot: schema, writer and reader
   - `registry_cells.py`  -  What the listed columns hold for a registry key or value
   - `diff.py`  -  `diff_snapshots`: pairs two snapshots by root label and their entries by name (`domain/pairing.py`) and writes the `.sddiff` store
+  - `trace.py`  -  `TraceStore`: the working store that follows files, keys and values through the renames, links and deletions of a Process Monitor log and tells who did what to a change; a file on disk that is deleted afterwards
   - `view.py`  -  `open_store`: rows of a snapshot or a diff as mappings of the pinned columns, filtered by a `RowQuery`
   - `export.py`  -  `export_store`: every row of a store to CSV or JSON Lines
 - `src/sysdelta/adapters/logging/setup.py`  -  lib_log_rich initialization; takes only the `LOG_*` lines of a `.env`, and raises `InvalidLoggingConfigError` for a refused `[lib_log_rich]` value or `LOG_*` variable, after starting logging with lib_log_rich's own defaults at the bundled console level (`BUNDLED_CONSOLE_LEVEL`, WARNING, pinned to `90-logging.toml` by a test; and without the `LOG_*` variables only when one of them is refused); `check_logging_config` refuses another configuration's logging settings through lib_log_rich's `validate_config`, without touching the running runtime; `run_logdemo` runs lib_log_rich's demo and raises `InvalidLoggingConfigError` for a `LOG_*` variable the demo refuses
@@ -124,6 +125,8 @@ moves or removes a module, a CLI option or a public name.
 - `tests/registry_factory.py`  -  Builds snapshots with registry roots through the production writer
 - `tests/snapshot_fakes.py`  -  Fakes behind the ports of `take_snapshot` that record what it does with them
 - `tests/snapshot_factory.py`  -  Builds `.sdsnap` files with exactly the records a test states, through the production writer
+- `tests/trace_log.py`  -  Records the events of a made-up log in a trace and reads back who did what, in a few words
+- `tests/trace_model.py`  -  Files followed by identity in plain Python, to compare a trace with on random logs
 - `tests/rss_probe.py`  -  Measures the peak resident memory of one command in a child process
 - `tests/toml_files.py`  -  Reads a TOML file in the tests, on every interpreter the CI matrix runs
 - `tests/test_application_models.py`  -  Checks the application data classes make on the values they are built with
@@ -197,6 +200,7 @@ moves or removes a module, a CLI option or a public name.
 - `tests/test_store_diff.py`  -  The `.sddiff` store: pinned schema and the diff rules, on snapshots built with exact records
 - `tests/test_store_registry.py`  -  The registry tables of a snapshot store
 - `tests/test_store_snapshot.py`  -  The `.sdsnap` store: pinned schema, writer, reader and the output refusals
+- `tests/test_store_trace.py`  -  The working store of Process Monitor events: every rule on small made-up logs, random logs against a model, the query plans and the memory of a long log
 - `tests/test_store_view.py`  -  The store view: rows of a `.sdsnap` or `.sddiff` file as pinned mappings, filtered as asked
 
 ---
