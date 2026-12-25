@@ -343,6 +343,23 @@ def test_the_spellings_with_the_fewest_replaced_names_are_added_first(log: Trace
 
 
 @pytest.mark.os_agnostic
+def test_a_folder_with_more_than_a_hundred_older_names_gives_those_with_the_fewest_replaced_first(
+    log: TraceLog,
+) -> None:
+    """``y\\s`` has 122: ``y\\r`` and ``y\\t`` replace one name, and 120 that come before them by name replace two."""
+    for number in range(60):
+        log.rename(1, file(f"n{number:03}"), file("y" if number == 59 else f"n{number + 1:03}"))
+    log.rename(1, file("y\\r"), file("y\\t"))
+    log.rename(1, file("y\\t"), file("y\\s"))
+    log.rename(2, file("y\\s\\f"), file("y\\s\\g"))
+    log.create(4, file("y\\s\\f"))
+    log.write(3, file("y\\r\\f"))
+
+    assert Found(3, "write") in log.found(file("y\\s\\g"))
+    assert Found(3, "write") not in log.found(file("y\\s\\f"))
+
+
+@pytest.mark.os_agnostic
 @pytest.mark.parametrize(("depth", "reached"), [(100, True), (101, False)])
 def test_old_names_are_replaced_a_bounded_number_of_times(log: TraceLog, depth: int, reached: bool) -> None:
     """The hundred older names of ``top`` leave no room for other spellings, so each step replaces one key."""
