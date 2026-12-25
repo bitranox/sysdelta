@@ -74,10 +74,19 @@ class LogFormatError(SysdeltaError):
     """
 
 
+class LogSelectionError(SysdeltaError):
+    """The Process Monitor logs given together cannot be read as one recording.
+
+    They are of different kinds, so their order cannot be told, or one file was given twice. The command
+    reports it as a usage error.
+    """
+
+
 __all__ = [
     "ConfigurationError",
     "DuplicateRootLabelError",
     "LogFormatError",
+    "LogSelectionError",
     "OutputExistsError",
     "RegistrySourceError",
     "RootMismatchError",

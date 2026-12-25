@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, cast
 
 import pytest
+from open_files import is_open_here
 from pml_writer import APP, NEW_YEAR, RESULT_CODES, SYSTEM, EventSpec, event_bytes, write_csv_log, write_pml
 
 from sysdelta.adapters.procmon.pml import open_pml
@@ -401,13 +402,6 @@ _REFUSALS: tuple[tuple[Damage, str], ...] = (
 )
 
 
-def _is_open_here(path: Path) -> bool:
-    """Whether this process holds *path* open; only Linux tells, and Windows refuses to delete such a file."""
-    if sys.platform != "linux":
-        return False
-    return any(os.path.realpath(entry) == str(path) for entry in Path("/proc/self/fd").iterdir())
-
-
 @pytest.mark.parametrize(("damage", "message"), _REFUSALS, ids=[str(next(iter(damage))) for damage, _ in _REFUSALS])
 def test_a_log_that_cannot_be_read_is_refused_and_its_file_released(
     tmp_path: Path, damage: Damage, message: str
@@ -419,7 +413,7 @@ def test_a_log_that_cannot_be_read_is_refused_and_its_file_released(
 
     assert str(caught.value).startswith(f"{path}: ")
     assert message in str(caught.value)
-    assert not _is_open_here(path)
+    assert not is_open_here(path)
     path.unlink()
 
 

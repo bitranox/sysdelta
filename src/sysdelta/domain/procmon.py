@@ -654,6 +654,16 @@ def is_known_operation(name: str) -> bool:
     return name in _KNOWN_OPERATIONS
 
 
+def concerns_no_change(name: str) -> bool:
+    """Tell whether an operation called *name* is of a class that touches neither files nor the registry.
+
+    Example:
+        >>> concerns_no_change("Thread Create"), concerns_no_change("ReadFile"), concerns_no_change("Other")
+        (True, False, False)
+    """
+    return name in _OTHER_OPERATIONS
+
+
 def is_advanced_output(name: str) -> bool:
     """Tell whether only a log saved with Advanced Output holds an operation called *name*.
 
@@ -674,6 +684,7 @@ __all__ = [
     "LogEvent",
     "LogProcess",
     "ProcessSeen",
+    "concerns_no_change",
     "control_name",
     "effects_of",
     "is_advanced_output",

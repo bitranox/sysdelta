@@ -12,6 +12,7 @@ from sysdelta.domain.procmon import (
     EventDetail,
     LogEvent,
     LogProcess,
+    concerns_no_change,
     control_name,
     effects_of,
     is_advanced_output,
@@ -274,6 +275,16 @@ def test_every_operation_with_a_rule_is_known(name: str) -> None:
 @pytest.mark.parametrize("name", ["", "Datei schreiben", "writefile", "Send", "IRP_MJ_CREATE"])
 def test_any_other_name_is_unknown(name: str) -> None:
     assert not is_known_operation(name)
+
+
+@pytest.mark.parametrize("name", ["Process Start", "Thread Exit", "Load Image", "TCP Send", "UDP Unknown"])
+def test_an_event_of_a_process_a_thread_or_the_network_concerns_no_change(name: str) -> None:
+    assert concerns_no_change(name)
+
+
+@pytest.mark.parametrize("name", ["WriteFile", "RegSetValue", "CloseFile", "IRP_MJ_CLOSE", "<Unknown>", "New", ""])
+def test_any_other_event_may_concern_a_change(name: str) -> None:
+    assert not concerns_no_change(name)
 
 
 def test_the_operation_numbers_are_those_of_a_pml_log() -> None:

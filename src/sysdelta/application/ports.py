@@ -336,6 +336,17 @@ class LogSource(Protocol):
     def close(self) -> None: ...
 
 
+class OpenLogs(Protocol):
+    """Open the logs of one recording and close them when the block ends, however it ends.
+
+    PML logs come in the order of their first events, CSV logs, whose times are only text, in the order given.
+    Raises ``LogSelectionError`` when the logs are of different kinds or one file is given twice,
+    ``LogFormatError`` for a log that is none or is damaged, ``StoreAccessError`` for one that cannot be read.
+    """
+
+    def __call__(self, paths: Sequence[Path]) -> AbstractContextManager[Sequence[LogSource]]: ...
+
+
 __all__ = [
     "WALK_REPORT_KEYWORDS",
     "CheckLoggingConfig",
@@ -352,6 +363,7 @@ __all__ = [
     "ListSystemRoots",
     "LogSource",
     "MakeReadContent",
+    "OpenLogs",
     "OpenRegistry",
     "OpenStore",
     "ReadContent",

@@ -49,6 +49,14 @@ class LogFile:
         except OSError as exc:
             raise self._unreadable(exc) from exc
 
+    def read_line(self, at: int, limit: int) -> bytes:
+        """Return the line at *at* with its end, or its first *limit* bytes; nothing at the end of the file."""
+        try:
+            self._handle.seek(at)
+            return self._handle.readline(limit)
+        except OSError as exc:
+            raise self._unreadable(exc) from exc
+
     def close(self) -> None:
         self._handle.close()
 
