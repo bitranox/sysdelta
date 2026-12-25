@@ -11,20 +11,25 @@ What an event does to the names:
 - RENAME gives everything at or below the old name a life of the same node under the new one and ends what was
   there. LINK gives the new name a life of the node of the existing one.
 - A log can go on calling a thing by its old name, for example through a handle opened before the rename. An
-  *alias* sends such an event to the new name until the old name is made again.
+  *alias* sends such an event to the new name until the old name is made again. What lies in a renamed folder has
+  an old name for each older name of the folder, so its own rename adds an alias for each of those too.
 - What is made, removed or renamed, and every value that is set, is a CHILD act on its folder or key.
 
 What is found for a name:
 
-a. what was done under it, ``earlier`` where it then belonged to another file than last;
+a. what was done under it, ``earlier`` where it then belonged to another file than last, or to one that was gone
+   when a move brought the folder or key around it there;
 b. what was done to the content of its file under other names, while the name still exists;
 c. the moves that brought it there, back to the first or to where another file took the name;
 d. the other moves of it or of a folder around it, ``earlier`` where they lie before its last life;
 e. a hive loaded at a key around it, and for a value the deletion of its key.
 
-Two things stay unknown. When a folder takes the place of another, a file in it that the log has not named yet is
-taken for the older file of its name. And only one old name is replaced per event: a value set, or a file renamed
-or deleted, through a name whose folder moved and which then moved by itself is not followed to its last name.
+Two things stay wrong:
+
+- A folder with a file ``b`` moves away and another folder with a ``b`` that the log has not named yet comes in its
+  place. What is then done to the new ``b`` counts for the old one, and makes what was done to that current again.
+- A rename adds at most 100 older spellings, those with the fewest renamed folders first. An event through a further
+  one goes where its folder went: when the file there was renamed and its old name was made again, to that new file.
 
 Memory holds a bounded number of names and of acts not yet written, and SQLite's page cache of fixed size.
 
@@ -62,7 +67,7 @@ from ...domain.procmon_paths import SEPARATOR, Subject, ancestors
 from .connection import bindable, create_store, fetched_rows, store_error
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping, Sequence
+    from collections.abc import Callable, Iterator, Mapping, Sequence
     from pathlib import Path
 
     from ...application.models import TracedEvent
@@ -77,8 +82,15 @@ _KNOWN_NAMES_MAX: Final = 4_096
 _WAITING_ACTS_MAX: Final = 5_000
 #: The moves of one name that are followed back.
 _CHAIN_MAX: Final = 1_000
+#: The old names replaced in one name. Each step uses up at least one folder or key of the name, because a later
+#: move of what lies around carries the older aliases along; so this only cuts names deeper than any log holds.
+_ALIAS_STEPS_MAX: Final = 100
+#: The older spellings of its old name that one rename adds as aliases. They double with every renamed folder that
+#: lies in another; real logs hold one to three, so this only stops a log made to fill the disk.
+_SPELLINGS_MAX: Final = 100
 
-#: ``names`` holds the last life of each name, ``moves`` each rename, ``aliases`` where an old name went. The
+#: ``names`` holds the last life of each name, ``moves`` each rename, ``aliases`` where an old name went and how
+#: many renamed folders or keys that name spells the old way. The
 #: ``reached`` tables and ``found`` belong to the question last asked. They are no TEMP tables, because those
 #: lie in the system's temp folder, which is often memory.
 TRACE_SCHEMA: Final = """
@@ -99,9 +111,10 @@ CREATE TABLE acts (
     PRIMARY KEY (life, process, operation, effect)
 ) WITHOUT ROWID;
 CREATE TABLE aliases (
-    space TEXT NOT NULL, old TEXT NOT NULL, new TEXT NOT NULL, PRIMARY KEY (space, old)
+    space TEXT NOT NULL, old TEXT NOT NULL, new TEXT NOT NULL, replaced INTEGER NOT NULL,
+    PRIMARY KEY (space, old)
 ) WITHOUT ROWID;
-CREATE INDEX aliases_new ON aliases (space, new);
+CREATE INDEX aliases_new ON aliases (space, new, replaced, old);
 CREATE TABLE moves (
     position INTEGER PRIMARY KEY, space TEXT NOT NULL, old TEXT NOT NULL, new TEXT NOT NULL,
     old_shown TEXT NOT NULL, new_shown TEXT NOT NULL, process INTEGER NOT NULL, operation TEXT NOT NULL,
@@ -185,9 +198,19 @@ _FORWARD_ALIASES: Final = """
 UPDATE aliases SET new = :new || substr(new, :rest)
 WHERE space = :space AND new >= :top AND new < :top || char(2) AND (new = :top OR new > :top || char(1))
 """
+# What went to a folder around the old name spells the old name in an older way. An alias that is there already
+# belongs to an older file of that spelling. The inner limit keeps a folder with many old names from being read whole.
+_ADD_SPELLINGS: Final = """
+INSERT INTO aliases (space, old, new, replaced)
+SELECT :space, went.old || substr(:top, length(went.new) + 1), :new, went.replaced + 1
+FROM json_each(:around) AS folder CROSS JOIN aliases AS went ON went.space = :space AND went.old IN (
+SELECT old FROM aliases WHERE space = :space AND new = folder.value ORDER BY replaced, old LIMIT :most)
+WHERE true ORDER BY went.replaced, went.old LIMIT :most
+ON CONFLICT (space, old) DO NOTHING
+"""
 _ADD_ALIAS: Final = """
-INSERT INTO aliases (space, old, new) VALUES (:space, :top, :new)
-ON CONFLICT (space, old) DO UPDATE SET new = excluded.new
+INSERT INTO aliases (space, old, new, replaced) VALUES (:space, :top, :new, 1)
+ON CONFLICT (space, old) DO UPDATE SET new = excluded.new, replaced = 1
 """
 _ADD_MOVE: Final = """
 INSERT INTO moves (position, space, old, new, old_shown, new_shown, process, operation, time)
@@ -240,6 +263,7 @@ WHERE lives.space = 'key' AND lives.name = :key
 ON CONFLICT (life, process, operation, effect) DO UPDATE SET earlier = excluded.earlier, via = excluded.via
 WHERE excluded.earlier < earlier
 """
+_FIND_LAST_ACT: Final = "SELECT max(last_position) FROM acts WHERE life = :life"
 # max() of an indexed column reads one row per name, however often the name was moved to.
 _FIND_LAST_MOVE: Final = """
 SELECT moves.position, moves.old, moves.new FROM moves WHERE moves.position = (
@@ -320,10 +344,12 @@ STATEMENTS: Final = (
     _SET_MOVED_NAMES,
     _FIND_ALIAS,
     _DROP_ALIASES,
+    _ADD_SPELLINGS,
     _REACH_OWN,
     _REACH_OTHER_NAMES,
     _REACH_HIVES,
     _REACH_KEY_DELETIONS,
+    _FIND_LAST_ACT,
     _FIND_LAST_MOVE,
     _FIND_TAKEN,
     _REACH_CHAINED_MOVE,
@@ -386,9 +412,14 @@ def _parent(subject: Subject) -> Subject | None:
     return None if name is None else Subject(_alias_space(subject.kind), name)
 
 
+def _around(subject: Subject) -> list[str]:
+    """Return the names of the folders or keys *subject* lies in."""
+    return list(ancestors(subject.key))
+
+
 def _holders(subject: Subject) -> list[str]:
     """Return the names whose move or alias takes *subject* along: itself, unless a value, and all above it."""
-    return ([] if subject.kind == _VALUE else [subject.key]) + list(ancestors(subject.key))
+    return ([] if subject.kind == _VALUE else [subject.key]) + _around(subject)
 
 
 def _keys_around(asked: RowSubject) -> list[str]:
@@ -553,8 +584,10 @@ class TraceStore:
             self._begin(old, began="seen", started=0)
         self._move_tree(old, move)
         self._run(_DROP_ALIASES_AT_OR_BELOW, space=new.kind, top=new.key)
+        if self._has_aliases:
+            self._run(_ADD_SPELLINGS, **move, around=json.dumps(_around(old)), most=_SPELLINGS_MAX)
         self._run(_FORWARD_ALIASES, **move)
-        # Only one old name is replaced per event, so what the old name led to can be an old name itself.
+        # What the old name led to can be an old name itself, and then leads on from there.
         self._run(_ADD_ALIAS, **move)
         self._has_aliases = True
         self._count_child(event, old)
@@ -588,17 +621,22 @@ class TraceStore:
         self._known[subject] = known
         return known
 
-    def _aliased(self, space: SubjectKind, names: list[str], name: str) -> str:
-        """Return *name* with the longest of *names* that is an old name replaced by where that went."""
-        if not self._has_aliases or not names:
-            return name
-        row: tuple[str, str] | None = self._run(_FIND_ALIAS, space=space, names=json.dumps(names)).fetchone()
-        return name if row is None else row[1] + name[len(row[0]) :]
+    def _aliased(self, subject: Subject, holders: Callable[[Subject], list[str]]) -> Subject:
+        """Return *subject* with the longest of its *holders* that is an old name replaced, until none is one."""
+        if not self._has_aliases:
+            return subject
+        space = _alias_space(subject.kind)
+        for _ in range(_ALIAS_STEPS_MAX):
+            names = json.dumps(holders(subject))
+            row: tuple[str, str] | None = self._run(_FIND_ALIAS, space=space, names=names).fetchone()
+            if row is None:
+                break
+            subject = Subject(subject.kind, row[1] + subject.key[len(row[0]) :])
+        return subject
 
     def _resolved(self, subject: Subject) -> Subject:
         """Return the name under which the thing the log calls *subject* goes now."""
-        name = self._aliased(_alias_space(subject.kind), _holders(subject), subject.key)
-        return subject if name == subject.key else Subject(subject.kind, name)
+        return self._aliased(subject, _holders)
 
     def _made(self, subject: Subject) -> Subject:
         """Return the name a thing just made under *subject* goes by, which is an old name no longer.
@@ -607,11 +645,12 @@ class TraceStore:
         open key, and the log can still call that by its old name.
         """
         if subject.kind == _FILE:
-            self._drop_aliases(_FILE, _holders(subject))
+            if self._has_aliases:
+                self._run(_DROP_ALIASES, space=_FILE, names=json.dumps(_around(subject)))
+            self._drop_aliases(subject)
             return subject
-        around = _KEY, list(ancestors(subject.key))
-        made = Subject(subject.kind, self._aliased(*around, subject.key))
-        self._drop_aliases(subject.kind, [subject.key, made.key])
+        made = self._aliased(subject, _around)
+        self._drop_aliases(subject, made)
         return made
 
     def _given(self, named: Subject, *, old: Subject, new: Subject) -> Subject:
@@ -621,13 +660,16 @@ class TraceStore:
         """
         if _parent(named) != _parent(new) or old == named:
             return self._made(new)
-        self._drop_aliases(new.kind, [new.key])
         old_folder, new_folder = (len(subject.key.rpartition(SEPARATOR)[0]) for subject in (old, new))
-        return Subject(new.kind, old.key[:old_folder] + new.key[new_folder:])
+        given = Subject(new.kind, old.key[:old_folder] + new.key[new_folder:])
+        self._drop_aliases(new, given)
+        return given
 
-    def _drop_aliases(self, space: SubjectKind, names: list[str]) -> None:
+    def _drop_aliases(self, *made: Subject) -> None:
+        """Let the names *made* and those below them be old names no longer."""
         if self._has_aliases:
-            self._run(_DROP_ALIASES, space=space, names=json.dumps(names))
+            for subject in made:
+                self._run(_DROP_ALIASES_AT_OR_BELOW, space=subject.kind, top=subject.key)
 
     def _find(self, subject: Subject) -> _Life | None:
         """Return the last life of the name *subject*, None when it has none."""
@@ -716,7 +758,8 @@ class TraceStore:
     def _reach_acts(self, asked: RowSubject, last: _Life) -> None:
         """Rules a, b and e of the module docstring."""
         subject = asked.subject
-        self._run(_REACH_OWN, space=subject.kind, name=subject.key, node=last.node)
+        node = _NO_LIFE.node if self._replaced(asked, last) else last.node
+        self._run(_REACH_OWN, space=subject.kind, name=subject.key, node=node)
         if last.live:
             self._run(_REACH_OTHER_NAMES, node=last.node, name=subject.key)
         if subject.kind != _FILE:
@@ -724,13 +767,30 @@ class TraceStore:
         if asked.value_key is not None:
             self._run(_REACH_KEY_DELETIONS, key=asked.value_key.key, started=last.started)
 
+    def _replaced(self, asked: RowSubject, last: _Life) -> bool:
+        """Tell whether what lay under the name was gone when a move brought its folder or key there.
+
+        The last act decides, not the start of the life: a life first seen after an older move starts at 0.
+        """
+        if last.live:
+            return False
+        acted: int | None = self._run(_FIND_LAST_ACT, life=last.life).fetchone()[0]
+        move = self._last_move(_alias_space(asked.subject.kind), _moved_with(asked), before=self._position + 1)
+        return acted is not None and move is not None and move[0] > acted
+
+    def _last_move(self, space: SubjectKind, names: list[str], *, before: int) -> tuple[int, str, str] | None:
+        """Return position, old and new name of the last move to one of *names* before the position *before*."""
+        row: tuple[int, str, str] | None
+        row = self._run(_FIND_LAST_MOVE, space=space, names=json.dumps(names), before=before).fetchone()
+        return row
+
     def _reach_chain(self, asked: RowSubject) -> None:
         """Rule c of the module docstring."""
         space, kind = _alias_space(asked.subject.kind), asked.subject.kind
         name, around = asked.subject.key, _moved_with(asked)
         before = self._position + 1
         for _ in range(_CHAIN_MAX):
-            move = self._run(_FIND_LAST_MOVE, space=space, names=json.dumps(around), before=before).fetchone()
+            move = self._last_move(space, around, before=before)
             if move is None:
                 return
             position, old, new = move

@@ -4,9 +4,9 @@ It follows files by identity, not by name, and writes the log a watcher would ha
 with two files each are there before the log starts, so their first event is no CREATE. Some writes go through a
 handle opened earlier: the log calls the file by the name it had then.
 
-Two things a trace cannot know are left out. A file the log has not named yet is read before its folder moves:
-otherwise nothing tells that it, and not an older file of that name, came along. And a handle is closed when its
-folder has moved and then the file by itself, because a trace replaces only one old name.
+One shape is left out, because a trace gets it wrong: a folder with a file ``b`` moves away, another folder with a
+``b`` the log has not named yet comes in its place, and then something is done to the new ``b``. The trace counts that
+for the old ``b``. So nothing is done to a file the log has not named while it has a name the log has used.
 
 Imported by bare name (``pythonpath`` in pyproject puts ``tests/`` on ``sys.path``).
 """
@@ -18,8 +18,6 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from trace_log import file
-
-from sysdelta.domain.enums import ChangeEffect
 
 if TYPE_CHECKING:
     import random
@@ -56,16 +54,11 @@ class _Handle:
     now: Path
     moved: Path | None = None
 
-    def move(self, old: Path, new: Path) -> bool:
-        """Follow the move of *old*; tell whether the log can still name the file by the old name."""
-        if old not in _around(self.now):
-            return True
-        by_itself = old == self.now
-        self.now = new + self.now[len(old) :]
-        if self.moved is None:
-            self.moved = old
-            return True
-        return not by_itself or self.moved == self.opened_as
+    def move(self, old: Path, new: Path) -> None:
+        """Follow the move of *old*."""
+        if old in _around(self.now):
+            self.now = new + self.now[len(old) :]
+            self.moved = self.moved or old
 
 
 def _around(path: Path) -> list[Path]:
@@ -83,8 +76,9 @@ class ModelledFiles:
     folders: set[Path] = field(default_factory=set[Path])
     writes: dict[int, Counter[int]] = field(default_factory=dict[int, Counter[int]])
     handles: list[_Handle] = field(default_factory=list[_Handle])
-    #: The files the log has not named yet.
-    unseen: set[int] = field(default_factory=set[int])
+    #: The names the log has used, and the files it has named.
+    used: set[Path] = field(default_factory=set[Path])
+    named: set[int] = field(default_factory=set[int])
     #: How often each operation ran, so a test can tell that the model did what it is for.
     done: Counter[str] = field(default_factory=Counter[str])
 
@@ -93,13 +87,13 @@ class ModelledFiles:
             self.folders.add((folder,))
             for name in _FILES[:2]:
                 self._new_file((folder, name))
-        self.unseen = set(self.files.values())
 
     def step(self) -> None:
         """Run one operation; one that is not possible now does nothing."""
         often = (self._write, self._open, self._write_by_handle, self._write_by_handle, self._rename)
         folders = (self._rename_folder, self._rename_folder, self._make_folder)
         self.random.choice((*often, *often, *folders, self._create, self._delete, self._link))()
+        self.used.update(path for path, one in self.files.items() if one in self.named)
 
     def written(self, path: Path) -> Counter[int]:
         """Return how often each process wrote the file that is at *path* now."""
@@ -111,6 +105,7 @@ class ModelledFiles:
         path = self._some_path()
         if path is not None:
             self._new_file(path)
+            self.named.add(self.files[path])
             self.log.create(self._process(), file("\\".join(path)))
             self._name_taken(path)
             self.done["create"] += 1
@@ -129,16 +124,18 @@ class ModelledFiles:
     def _write_by_handle(self) -> None:
         if self.handles:
             handle = self.random.choice(self.handles)
-            self._written_by(handle.identity, handle.opened_as)
-            self.done["write by old name" if handle.moved else "write by handle"] += 1
+            if not self._is_mistaken(handle.now):
+                self._written_by(handle.identity, handle.opened_as)
+                self.done["write by old name" if handle.moved else "write by handle"] += 1
 
     def _rename(self) -> None:
         old, new = self._some_file(), self._some_path()
         if old is not None and new is not None and old != new:
             self.log.rename(self._process(), file("\\".join(old)), file("\\".join(new)))
             self._leave(new)
+            self.used.add(old)
             self.files[new] = self.files.pop(old)
-            self.unseen.discard(self.files[new])
+            self.named.add(self.files[new])
             self._moved(old, new)
             self._name_taken(new)
             self.done["rename"] += 1
@@ -146,9 +143,6 @@ class ModelledFiles:
     def _rename_folder(self) -> None:
         old, new = self.random.choice(sorted(self.folders)), (self.random.choice(_FOLDERS),)
         if new not in self.folders:
-            for path in sorted(path for path, one in self.files.items() if path[:1] == old and one in self.unseen):
-                self.log.add(self._process(), ChangeEffect.READ, file("\\".join(path)))
-                self.unseen.discard(self.files[path])
             self.log.rename(self._process(), file(old[0]), file(new[0]))
             self.folders.remove(old)
             self.folders.add(new)
@@ -162,6 +156,7 @@ class ModelledFiles:
         if path is not None:
             self.log.delete(self._process(), file("\\".join(path)))
             self._leave(path)
+            self.used.add(path)
             del self.files[path]
             self.done["delete"] += 1
 
@@ -170,6 +165,7 @@ class ModelledFiles:
         if old is not None and new is not None and new not in self.files:
             self.log.link(self._process(), file("\\".join(old)), file("\\".join(new)))
             self.files[new] = self.files[old]
+            self.named.add(self.files[new])
             self._name_taken(new)
             self.done["link"] += 1
 
@@ -187,7 +183,12 @@ class ModelledFiles:
         return self.random.randint(1, 6)
 
     def _some_file(self) -> Path | None:
-        return self.random.choice(sorted(self.files)) if self.files else None
+        path = self.random.choice(sorted(self.files)) if self.files else None
+        return None if path is None or self._is_mistaken(path) else path
+
+    def _is_mistaken(self, path: Path) -> bool:
+        """Tell whether a trace would take the file at *path* for an older one of that name."""
+        return path in self.used and self.files[path] not in self.named
 
     def _some_path(self) -> Path | None:
         return (*self.random.choice(sorted(self.folders)), self.random.choice(_FILES))
@@ -201,7 +202,7 @@ class ModelledFiles:
         process = self._process()
         self.log.write(process, file("\\".join(named)))
         self.writes[identity][process] += 1
-        self.unseen.discard(identity)
+        self.named.add(identity)
 
     def _leave(self, path: Path) -> None:
         """Close the handles opened by a name whose file goes away: the log could not tell what they write to."""
@@ -209,7 +210,8 @@ class ModelledFiles:
         self.handles = [handle for handle in self.handles if handle.identity != gone]
 
     def _moved(self, old: Path, new: Path) -> None:
-        self.handles = [handle for handle in self.handles if handle.move(old, new)]
+        for handle in self.handles:
+            handle.move(old, new)
 
     def _name_taken(self, path: Path) -> None:
         """Close the handles whose old name can mean another file now that *path* is there.

@@ -209,6 +209,153 @@ def test_a_write_under_an_old_name_follows_two_renames(log: TraceLog) -> None:
 
 
 @pytest.mark.os_agnostic
+def test_a_write_through_the_old_folder_follows_a_file_renamed_after_it(log: TraceLog) -> None:
+    log.rename(1, file("d"), file("e"))
+    log.rename(2, file("e\\f"), file("e\\g"))
+    log.write(3, file("d\\f"))
+
+    assert log.found(file("e\\g")) == [
+        Found(1, "rename", via="C:\\d -> C:\\e"),
+        Found(2, "rename"),
+        Found(3, "write"),
+    ]
+
+
+@pytest.mark.os_agnostic
+def test_a_rename_through_the_old_folder_follows_a_file_renamed_after_it(log: TraceLog) -> None:
+    log.rename(1, file("a"), file("b"))
+    log.rename(2, file("b\\f"), file("b\\g"))
+    log.write(4, file("a\\f"))
+    log.rename(5, file("a\\f"), file("h"))
+
+    assert Found(4, "write") in log.found(file("h"))
+    assert Found(5, "rename") in log.found(file("h"))
+
+
+@pytest.mark.os_agnostic
+def test_a_deletion_through_the_old_folder_ends_the_file_renamed_after_it(log: TraceLog) -> None:
+    log.rename(1, file("d"), file("e"))
+    log.rename(2, file("e\\f"), file("e\\g"))
+    log.delete(3, file("d\\f"))
+
+    assert Found(3, "delete") in log.found(file("e\\g"))
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("stale", ["e\\f", "e\\g"])
+def test_after_a_rename_there_and_back_every_stale_name_leads_home(log: TraceLog, stale: str) -> None:
+    log.rename(1, file("d"), file("e"))
+    log.rename(1, file("e\\f"), file("e\\g"))
+    log.rename(1, file("e\\g"), file("e\\f"))
+    log.rename(1, file("e"), file("d"))
+    log.write(3, file(stale))
+
+    assert Found(3, "write") in log.found(file("d\\f"))
+
+
+@pytest.mark.os_agnostic
+def test_a_file_in_a_folder_made_anew_does_not_follow_the_old_folder(log: TraceLog) -> None:
+    log.rename(1, file("d"), file("e"))
+    log.rename(2, file("e\\f"), file("e\\g"))
+    log.create(4, file("d"))
+    log.write(3, file("d\\f"))
+
+    assert Found(3, "write") in log.found(file("d\\f"))
+    assert Found(3, "write") not in log.found(file("e\\g"))
+
+
+@pytest.mark.os_agnostic
+def test_a_write_through_the_old_folder_does_not_go_to_a_file_made_there_since(log: TraceLog) -> None:
+    log.rename(1, file("d"), file("e"))
+    log.rename(2, file("e\\f"), file("e\\g"))
+    log.create(4, file("e\\f"))
+    log.write(3, file("d\\f"))
+
+    assert log.found(file("e\\f"))[-1] == Found(4, "create")
+    assert Found(3, "write") in log.found(file("e\\g"))
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("made_again", [False, True])
+def test_a_write_through_the_old_folder_follows_a_renamed_file_when_the_folder_moves_on(
+    log: TraceLog, made_again: bool
+) -> None:
+    log.rename(1, file("d"), file("e"))
+    log.rename(2, file("e\\f"), file("e\\g"))
+    log.rename(4, file("e"), file("i"))
+    if made_again:
+        log.create(4, file("i\\f"))
+    log.write(3, file("d\\f"))
+
+    assert Found(3, "write") in log.found(file("i\\g"))
+    assert Found(3, "write") not in log.found(file("i\\f"))
+
+
+@pytest.mark.os_agnostic
+def test_a_name_given_through_the_old_folder_is_no_old_name_any_more(log: TraceLog) -> None:
+    log.rename(1, file("d"), file("e"))
+    log.rename(1, file("e\\y"), file("e\\z"))
+    log.rename(2, file("d\\x"), file("d\\y"))
+    log.write(3, file("d\\y"))
+
+    assert Found(3, "write") in log.found(file("e\\y"))
+    assert Found(3, "write") not in log.found(file("e\\z"))
+
+
+@pytest.mark.os_agnostic
+def test_a_folder_made_anew_ends_the_old_names_below_it(log: TraceLog) -> None:
+    log.rename(1, file("d\\f"), file("g"))
+    log.create(2, file("d"))
+    log.write(3, file("d\\f\\x"))
+
+    assert Found(3, "write") in log.found(file("d\\f\\x"))
+    assert Found(3, "write") not in log.found(file("g\\x"))
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(("folder", "kept"), [("n000", True), ("n099", True), ("n100", False)])
+def test_a_rename_adds_a_hundred_older_spellings_of_the_old_name(log: TraceLog, folder: str, kept: bool) -> None:
+    """The folder had 101 older names. The file made at the old name shows where the last one of them leads."""
+    for number in range(101):
+        log.rename(1, file(f"n{number:03}"), file(f"n{number + 1:03}"))
+    log.rename(2, file("n101\\f"), file("n101\\g"))
+    log.create(4, file("n101\\f"))
+    log.write(3, file(f"{folder}\\f"))
+
+    assert (Found(3, "write") in log.found(file("n101\\g"))) is kept
+    assert (Found(3, "write") in log.found(file("n101\\f"))) is not kept
+
+
+@pytest.mark.os_agnostic
+def test_the_spellings_with_the_fewest_replaced_names_are_added_first(log: TraceLog) -> None:
+    """``y\\r`` replaces one name, like the 99 older names of ``y``; each of those followed by ``\\r`` replaces two."""
+    for number in range(98):
+        log.rename(1, file(f"n{number:03}"), file(f"n{number + 1:03}"))
+    log.rename(1, file("n098"), file("y"))
+    log.rename(1, file("y\\r"), file("y\\s"))
+    log.rename(2, file("y\\s\\f"), file("y\\s\\g"))
+    log.create(4, file("y\\s\\f"))
+    log.write(3, file("y\\r\\f"))
+
+    assert Found(3, "write") in log.found(file("y\\s\\g"))
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(("depth", "reached"), [(100, True), (101, False)])
+def test_old_names_are_replaced_a_bounded_number_of_times(log: TraceLog, depth: int, reached: bool) -> None:
+    """The hundred older names of ``top`` leave no room for other spellings, so each step replaces one key."""
+    for number in range(100):
+        log.rename(1, key(f"n{number:03}"), key("top" if number == 99 else f"n{number + 1:03}"))
+    now = ["top"]
+    for level in range(depth):
+        log.rename(1, key("\\".join([*now, f"old{level}"])), key("\\".join([*now, f"new{level}"])))
+        now.append(f"new{level}")
+    log.write(3, value("\\".join(["top", *(f"old{level}" for level in range(depth))]), "v"))
+
+    assert (Found(3, "write") in log.found(value("\\".join(now), "v"))) is reached
+
+
+@pytest.mark.os_agnostic
 def test_the_longest_old_name_decides_where_an_event_belongs(log: TraceLog) -> None:
     log.rename(1, file("d\\f"), file("g"))
     log.rename(2, file("d"), file("e"))
@@ -296,6 +443,72 @@ def test_the_chain_ends_where_the_folder_that_moved_was_made_anew(log: TraceLog)
     log.rename(3, file("d"), file("e"))
 
     assert log.found(file("e\\f")) == [Found(3, "rename", via="C:\\d -> C:\\e")]
+
+
+@pytest.mark.os_agnostic
+def test_a_name_made_anew_after_its_last_move_has_that_move_as_earlier(log: TraceLog) -> None:
+    log.rename(1, file("old"), file("a"))
+    log.delete(9, file("a"))
+    log.create(2, file("a"))
+
+    assert log.found(file("a")) == [
+        Found(1, "rename", 1, EARLIER),
+        Found(9, "delete", 1, EARLIER),
+        Found(2, "create"),
+    ]
+
+
+@pytest.mark.os_agnostic
+def test_a_file_whose_folder_was_replaced_has_its_acts_as_earlier(log: TraceLog) -> None:
+    log.write(3, file("e\\b"))
+    log.rename(3, file("e"), file("i"))
+    log.rename(4, file("j"), file("e"))
+
+    assert log.found(file("e\\b")) == [
+        Found(3, "write", 1, EARLIER),
+        Found(3, "rename", via="C:\\e -> C:\\i"),
+        Found(4, "rename", via="C:\\j -> C:\\e"),
+    ]
+
+
+@pytest.mark.os_agnostic
+def test_a_file_deleted_after_its_folder_arrived_keeps_its_acts(log: TraceLog) -> None:
+    log.rename(1, file("x"), file("e"))
+    log.write(2, file("e\\b"))
+    log.delete(3, file("e\\b"))
+
+    assert log.found(file("e\\b")) == [
+        Found(1, "rename", via="C:\\x -> C:\\e"),
+        Found(2, "write"),
+        Found(3, "delete"),
+    ]
+
+
+@pytest.mark.os_agnostic
+def test_a_value_whose_key_was_replaced_has_its_acts_as_earlier(log: TraceLog) -> None:
+    log.write(3, value("K", "v"))
+    log.rename(3, key("K"), key("L"))
+    log.rename(4, key("J"), key("K"))
+
+    assert Found(3, "write", 1, EARLIER) in log.found(value("K", "v"))
+    assert Found(4, "rename", via="HKCU\\J -> HKCU\\K") in log.found(value("K", "v"))
+
+
+@pytest.mark.os_agnostic
+def test_a_key_moved_to_the_name_of_a_deleted_value_leaves_its_acts(log: TraceLog) -> None:
+    log.write(2, value("K", "v"))
+    log.delete(3, value("K", "v"))
+    log.rename(4, key("J"), key("K\\v"))
+
+    assert Found(2, "write") in log.found(value("K", "v"))
+
+
+@pytest.mark.os_agnostic
+def test_a_name_only_seen_after_its_folder_moved_has_that_move_as_current(log: TraceLog) -> None:
+    log.rename(1, file("d"), file("e"))
+    log.write(2, file("e\\f"))
+
+    assert log.found(file("e\\f")) == [Found(1, "rename", via="C:\\d -> C:\\e"), Found(2, "write")]
 
 
 @pytest.mark.os_agnostic
@@ -403,7 +616,7 @@ def test_a_rename_without_a_new_name_is_refused(log: TraceLog) -> None:
 
 @pytest.mark.os_agnostic
 def test_a_rename_through_a_name_given_up_twice_is_taken(log: TraceLog) -> None:
-    """``d\\f`` leads to ``e\\f``, which is an old name too; only the first step is followed."""
+    """``d\\f`` leads to ``e\\f``, which is an old name too and leads to ``e\\g``."""
     log.rename(1, file("d"), file("e"))
     log.rename(2, file("e\\f"), file("e\\g"))
     log.rename(3, file("d\\f"), file("h"))
@@ -411,6 +624,7 @@ def test_a_rename_through_a_name_given_up_twice_is_taken(log: TraceLog) -> None:
 
     assert log.found(file("h")) == [
         Found(1, "rename", via="C:\\d -> C:\\e"),
+        Found(2, "rename", via="C:\\e\\f -> C:\\e\\g"),
         Found(3, "rename"),
         Found(4, "write"),
     ]
@@ -460,6 +674,17 @@ def test_a_write_through_either_link_shows_at_both_names(log: TraceLog) -> None:
 
     assert log.found(file("x")) == all_acts
     assert log.found(file("y")) == all_acts
+
+
+@pytest.mark.os_agnostic
+def test_a_link_through_the_old_name_of_its_folder_makes_a_name_given_up_there_a_file_again(log: TraceLog) -> None:
+    log.rename(1, file("d"), file("e"))
+    log.rename(1, file("e\\b"), file("e\\c"))
+    log.link(2, file("d\\a"), file("d\\b"))
+    log.write(3, file("e\\b"))
+
+    assert Found(3, "write") in log.found(file("e\\a"))
+    assert Found(3, "write") not in log.found(file("e\\c"))
 
 
 @pytest.mark.os_agnostic
@@ -608,6 +833,36 @@ def test_a_subkey_renamed_through_the_old_name_of_its_key_stays_in_the_key(log: 
     log.write(3, value("M\\B", "v"))
 
     assert Found(2, "rename", via="HKCU\\K\\A -> HKCU\\K\\B") in log.found(value("M\\B", "v"))
+
+
+@pytest.mark.os_agnostic
+def test_a_value_set_through_the_old_key_follows_a_subkey_renamed_after_it(log: TraceLog) -> None:
+    log.rename(1, key("K"), key("M"))
+    log.rename(2, key("M\\S"), key("M\\T"))
+    log.write(3, value("K\\S", "v"))
+
+    assert Found(3, "write") in log.found(value("M\\T", "v"))
+
+
+@pytest.mark.os_agnostic
+def test_a_key_made_through_two_old_names_is_found_under_the_last(log: TraceLog) -> None:
+    log.rename(1, key("K"), key("M"))
+    log.rename(2, key("M\\S"), key("M\\T"))
+    log.create(3, key("K\\S\\New"))
+    log.write(4, key("K\\S\\New"))
+
+    assert log.found(key("M\\T\\New"))[-2:] == [Found(3, "create"), Found(4, "write")]
+
+
+@pytest.mark.os_agnostic
+def test_a_key_made_where_a_subkey_was_renamed_away_is_a_key_of_its_own(log: TraceLog) -> None:
+    log.rename(1, key("K"), key("M"))
+    log.rename(2, key("M\\S"), key("M\\T"))
+    log.create(3, key("K\\S"))
+    log.write(4, value("K\\S", "v"))
+
+    assert Found(4, "write") in log.found(value("M\\S", "v"))
+    assert Found(4, "write") not in log.found(value("M\\T", "v"))
 
 
 @pytest.mark.os_agnostic
