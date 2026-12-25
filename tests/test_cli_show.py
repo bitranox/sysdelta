@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 import rich_click as click
-from cli_text import squeezed
+from cli_text import flat, squeezed
 from click.testing import CliRunner
 from lib_layered_config import Config, ConfigError
 from snapshot_factory import root_info, write_snapshot
@@ -188,7 +188,7 @@ def test_a_diff_only_option_on_a_snapshot_is_a_usage_error(
 
     assert result.exit_code == 2, result.output
     assert option[0] in result.stderr
-    assert "diff only" in result.stderr
+    assert "diff only" in flat(result.stderr)
     assert result.stdout == ""
 
 

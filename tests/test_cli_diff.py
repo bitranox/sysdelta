@@ -413,7 +413,7 @@ def test_an_input_that_is_a_directory_is_a_usage_error(cli_runner: CliRunner, tr
     result = _diff(cli_runner, str(before), str(tree), "-o", str(output))
 
     assert result.exit_code == 2, result.output
-    assert "is not a file" in result.stderr
+    assert "is not a file" in flat(result.stderr)
     assert result.stdout == ""
     assert not output.exists()
 

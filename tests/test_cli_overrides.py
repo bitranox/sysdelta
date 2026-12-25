@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from cli_text import flat
 
 from sysdelta.adapters import cli as cli_mod
 
@@ -110,7 +111,7 @@ def test_when_set_override_is_invalid_it_shows_usage_error(
     )
 
     assert result.exit_code != 0
-    assert "must contain '='" in result.output or "must contain '='" in (result.stderr or "")
+    assert "must contain '='" in flat(result.output) or "must contain '='" in flat(result.stderr or "")
 
 
 @pytest.mark.os_agnostic
