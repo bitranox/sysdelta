@@ -1,36 +1,25 @@
-r"""Read a finished store, snapshot or diff, as rows of the pinned column lists.
+"""Read a finished store, snapshot or diff, as rows of the pinned column lists.
 
 :func:`open_store` opens a file read-only and tells its kind from ``PRAGMA application_id``,
 never from its name. The view streams rows from a cursor: memory holds one row at a time,
 whatever the size of the store.
 
-Filtering (:class:`~sysdelta.application.models.RowQuery`):
-
-* a diff row is visible by the rule of :func:`~sysdelta.domain.classify.summarise` under
-  ``include``, and must be of one of ``categories`` when that set is not empty;
-* ``path_glob`` is matched with :func:`fnmatch.fnmatchcase` against the row's ``path``, both
-  with ``\`` turned into ``/`` and both case-folded on a case-insensitive root, so ``*``
-  crosses ``/``;
-* ``all_rows`` keeps every row.
+Which rows a :class:`~sysdelta.application.models.RowQuery` keeps is told in
+:mod:`~sysdelta.adapters.store.change_rows`; of a snapshot only ``path_glob`` and ``all_rows`` count.
 
 A diff change row whose root has no ``roots`` row raises
 :class:`~sysdelta.domain.errors.StoreFormatError` when the stream reaches it.
-
-Example:
-    >>> _normalised("C:\\data\\A", case_insensitive=True)
-    'c:/data/a'
 """
 
 from __future__ import annotations
 
-import fnmatch
 import sqlite3
-from itertools import product
+from contextlib import closing
+from functools import partial
 from typing import TYPE_CHECKING, Final, cast
 
 from ...application.models import SNAPSHOT_COLUMNS
-from ...domain.classify import summarise
-from ...domain.enums import DiffCategory, HashState, StoreKind
+from ...domain.enums import HashState, StoreKind
 from ...domain.errors import StoreFormatError
 from ...domain.paths import display_path
 from ...domain.registry import full_key_path
@@ -45,7 +34,8 @@ from .change_cells import (
     require_root,
     text_cell,
 )
-from .connection import fetched_rows, open_reader, read_identity, store_error
+from .change_rows import ChangeFilter, ChangeView, PathMatcher, selected_rows
+from .connection import open_reader, read_identity
 from .diff import DIFF_APPLICATION_ID
 from .registry_cells import registry_cells
 from .snapshot import SNAPSHOT_APPLICATION_ID, open_snapshot
@@ -56,9 +46,10 @@ if TYPE_CHECKING:
 
     from ...application.models import RowQuery, StoredRoot
     from ...application.ports import StoreView
-    from ...domain.enums import IncludeGroup
+    from ...domain.enums import DiffCategory
     from ...domain.records import FileRecord, RootInfo
     from ...domain.registry_changes import RegistryRow
+    from .change_rows import Row
     from .snapshot import SnapshotReader
 
 _SELECT_CHANGES: Final = (
@@ -72,41 +63,8 @@ _SELECT_CHANGES: Final = (
     "ORDER BY changes.change_id"
 )
 
-_Row = dict[str, object]
-_TallyKey = tuple[DiffCategory, bool, bool]
 
-
-def _normalised(path: str, *, case_insensitive: bool) -> str:
-    """*path* (or a glob) as it is matched: ``\\`` as ``/``, case-folded on a case-insensitive root."""
-    text = path.replace("\\", "/")
-    return text.casefold() if case_insensitive else text
-
-
-class _PathMatcher:
-    """``query.path_glob`` prepared once for each case setting a root can have."""
-
-    def __init__(self, glob: str | None) -> None:
-        self._glob = glob
-        self._folded = None if glob is None else _normalised(glob, case_insensitive=True)
-        self._exact = None if glob is None else _normalised(glob, case_insensitive=False)
-
-    def matches(self, path: str, *, case_insensitive: bool) -> bool:
-        glob = self._folded if case_insensitive else self._exact
-        if glob is None:
-            return True
-        return fnmatch.fnmatchcase(_normalised(path, case_insensitive=case_insensitive), glob)
-
-
-def _visible_keys(include: frozenset[IncludeGroup]) -> frozenset[_TallyKey]:
-    """Every ``(category, noise, volatile)`` that ``summarise`` counts as visible under *include*.
-
-    Asking ``summarise`` itself, once per key, keeps one definition of visibility.
-    """
-    keys = product(DiffCategory, (False, True), (False, True))
-    return frozenset(key for key in keys if summarise({key: 1}, include=include)[0][key[0]] == 1)
-
-
-def _snapshot_row(info: RootInfo, record: FileRecord) -> _Row:
+def _snapshot_row(info: RootInfo, record: FileRecord) -> Row:
     """The cells a filesystem entry has of one snapshot row."""
     return {
         "root": info.label,
@@ -138,7 +96,7 @@ def _snapshot_row(info: RootInfo, record: FileRecord) -> _Row:
     }
 
 
-def _registry_row(info: RootInfo, stored: RegistryRow) -> _Row:
+def _registry_row(info: RootInfo, stored: RegistryRow) -> Row:
     """The cells a registry key or value has of one snapshot row; the others are None."""
     cells = registry_cells(stored)
     hashed = cells.data_hash is not None
@@ -158,7 +116,7 @@ def _registry_row(info: RootInfo, stored: RegistryRow) -> _Row:
     }
 
 
-def _root_rows(reader: SnapshotReader, root: StoredRoot) -> Generator[_Row]:
+def _root_rows(reader: SnapshotReader, root: StoredRoot) -> Generator[Row]:
     """The rows of one root in the store's order; closing it closes the reader's row generators too."""
     info = root.info
     if info.source_kind.is_registry:
@@ -169,7 +127,7 @@ def _root_rows(reader: SnapshotReader, root: StoredRoot) -> Generator[_Row]:
             yield _whole(_snapshot_row(info, record))
 
 
-def _whole(cells: _Row) -> _Row:
+def _whole(cells: Row) -> Row:
     """*cells* as a row with every one of ``SNAPSHOT_COLUMNS``, in that order."""
     return {column: cells.get(column) for column in SNAPSHOT_COLUMNS}
 
@@ -180,7 +138,7 @@ class _SnapshotView:
     def __init__(self, reader: SnapshotReader) -> None:
         self._reader = reader
         self._roots = sorted(reader.roots(), key=lambda root: root.info.label)
-        self._streams: list[Generator[_Row]] = []
+        self._streams: list[Generator[Row]] = []
 
     @property
     def kind(self) -> StoreKind:
@@ -191,8 +149,8 @@ class _SnapshotView:
         self._streams.append(stream)
         return stream
 
-    def _stream(self, query: RowQuery) -> Generator[_Row]:
-        matcher = _PathMatcher(None if query.all_rows else query.path_glob)
+    def _stream(self, query: RowQuery) -> Generator[Row]:
+        matcher = PathMatcher(None if query.all_rows else query.path_glob)
         for root in self._roots:
             rows = _root_rows(self._reader, root)
             try:
@@ -210,91 +168,44 @@ class _SnapshotView:
         self._reader.close()
 
 
-class _DiffFilter:
-    """``query`` prepared once: the visible tally keys, the categories and the path matcher."""
+def _decode(stored: sqlite3.Row, path: Path) -> tuple[Row, DiffCategory]:
+    """Check every column of one change row; ``StoreFormatError`` names the first bad one."""
+    category = category_cell(stored["category"], path)
+    row: Row = {
+        "root": text_cell(stored["root"], "root", path),
+        "path": text_cell(stored["path"], "path", path),
+        "rel_path": text_cell(stored["rel_path"], "rel_path", path),
+        "old_rel_path": optional_text_cell(stored["old_rel_path"], "old_rel_path", path),
+        "category": category.value,
+        "noise": flag_cell(stored["noise"], "noise", path),
+        "volatile": flag_cell(stored["volatile"], "volatile", path),
+        "changed": changed_cell(stored["changed"], path),
+        "old_kind": optional_kind_cell(stored["old_kind"], "old_kind", path),
+        "new_kind": optional_kind_cell(stored["new_kind"], "new_kind", path),
+        "old_size": optional_int_cell(stored["old_size"], "old_size", path),
+        "new_size": optional_int_cell(stored["new_size"], "new_size", path),
+        "old_mtime_ns": optional_int_cell(stored["old_mtime_ns"], "old_mtime_ns", path),
+        "new_mtime_ns": optional_int_cell(stored["new_mtime_ns"], "new_mtime_ns", path),
+        "old_hash": optional_text_cell(stored["old_hash"], "old_hash", path),
+        "new_hash": optional_text_cell(stored["new_hash"], "new_hash", path),
+        "value_name": optional_text_cell(stored["value_name"], "value_name", path),
+        "old_type": optional_text_cell(stored["old_type"], "old_type", path),
+        "new_type": optional_text_cell(stored["new_type"], "new_type", path),
+        "old_data": optional_text_cell(stored["old_data"], "old_data", path),
+        "new_data": optional_text_cell(stored["new_data"], "new_data", path),
+    }
+    return row, category
 
-    def __init__(self, query: RowQuery) -> None:
-        self._all = query.all_rows
-        self._visible = _visible_keys(query.include)
-        self._categories = query.categories
-        self._matcher = _PathMatcher(query.path_glob)
 
-    def keeps(self, row: _Row, category: DiffCategory, *, case_insensitive: bool) -> bool:
-        if self._all:
-            return True
-        if (category, row["noise"] == 1, row["volatile"] == 1) not in self._visible:
-            return False
-        if self._categories and category not in self._categories:
-            return False
-        return self._matcher.matches(cast("str", row["path"]), case_insensitive=case_insensitive)
-
-
-class _DiffView:
-    """Rows of a diff store, ordered by ``change_id``."""
-
-    def __init__(self, connection: sqlite3.Connection, path: Path) -> None:
-        self._connection = connection
-        self._path = path
-        self._streams: list[Generator[_Row]] = []
-
-    @property
-    def kind(self) -> StoreKind:
-        return StoreKind.DIFF
-
-    def rows(self, query: RowQuery) -> Iterator[Mapping[str, object]]:
-        stream = self._stream(query)
-        self._streams.append(stream)
-        return stream
-
-    def _decode(self, stored: sqlite3.Row) -> tuple[_Row, DiffCategory]:
-        """Check every column of one change row; ``StoreFormatError`` names the first bad one."""
-        path = self._path
-        category = category_cell(stored["category"], path)
-        row: _Row = {
-            "root": text_cell(stored["root"], "root", path),
-            "path": text_cell(stored["path"], "path", path),
-            "rel_path": text_cell(stored["rel_path"], "rel_path", path),
-            "old_rel_path": optional_text_cell(stored["old_rel_path"], "old_rel_path", path),
-            "category": category.value,
-            "noise": flag_cell(stored["noise"], "noise", path),
-            "volatile": flag_cell(stored["volatile"], "volatile", path),
-            "changed": changed_cell(stored["changed"], path),
-            "old_kind": optional_kind_cell(stored["old_kind"], "old_kind", path),
-            "new_kind": optional_kind_cell(stored["new_kind"], "new_kind", path),
-            "old_size": optional_int_cell(stored["old_size"], "old_size", path),
-            "new_size": optional_int_cell(stored["new_size"], "new_size", path),
-            "old_mtime_ns": optional_int_cell(stored["old_mtime_ns"], "old_mtime_ns", path),
-            "new_mtime_ns": optional_int_cell(stored["new_mtime_ns"], "new_mtime_ns", path),
-            "old_hash": optional_text_cell(stored["old_hash"], "old_hash", path),
-            "new_hash": optional_text_cell(stored["new_hash"], "new_hash", path),
-            "value_name": optional_text_cell(stored["value_name"], "value_name", path),
-            "old_type": optional_text_cell(stored["old_type"], "old_type", path),
-            "new_type": optional_text_cell(stored["new_type"], "new_type", path),
-            "old_data": optional_text_cell(stored["old_data"], "old_data", path),
-            "new_data": optional_text_cell(stored["new_data"], "new_data", path),
-        }
-        return row, category
-
-    def _stream(self, query: RowQuery) -> Generator[_Row]:
-        keep = _DiffFilter(query)
-        try:
-            cursor = self._connection.execute(_SELECT_CHANGES)
-        except sqlite3.Error as exc:
-            raise store_error(exc, self._path) from exc
-        try:
-            for stored in fetched_rows(cursor, self._path):
-                row, category = self._decode(stored)
-                require_root(stored, self._path)
-                if keep.keeps(row, category, case_insensitive=bool(stored["root_case_insensitive"])):
-                    yield row
-        finally:
-            cursor.close()
-
-    def close(self) -> None:
-        for stream in self._streams:
-            stream.close()
-        self._streams.clear()
-        self._connection.close()
+def _diff_rows(connection: sqlite3.Connection, path: Path, query: RowQuery) -> Generator[Row]:
+    """The rows of the open diff *path* that *query* keeps, ordered by ``change_id``."""
+    keep = ChangeFilter(query)
+    with closing(selected_rows(connection, _SELECT_CHANGES, path)) as changes:
+        for stored in changes:
+            row, category = _decode(stored, path)
+            require_root(stored, path)
+            if keep.keeps(row, category, case_insensitive=bool(stored["root_case_insensitive"])):
+                yield row
 
 
 def _open_diff(connection: sqlite3.Connection, path: Path, user_version: int) -> StoreView:
@@ -304,7 +215,7 @@ def _open_diff(connection: sqlite3.Connection, path: Path, user_version: int) ->
         connection.close()
         raise
     connection.row_factory = sqlite3.Row
-    return _DiffView(connection, path)
+    return ChangeView(StoreKind.DIFF, connection, partial(_diff_rows, connection, path))
 
 
 def open_store(path: Path) -> StoreView:
