@@ -385,6 +385,5 @@ def test_memory_does_not_grow_with_the_events_the_changes_or_the_causes(
         assert code == 0
         peaks.append(peak)
 
-    print(peaks)
     # Held of a process: its number in the log and in the result, and whether it is System.
     assert peaks[1] <= peaks[0] + 12 * 1024 * 1024, peaks
