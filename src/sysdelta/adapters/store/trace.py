@@ -13,6 +13,8 @@ What an event does to the names:
 - A log can go on calling a thing by its old name, for example through a handle opened before the rename. An
   *alias* sends such an event to the new name until the old name is made again. What lies in a renamed folder has
   an old name for each older name of the folder, so its own rename adds an alias for each of those too.
+- A log can claim a rename to a place below the old name, which Windows refuses. The names move, but no alias is made:
+  it would lead to a name that it applies to again.
 - When a move brings the folder or key around a name after the last life of that name ended, the next event under it
   is the first of a new life: it is about what came along, which the log had not named yet.
 - What is made, removed or renamed, and every value that is set, is a CHILD act on its folder or key.
@@ -197,6 +199,12 @@ _FORWARD_ALIASES: Final = """
 UPDATE aliases SET new = :new || substr(new, :rest)
 WHERE space = :space AND new >= :top AND new < :top || char(2) AND (new = :top OR new > :top || char(1))
 """
+# An alias that would lead to its own old name or below it: what it leads to is an old name again, only longer.
+_DROP_LOOPS: Final = """
+DELETE FROM aliases
+WHERE space = :space AND new >= :top AND new < :top || char(2) AND (new = :top OR new > :top || char(1))
+AND instr(:new || substr(new, :rest) || char(1), old || char(1)) = 1
+"""
 # What went to a folder around the old name spells the old name in an older way. An alias that is there already
 # belongs to an older file of that spelling. The inner limit keeps a folder with many old names from being read whole.
 _ADD_SPELLINGS: Final = """
@@ -204,7 +212,8 @@ INSERT INTO aliases (space, old, new, replaced)
 SELECT :space, went.old || substr(:top, length(went.new) + 1), :new, went.replaced + 1
 FROM json_each(:around) AS folder CROSS JOIN aliases AS went ON went.space = :space AND went.old IN (
 SELECT old FROM aliases WHERE space = :space AND new = folder.value ORDER BY replaced, old LIMIT :most)
-WHERE true ORDER BY went.replaced, went.old LIMIT :most
+WHERE instr(:new || char(1), went.old || substr(:top, length(went.new) + 1) || char(1)) <> 1
+ORDER BY went.replaced, went.old LIMIT :most
 ON CONFLICT (space, old) DO NOTHING
 """
 _ADD_ALIAS: Final = """
@@ -333,6 +342,7 @@ RANGE_STATEMENTS: Final = (
     _MOVE_AT_OR_BELOW,
     _MOVE_BELOW,
     _DROP_ALIASES_AT_OR_BELOW,
+    _DROP_LOOPS,
     _FORWARD_ALIASES,
 )
 #: Every statement whose cost must not grow with the log.
@@ -583,15 +593,20 @@ class TraceStore:
             self._begin(old, began="seen", started=0)
         self._move_tree(old, move)
         self._run(_DROP_ALIASES_AT_OR_BELOW, space=new.kind, top=new.key)
-        if self._has_aliases:
-            self._run(_ADD_SPELLINGS, **move, around=json.dumps(_around(old)), most=_SPELLINGS_MAX)
-        self._run(_FORWARD_ALIASES, **move)
-        # What the old name led to can be an old name itself, and then leads on from there.
-        self._run(_ADD_ALIAS, **move)
-        self._has_aliases = True
+        if not _is_at_or_below(new.key, old.key):
+            self._lead_on(old, move)
         self._count_child(event, old)
         if _parent(new) != _parent(old):
             self._count_child(event, new)
+
+    def _lead_on(self, old: Subject, move: Mapping[str, object]) -> None:
+        """Let the name *old*, its older spellings and what led to it lead to the new name of *move*."""
+        if self._has_aliases:
+            self._run(_ADD_SPELLINGS, **move, around=json.dumps(_around(old)), most=_SPELLINGS_MAX)
+            self._run(_DROP_LOOPS, **move)
+            self._run(_FORWARD_ALIASES, **move)
+        self._run(_ADD_ALIAS, **move)
+        self._has_aliases = True
 
     def _link(self, event: TracedEvent) -> None:
         self._names_change()
@@ -628,7 +643,7 @@ class TraceStore:
         for _ in range(_ALIAS_STEPS_MAX):
             names = json.dumps(holders(subject))
             row: tuple[str, str] | None = self._run(_FIND_ALIAS, space=space, names=names).fetchone()
-            if row is None:
+            if row is None or _is_at_or_below(row[1], row[0]):
                 break
             subject = Subject(subject.kind, row[1] + subject.key[len(row[0]) :])
         return subject
@@ -818,6 +833,11 @@ class TraceStore:
         space, names = _alias_space(asked.subject.kind), json.dumps(_moved_with(asked))
         for sql in (_REACH_MOVES_FROM, _REACH_MOVES_TO):
             self._run(sql, space=space, names=names, name=asked.subject.key, started=last.started)
+
+
+def _is_at_or_below(name: str, top: str) -> bool:
+    """Tell whether *name* is *top* or lies in it."""
+    return f"{name}{SEPARATOR}".startswith(f"{top}{SEPARATOR}")
 
 
 def _names_from(name: str) -> list[str]:

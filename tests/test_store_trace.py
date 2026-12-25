@@ -713,6 +713,72 @@ def test_a_folder_moved_below_itself_ends_without_a_loop(log: TraceLog) -> None:
 
 
 @pytest.mark.os_agnostic
+@pytest.mark.parametrize("named", [file, key])
+def test_a_write_after_a_rename_into_itself_stays_at_its_name(log: TraceLog, named: Callable[[str], Name]) -> None:
+    """The old name leads nowhere: the new one lies below it, so each replacement would only make a longer name."""
+    log.write(1, named("d\\f"))
+    log.rename(2, named("d"), named("d\\sub"))
+    log.write(3, named("d"))
+    log.write(4, named("d\\f"))
+
+    assert Found(3, "write") in log.found(named("d"))
+    assert Found(4, "write") in log.found(named("d\\f"))
+    # A hundred replacements, the most there are for one event, would end at this name.
+    assert Found(3, "write") not in log.found(named("d" + "\\sub" * 100))
+
+
+@pytest.mark.os_agnostic
+def test_a_value_set_after_its_key_was_renamed_into_itself_stays_at_its_name(log: TraceLog) -> None:
+    log.rename(2, key("d"), key("d\\sub"))
+    log.write(3, value("d", "v"))
+
+    assert Found(3, "write") in log.found(value("d", "v"))
+
+
+@pytest.mark.os_agnostic
+def test_a_write_by_the_old_name_follows_a_rename_to_a_longer_name_that_starts_alike(log: TraceLog) -> None:
+    """``dx`` is beside ``d``, not in it."""
+    log.rename(2, file("d"), file("dx"))
+    log.write(3, file("d\\f"))
+
+    assert Found(3, "write") in log.found(file("dx\\f"))
+
+
+@pytest.mark.os_agnostic
+def test_a_link_below_its_own_file_leaves_the_file_at_its_name(log: TraceLog) -> None:
+    log.link(2, file("d"), file("d\\sub"))
+    log.write(3, file("d"))
+
+    assert Found(3, "write") in log.found(file("d"))
+    assert Found(3, "write") in log.found(file("d\\sub"))
+
+
+@pytest.mark.os_agnostic
+def test_a_folder_renamed_to_its_name_in_capitals_keeps_its_files_and_their_writers(log: TraceLog) -> None:
+    log.write(1, file("d\\f"))
+    log.rename(2, file("d"), file("D"))
+    log.write(3, file("d\\f"))
+    log.write(4, file("D\\f"))
+
+    assert log.found(file("d\\f")) == [Found(1, "write"), Found(3, "write"), Found(4, "write")]
+    assert Found(2, "metadata") in log.found(file("d"))
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("named", [file, key])
+def test_two_renames_that_cross_leave_every_write_with_the_one_file(
+    log: TraceLog, named: Callable[[str], Name]
+) -> None:
+    log.write(1, named("a"))
+    log.rename(2, named("a"), named("b"))
+    log.rename(2, named("b"), named("a"))
+    log.write(3, named("a"))
+    log.write(4, named("b"))
+
+    assert {Found(1, "write"), Found(3, "write"), Found(4, "write")} <= set(log.found(named("a")))
+
+
+@pytest.mark.os_agnostic
 def test_a_rename_without_a_new_name_is_refused(log: TraceLog) -> None:
     with pytest.raises(ValueError, match="a rename or link needs the new name"):
         log.add(1, ChangeEffect.RENAME, file("a"))
