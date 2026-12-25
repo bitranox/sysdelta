@@ -49,6 +49,7 @@ moves or removes a module, a CLI option or a public name.
   - `content.py`  -  The content reader: hash, executable type and kept text of one regular file, read once in chunks, stored only when the open file is the walked entry (same device and inode, `FileReplacedError` otherwise) and its size and mtime match the walk before and after the read (`FileChangedError` otherwise); its text holds at most the walked size, and `ContentReader` gives a read up after the chunk in progress once the run stops (`ReadStoppedError`)
 - `src/sysdelta/adapters/procmon/`  -  Readers of Process Monitor logs:
   - `__init__.py`  -  Package marker
+  - `log_file.py`  -  `LogFile`: a regular file opened for reading, with the refusals the readers share
   - `pml.py`  -  `open_pml`: a PML log as a `LogSource`, read one event at a time; every offset, size and count from the file is checked before it is used
   - `pml_layout.py`  -  The layout of a PML: its numbers and texts, the limits, and the decoding of one event
 - `src/sysdelta/adapters/registry/`  -  Registry adapters, on top of lib_registry:

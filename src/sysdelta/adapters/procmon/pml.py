@@ -7,13 +7,11 @@ than a few buffers and one number per process.
 
 from __future__ import annotations
 
-import os
-import stat
-from typing import TYPE_CHECKING, BinaryIO, Final
+from typing import TYPE_CHECKING, Final
 
-from ...domain.errors import LogFormatError, StoreAccessError
 from ...domain.procmon import LogProcess, ProcessSeen
 from ...domain.registry import filetime_ns
+from .log_file import LogFile
 from .pml_layout import (
     COUNT,
     EVENT,
@@ -49,41 +47,8 @@ if TYPE_CHECKING:
 _CHUNK_SIZE: Final = 64 * 1024
 
 
-class _LogFile:
-    """A file read at given offsets; every failure names it.
-
-    Raises:
-        StoreAccessError: From every method but ``close``: the file cannot be read.
-    """
-
-    def __init__(self, path: Path) -> None:
-        self.path = path
-        try:
-            # Asked before it is opened: opening a named pipe waits for a writer.
-            if not stat.S_ISREG(path.stat().st_mode):
-                msg = f"{path}: the log is not a regular file"
-                raise StoreAccessError(msg)
-            self._handle: BinaryIO = path.open("rb")
-        except OSError as exc:
-            raise self._unreadable(exc) from exc
-        try:
-            self.size = os.fstat(self._handle.fileno()).st_size
-        except OSError as exc:
-            self.close()
-            raise self._unreadable(exc) from exc
-
-    def _unreadable(self, exc: OSError) -> StoreAccessError:
-        return StoreAccessError(f"{self.path}: cannot read the log: {exc}")
-
-    def refusal(self, reason: object) -> LogFormatError:
-        return LogFormatError(f"{self.path}: {reason}")
-
-    def read_up_to(self, at: int, length: int) -> bytes:
-        try:
-            self._handle.seek(at)
-            return self._handle.read(length)
-        except OSError as exc:
-            raise self._unreadable(exc) from exc
+class _PmlFile(LogFile):
+    """A log file read by the numbers in it."""
 
     def read(self, at: int, length: int) -> bytes:
         """Return *length* bytes at *at*, which the caller has checked to lie inside the file."""
@@ -102,9 +67,6 @@ class _LogFile:
             length = min(per_chunk, count - first) * layout.size
             yield from layout.iter_unpack(self.read(at + first * layout.size, length))
 
-    def close(self) -> None:
-        self._handle.close()
-
 
 class _Processes:
     """The processes of a log; holds where each one lies and reads it when asked for.
@@ -113,7 +75,7 @@ class _Processes:
         DamageError: When it is made or asked: the tables do not fit into the file.
     """
 
-    def __init__(self, file: _LogFile, *, processes_at: int, strings_at: int) -> None:
+    def __init__(self, file: _PmlFile, *, processes_at: int, strings_at: int) -> None:
         self._file = file
         self._strings_at = strings_at
         (self._string_count,) = file.read_struct(COUNT, strings_at)
@@ -166,7 +128,7 @@ class _PmlLog:
         DamageError: When it is made: the log cannot be read.
     """
 
-    def __init__(self, file: _LogFile) -> None:
+    def __init__(self, file: _PmlFile) -> None:
         self._file = file
         self._header = parse_header(file.read_up_to(0, HEADER_SIZE), size=file.size)
         self._processes = _Processes(file, processes_at=self._header.processes_at, strings_at=self._header.strings_at)
@@ -274,7 +236,7 @@ def open_pml(path: Path) -> LogSource:
         LogFormatError: The file is no PML log, is damaged, or was saved in a form that is not read.
         StoreAccessError: The file cannot be read, or is not a regular file.
     """
-    file = _LogFile(path)
+    file = _PmlFile(path)
     try:
         return _PmlLog(file)
     except DamageError as exc:
