@@ -389,6 +389,7 @@ def inject_config(
             diff_snapshots=prod.diff_snapshots,
             open_store=prod.open_store,
             export_store=prod.export_store,
+            explain_changes=prod.explain_changes,
             list_system_roots=prod.list_system_roots,
         )
         return lambda: test_services
@@ -447,6 +448,7 @@ def inject_config_with_profile_capture(
             diff_snapshots=prod.diff_snapshots,
             open_store=prod.open_store,
             export_store=prod.export_store,
+            explain_changes=prod.explain_changes,
             list_system_roots=prod.list_system_roots,
         )
         return lambda: test_services
@@ -514,6 +516,7 @@ def inject_deploy_with_profile_capture(
             diff_snapshots=prod.diff_snapshots,
             open_store=prod.open_store,
             export_store=prod.export_store,
+            explain_changes=prod.explain_changes,
             list_system_roots=prod.list_system_roots,
         )
         return lambda: test_services
@@ -564,6 +567,7 @@ def inject_deploy_configuration() -> Callable[[Callable[..., list[Path]]], Calla
             diff_snapshots=prod.diff_snapshots,
             open_store=prod.open_store,
             export_store=prod.export_store,
+            explain_changes=prod.explain_changes,
             list_system_roots=prod.list_system_roots,
         )
         return lambda: test_services
@@ -647,6 +651,7 @@ def config_cli_context(
             diff_snapshots=prod.diff_snapshots,
             open_store=prod.open_store,
             export_store=prod.export_store,
+            explain_changes=prod.explain_changes,
             list_system_roots=prod.list_system_roots,
         )
         return lambda: test_services

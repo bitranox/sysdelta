@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -30,11 +31,15 @@ from ..adapters.memory import (
     get_default_config_path_in_memory,
     init_logging_in_memory,
 )
+from ..adapters.procmon.logs import open_logs
 from ..adapters.registry.reading import open_registry
+from ..adapters.store.changes import open_changes
 from ..adapters.store.diff import diff_snapshots
 from ..adapters.store.export import export_store
+from ..adapters.store.procmon import open_trace, write_procmon
 from ..adapters.store.snapshot import create_snapshot
 from ..adapters.store.view import open_store
+from ..application.procmon import ProcmonPorts, explain_changes
 from ..application.snapshot import SnapshotPorts, take_snapshot
 
 # Static conformance assertions - pyright verifies that each adapter function
@@ -45,6 +50,7 @@ if TYPE_CHECKING:
         DeployConfiguration,
         DiffSnapshots,
         DisplayConfig,
+        ExplainChanges,
         ExportStore,
         GetConfig,
         GetDefaultConfigPath,
@@ -83,6 +89,7 @@ class AppServices:
     diff_snapshots: DiffSnapshots
     open_store: OpenStore
     export_store: ExportStore
+    explain_changes: ExplainChanges
 
 
 def _snapshot_use_case() -> TakeSnapshot:
@@ -103,6 +110,18 @@ def _snapshot_use_case() -> TakeSnapshot:
     return functools.partial(take_snapshot, ports=ports)
 
 
+def _procmon_use_case() -> ExplainChanges:
+    """``explain_changes`` bound to the real log readers and stores; the testing services use it too."""
+    ports = ProcmonPorts(
+        open_changes=open_changes,
+        open_logs=open_logs,
+        open_trace=open_trace,
+        write_result=write_procmon,
+        clock=time.monotonic,
+    )
+    return functools.partial(explain_changes, ports=ports)
+
+
 def build_production() -> AppServices:
     """Wire production adapters into an AppServices container."""
     return AppServices(
@@ -117,6 +136,7 @@ def build_production() -> AppServices:
         diff_snapshots=diff_snapshots,
         open_store=open_store,
         export_store=export_store,
+        explain_changes=_procmon_use_case(),
     )
 
 
@@ -138,6 +158,7 @@ def build_testing() -> AppServices:
         diff_snapshots=diff_snapshots,
         open_store=open_store,
         export_store=export_store,
+        explain_changes=_procmon_use_case(),
     )
 
 

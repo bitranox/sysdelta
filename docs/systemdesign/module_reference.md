@@ -24,7 +24,7 @@ moves or removes a module, a CLI option or a public name.
   time (BAM) of a program either snapshot names in `self_programs`. `diff` gives such a value the category
   `self` when both snapshots read the running registry of one host and the value is new or `modified`
 - `src/sysdelta/domain/registry_changes.py`  -  Pairs the ordered keys and values of one hive in two snapshots
-- `src/sysdelta/domain/procmon.py`  -  Process Monitor events and processes (LogEvent, EventDetail, LogProcess, ProcessSeen), the names of the operations, and what each event changes (`effects_of`)
+- `src/sysdelta/domain/procmon.py`  -  Process Monitor events and processes (LogEvent, EventDetail, LogProcess, ProcessSeen), the names of the operations, what each event changes (`effects_of`), and whether what was done explains a change (`Verdict`)
 - `src/sysdelta/domain/procmon_paths.py`  -  The key under which a path of a Process Monitor log and a change of a diff (ChangeRow) meet, and the rules for such keys
 - `src/sysdelta/domain/classify.py`  -  Diff classification of one entry pair, the self rule and the summary counts
 
@@ -33,6 +33,7 @@ moves or removes a module, a CLI option or a public name.
 - `src/sysdelta/application/models.py`  -  Requests, results, plans, the walked entry (`WalkedEntry`: path, record and device) and the pinned column lists (`SNAPSHOT_COLUMNS`, `DIFF_COLUMNS`) of the stores
 - `src/sysdelta/application/snapshot.py`  -  The `take_snapshot` use case: describe the roots, walk them, read content on a thread pool, write in bounded batches
 - `src/sysdelta/application/registry.py`  -  The registry part of `take_snapshot`: batches bounded by rows and by bytes, and the count of keys that could not be read
+- `src/sysdelta/application/procmon.py`  -  The `explain_changes` use case: takes the events of Process Monitor logs into a `Trace`, judges every change of a diff by what it holds, and writes both; the warnings about logs that do not fit the diff
 - `src/sysdelta/application/tally.py`  -  `PathTally`: counts the paths a warning reports and keeps the first three
 
 ### Adapters Layer
@@ -68,7 +69,10 @@ moves or removes a module, a CLI option or a public name.
   - `registry_tables.py`  -  The registry tables of a snapshot: schema, writer and reader
   - `registry_cells.py`  -  What the listed columns hold for a registry key or value
   - `diff.py`  -  `diff_snapshots`: pairs two snapshots by root label and their entries by name (`domain/pairing.py`) and writes the `.sddiff` store
+  - `change_cells.py`  -  The checked reading of the cells of a stored change, for the readers of a `.sddiff`
+  - `changes.py`  -  `open_changes`: a `.sddiff` as the match with a log needs it: its time, its computers, its roots and its changes one at a time
   - `trace.py`  -  `TraceStore`: the working store that follows files, keys and values through the renames, links and deletions of a Process Monitor log and tells who did what to a change; a file on disk that is deleted afterwards
+  - `procmon.py`  -  `write_procmon`: the `.sdproc` store, each change with the programs behind it; `open_trace`: the working store beside it, deleted when the block ends
   - `view.py`  -  `open_store`: rows of a snapshot or a diff as mappings of the pinned columns, filtered by a `RowQuery`
   - `export.py`  -  `export_store`: every row of a store to CSV or JSON Lines
 - `src/sysdelta/adapters/logging/setup.py`  -  lib_log_rich initialization; takes only the `LOG_*` lines of a `.env`, and raises `InvalidLoggingConfigError` for a refused `[lib_log_rich]` value or `LOG_*` variable, after starting logging with lib_log_rich's own defaults at the bundled console level (`BUNDLED_CONSOLE_LEVEL`, WARNING, pinned to `90-logging.toml` by a test; and without the `LOG_*` variables only when one of them is refused); `check_logging_config` refuses another configuration's logging settings through lib_log_rich's `validate_config`, without touching the running runtime; `run_logdemo` runs lib_log_rich's demo and raises `InvalidLoggingConfigError` for a `LOG_*` variable the demo refuses
@@ -122,6 +126,7 @@ moves or removes a module, a CLI option or a public name.
 - `tests/fs_walk_helpers.py`  -  Helpers of the walker tests: describe a `tmp_path` root and walk it
 - `tests/hive_builder.py`  -  Writes small registry hive files byte by byte
 - `tests/pml_writer.py`  -  Writes small Process Monitor logs, as PML and as CSV, from one description of the events
+- `tests/procmon_bench.py`  -  Matches made-up logs with a made-up diff and reads the result back in a few words per change
 - `tests/registry_factory.py`  -  Builds snapshots with registry roots through the production writer
 - `tests/snapshot_fakes.py`  -  Fakes behind the ports of `take_snapshot` that record what it does with them
 - `tests/snapshot_factory.py`  -  Builds `.sdsnap` files with exactly the records a test states, through the production writer
@@ -164,6 +169,7 @@ moves or removes a module, a CLI option or a public name.
 - `tests/test_domain_records.py`  -  Pinned enum values, record defaults, immutability and the error hierarchy
 - `tests/test_domain_registry.py`  -  Registry names, paths, readable data and the classification of one pair
 - `tests/test_domain_registry_changes.py`  -  Pairing the registry rows of two snapshots
+- `tests/test_domain_verdict.py`  -  Which effect explains which change, one case per pair
 - `tests/test_domain_volatile.py`  -  Volatile-path rule and the pinned default exclude patterns
 - `tests/test_e2e_workflow.py`  -  The whole workflow: snap, change the tree, snap again, diff, show and export
 - `tests/test_enums.py`  -  Domain enum tests
@@ -190,6 +196,7 @@ moves or removes a module, a CLI option or a public name.
 - `tests/test_registry_reading.py`  -  Which hives a snapshot reads, under which names, and what it warns about
 - `tests/test_registry_rows.py`  -  Registry keys and values in `diff`, `show` and `export`
 - `tests/test_registry_walk.py`  -  The registry walk over built hive files
+- `tests/test_procmon_use_case.py`  -  Who made each change: the rules, the user behind HKCU, the time between the snapshots, the counts, the warnings and the runs that fail
 - `tests/test_reset_git_history.py`  -  `reset_git_history.sh` publishes the whole project tree, untracked files included
 - `tests/test_safe_console.py`  -  Legacy-codepage output tests, plus the guard forbidding direct `click.echo`
 - `tests/test_settings.py`  -  The `[snapshot]`, `[registry]` and `[diff]` engine settings
@@ -198,6 +205,7 @@ moves or removes a module, a CLI option or a public name.
 - `tests/test_snapshot_use_case.py`  -  The `take_snapshot` use case, driven through its ports with small fakes
 - `tests/test_spec_test_names.py`  -  Every test the P1 plan names exists, or its replacement is named in "Departures from the P1 plan"
 - `tests/test_store_diff.py`  -  The `.sddiff` store: pinned schema and the diff rules, on snapshots built with exact records
+- `tests/test_store_procmon.py`  -  The `.sdproc` store: pinned schema, who may read it, damaged diffs, and the memory of a long log
 - `tests/test_store_registry.py`  -  The registry tables of a snapshot store
 - `tests/test_store_snapshot.py`  -  The `.sdsnap` store: pinned schema, writer, reader and the output refusals
 - `tests/test_store_trace.py`  -  The working store of Process Monitor events: every rule on small made-up logs, random logs against a model, the query plans and the memory of a long log

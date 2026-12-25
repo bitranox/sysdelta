@@ -21,9 +21,9 @@ if TYPE_CHECKING:
 
     from lib_layered_config import Config
 
-    from ..domain.enums import DeployTarget, ExportFormat, OutputFormat, SourceKind, StoreKind
-    from ..domain.procmon import LogEvent, ProcessSeen
-    from ..domain.procmon_paths import RowSubject
+    from ..domain.enums import DeployTarget, Explained, ExportFormat, OutputFormat, SourceKind, StoreKind
+    from ..domain.procmon import LogEvent, LogProcess, ProcessSeen
+    from ..domain.procmon_paths import ChangeRow, RowSubject
     from ..domain.records import FileRecord, OwnEntry, RootInfo, SnapshotMeta
     from ..domain.registry import RegistryItem
     from .models import (
@@ -31,8 +31,12 @@ if TYPE_CHECKING:
         ContentPlan,
         DiffRequest,
         DiffResult,
+        DiffRootPaths,
         ExportResult,
         Notice,
+        ProcmonHead,
+        ProcmonRequest,
+        ProcmonResult,
         RegistryRequest,
         RootCounts,
         RowQuery,
@@ -366,14 +370,102 @@ class Trace(Protocol):
     def acts_on(self, subjects: Sequence[RowSubject]) -> Iterator[Act]: ...
 
 
+class OpenTrace(Protocol):
+    """Open an empty :class:`Trace` in a private working file beside *output*.
+
+    The file is deleted when the block ends, however it ends. Raises ``StoreAccessError`` when it cannot be made.
+    """
+
+    def __call__(self, output: Path) -> AbstractContextManager[Trace]: ...
+
+
+class DiffReading(Protocol):
+    """An open diff, as far as a Process Monitor log can explain it.
+
+    ``window_ns`` is the time from the start of the old snapshot to the end of the new one, in nanoseconds since
+    1970, None when the diff does not say; ``hosts`` names the computers of the old and the new snapshot.
+    ``changes`` yields every change in the order of the diff and raises ``StoreFormatError`` for a row that is
+    no change.
+    """
+
+    @property
+    def window_ns(self) -> tuple[int, int] | None: ...
+
+    @property
+    def hosts(self) -> tuple[str, str]: ...
+
+    @property
+    def roots(self) -> Sequence[DiffRootPaths]: ...
+
+    def changes(self) -> Iterator[ChangeRow]: ...
+
+
+class OpenChanges(Protocol):
+    """Open the diff *path* read-only and close it when the block ends.
+
+    Raises ``StoreFormatError`` when the file is no diff, ``SchemaVersionError`` for a diff of another version
+    and ``StoreAccessError`` when it cannot be read.
+    """
+
+    def __call__(self, path: Path) -> AbstractContextManager[DiffReading]: ...
+
+
+class ProcmonSink(Protocol):
+    """Takes the result of matching a log with a diff.
+
+    ``add_process`` notes a process; only those that ``add_cause`` names reach the result, because a command line
+    can hold a password. ``add_change`` comes before the causes of the change. ``finish`` comes last. All raise
+    ``StoreAccessError`` when the file cannot be written.
+    """
+
+    def add_process(self, process_id: int, process: LogProcess) -> None: ...
+
+    def add_change(self, change: ChangeRow, explained: Explained) -> None: ...
+
+    def add_cause(self, change_id: int, act: Act) -> None: ...
+
+    def finish(self, head: ProcmonHead) -> None: ...
+
+
+class WriteProcmon(Protocol):
+    """Write the result file of *request* with *fill* and return what that returned.
+
+    The file appears at ``request.output`` when it is complete; when *fill* fails nothing is left and a file that
+    was there stays as it was. Raises ``OutputExistsError`` when the output exists and ``request.force`` is not
+    set, and ``StoreAccessError`` when it is the diff or a log, under whatever name, or cannot be written; both
+    before *fill* is called.
+    """
+
+    def __call__(self, request: ProcmonRequest, fill: Callable[[ProcmonSink], ProcmonResult]) -> ProcmonResult: ...
+
+
+class Progress(Protocol):
+    """Told every few seconds how many events were read so far."""
+
+    def __call__(self, events_read: int) -> None: ...
+
+
+class ExplainChanges(Protocol):
+    """Name the programs behind each change of a diff, from the Process Monitor logs of the time between.
+
+    Raises ``LogSelectionError`` for logs that do not go together or a user the diff does not hold, and what
+    :class:`OpenChanges`, :class:`OpenLogs`, :class:`LogSource` and :class:`WriteProcmon` raise. *progress* is
+    told every few seconds how far the reading of the logs is; None tells nobody.
+    """
+
+    def __call__(self, request: ProcmonRequest, *, progress: Progress | None = None) -> ProcmonResult: ...
+
+
 __all__ = [
     "WALK_REPORT_KEYWORDS",
     "CheckLoggingConfig",
     "CreateSnapshot",
     "DeployConfiguration",
     "DescribeRoot",
+    "DiffReading",
     "DiffSnapshots",
     "DisplayConfig",
+    "ExplainChanges",
     "ExportStore",
     "GetConfig",
     "GetDefaultConfigPath",
@@ -382,9 +474,13 @@ __all__ = [
     "ListSystemRoots",
     "LogSource",
     "MakeReadContent",
+    "OpenChanges",
     "OpenLogs",
     "OpenRegistry",
     "OpenStore",
+    "OpenTrace",
+    "ProcmonSink",
+    "Progress",
     "ReadContent",
     "RegistryReading",
     "ReportingWalkFiles",
@@ -393,4 +489,5 @@ __all__ = [
     "TakeSnapshot",
     "Trace",
     "WalkFiles",
+    "WriteProcmon",
 ]

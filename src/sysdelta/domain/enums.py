@@ -355,6 +355,14 @@ class NoticeCode(StrEnum):
         HIVE_DAMAGED: A hive file holds damaged records, which were left out.
         HIVE_MISSING: A hive a Windows folder should hold is missing or cannot be read.
         PROTECTED_HIVES: The snapshot holds the SAM and SECURITY hives, account password hashes included.
+        LOG_NO_EVENTS: No event of the Process Monitor logs changes anything.
+        LOG_OTHER_HOST: A log was recorded on another computer than the snapshots.
+        LOG_NO_OVERLAP: No event of the logs lies between the two snapshots.
+        LOG_WITHOUT_DATES: A log is a CSV, whose times have no date, so events outside the two snapshots count too.
+        LOG_USER_UNKNOWN: The log's ``HKCU`` can be the hive of several users, or of none in the diff.
+        LOG_DAMAGED_EVENTS: Events of the logs could not be read and were left out.
+        LOG_UNKNOWN_OPERATIONS: The logs hold operations sysdelta does not know.
+        LOG_NO_WINDOWS_ROOT: No folder of the diff has a Windows path, so no event of a log can be about its files.
 
     Example:
         >>> NoticeCode.ENTRY_ERRORS.value
@@ -373,6 +381,14 @@ class NoticeCode(StrEnum):
     HIVE_DAMAGED = "hive_damaged"
     HIVE_MISSING = "hive_missing"
     PROTECTED_HIVES = "protected_hives"
+    LOG_NO_EVENTS = "log_no_events"
+    LOG_OTHER_HOST = "log_other_host"
+    LOG_NO_OVERLAP = "log_no_overlap"
+    LOG_WITHOUT_DATES = "log_without_dates"
+    LOG_USER_UNKNOWN = "log_user_unknown"
+    LOG_DAMAGED_EVENTS = "log_damaged_events"
+    LOG_UNKNOWN_OPERATIONS = "log_unknown_operations"
+    LOG_NO_WINDOWS_ROOT = "log_no_windows_root"
 
 
 class OwnRole(StrEnum):

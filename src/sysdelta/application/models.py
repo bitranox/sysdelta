@@ -13,10 +13,10 @@ from typing import TYPE_CHECKING, Final, NamedTuple
 from ..domain.enums import HashAlgorithm, SourceKind
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
     from pathlib import Path
 
-    from ..domain.enums import ChangeEffect, DiffCategory, ExportFormat, IncludeGroup, NoticeCode, StoreKind
+    from ..domain.enums import ChangeEffect, DiffCategory, Explained, ExportFormat, IncludeGroup, NoticeCode, StoreKind
     from ..domain.procmon_paths import Subject
     from ..domain.records import FileRecord, RootInfo
 
@@ -522,6 +522,114 @@ class Act:
     via: str | None = None
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DiffRootPaths:
+    """Where one root of a diff lay on each side.
+
+    Attributes:
+        label: Its label.
+        old_os_path: Its path in the old snapshot; None when only the new one has the root.
+        new_os_path: Its path in the new snapshot; None when only the old one has the root.
+        case_insensitive: Whether its names are compared without regard to case.
+        is_registry: Whether it is a registry hive.
+    """
+
+    label: str
+    old_os_path: str | None
+    new_os_path: str | None
+    case_insensitive: bool
+    is_registry: bool
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ProcmonRequest:
+    """What :class:`~sysdelta.application.ports.ExplainChanges` is asked for.
+
+    Attributes:
+        diff: Absolute path of the diff.
+        logs: Absolute paths of the Process Monitor logs of one recording.
+        output: Absolute path of the result file.
+        tool_version: The version written into the result.
+        user_sid: The SID of the user the logs call ``HKCU``; None to find it out.
+        all_events: Whether reads and failed attempts are listed too.
+        force: Whether an existing file at *output* may be replaced.
+    """
+
+    diff: Path
+    logs: tuple[Path, ...]
+    output: Path
+    tool_version: str
+    user_sid: str | None = None
+    all_events: bool = False
+    force: bool = False
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class EventCounts:
+    """How many events of the logs there were of each sort; one event can count in several.
+
+    Attributes:
+        read: All events the logs hold, whatever they are about.
+        changing: Those between the two snapshots that changed something, or may have.
+        outside_time: Those before the old snapshot or after the new one.
+        outside_roots: Those that would have been listed, but for a place in no root of the diff.
+        without_user: Those below ``HKCU`` that match nothing because the user is not known.
+        write_back: Those with which System wrote for a program it does not name. Where that program is known
+            they are listed with no change, and nor are those whose path is cut.
+        damaged: Those that could not be read.
+        unknown: Those between the two snapshots whose operation is not known.
+    """
+
+    read: int
+    changing: int
+    outside_time: int
+    outside_roots: int
+    without_user: int
+    write_back: int
+    damaged: int
+    unknown: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ProcmonHead:
+    """What a result file says about the whole run.
+
+    Attributes:
+        roots: The roots of the diff.
+        user_sid: The SID of the user the logs call ``HKCU``; None when it is not known.
+        events: How many events there were of each sort.
+        notices: The warnings of the run.
+    """
+
+    roots: Sequence[DiffRootPaths]
+    user_sid: str | None
+    events: EventCounts
+    notices: tuple[Notice, ...]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ProcmonResult:
+    """What matching the logs with a diff gave.
+
+    Attributes:
+        output: The result file.
+        changes: How many changes the diff holds.
+        causes: How many causes were listed for them.
+        user_sid: The SID of the user the logs call ``HKCU``; None when it is not known.
+        events: How many events there were of each sort.
+        tally: The number of changes per category, noise, volatile and how far they are explained.
+        notices: The warnings of the run.
+    """
+
+    output: Path
+    changes: int
+    causes: int
+    user_sid: str | None
+    events: EventCounts
+    tally: Mapping[tuple[DiffCategory, bool, bool, Explained], int]
+    notices: tuple[Notice, ...]
+
+
 __all__ = [
     "DIFF_COLUMNS",
     "KEEP_REGISTRY_DATA_MAX_BYTES",
@@ -531,10 +639,15 @@ __all__ = [
     "ContentPlan",
     "DiffRequest",
     "DiffResult",
+    "DiffRootPaths",
     "DiffRootSummary",
+    "EventCounts",
     "ExportResult",
     "HiveRequest",
     "Notice",
+    "ProcmonHead",
+    "ProcmonRequest",
+    "ProcmonResult",
     "RegistryRequest",
     "RootCounts",
     "RootRequest",

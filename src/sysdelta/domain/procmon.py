@@ -19,12 +19,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Final, NamedTuple
+from typing import TYPE_CHECKING, Final, NamedTuple, Protocol, Self
 
-from .enums import ChangeEffect
+from .classify import ALWAYS_METADATA_FIELDS, CAPABILITY_FIELDS, NAME_FIELD
+from .enums import ChangeEffect, DiffCategory, Explained
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
+
+    from .procmon_paths import ChangeRow
 
 #: The process id of ``System``, the process Windows itself writes and flushes from.
 SYSTEM_PID: Final = 4
@@ -674,16 +677,149 @@ def is_advanced_output(name: str) -> bool:
     return name in _ADVANCED_OPERATIONS
 
 
+_METADATA_FIELDS: Final = frozenset(
+    {*ALWAYS_METADATA_FIELDS, NAME_FIELD, *(name for names in CAPABILITY_FIELDS.values() for name in names)}
+)
+
+#: Effects that change nothing for certain: they never explain a change alone.
+_PROVE_NOTHING: Final = frozenset(
+    {ChangeEffect.WRITE_BACK, ChangeEffect.POSSIBLE, ChangeEffect.READ, ChangeEffect.FAILED}
+)
+_WRITING: Final = frozenset(
+    {
+        ChangeEffect.CREATE,
+        ChangeEffect.WRITE,
+        ChangeEffect.RENAME,
+        ChangeEffect.LINK,
+        ChangeEffect.DELETE,
+        ChangeEffect.HIVE,
+    }
+)
+_CONTENT_EFFECTS: Final = _WRITING - {ChangeEffect.DELETE}
+_CONTENT_CATEGORIES: Final = frozenset({DiffCategory.MODIFIED, DiffCategory.SILENT})
+_ANY_CHANGE: Final = frozenset(ChangeEffect) - _PROVE_NOTHING
+#: The effects that explain a change, by its category.
+_EXPLAINING: Final[Mapping[DiffCategory, frozenset[ChangeEffect]]] = MappingProxyType(
+    {
+        DiffCategory.ADDED: _CONTENT_EFFECTS,
+        DiffCategory.DELETED: frozenset({ChangeEffect.DELETE, ChangeEffect.RENAME, ChangeEffect.HIVE}),
+        DiffCategory.MODIFIED: _CONTENT_EFFECTS,
+        DiffCategory.SILENT: _CONTENT_EFFECTS,
+        # Setting a reparse point turns a folder into a link with no other event.
+        DiffCategory.TYPE_CHANGED: _WRITING - {ChangeEffect.WRITE} | {ChangeEffect.METADATA},
+        DiffCategory.METADATA: _ANY_CHANGE,
+        DiffCategory.SELF: _ANY_CHANGE,
+    }
+)
+
+
+class Deed(Protocol):
+    """What :class:`Verdict` has to know of something that was done to a file, key or value.
+
+    ``effect`` is what it did, ``earlier`` whether it was done to something that had the name before, and
+    ``via`` the move or key through which it reached the thing, None when it was done to the thing itself.
+    """
+
+    @property
+    def effect(self) -> ChangeEffect: ...
+
+    @property
+    def earlier(self) -> bool: ...
+
+    @property
+    def via(self) -> str | None: ...
+
+
+def _judged_category(change: ChangeRow) -> DiffCategory:
+    """Return the category *change* is judged as: METADATA when nothing but metadata differs."""
+    # An added or deleted entry lists no field, and is no change of metadata.
+    if change.changed and _METADATA_FIELDS.issuperset(change.changed):
+        return DiffCategory.METADATA
+    return change.category
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Verdict:
+    r"""What the deeds done to a changed thing say about the change.
+
+    Attributes:
+        category: The category the change was judged as.
+        writer: Whether a deed made or wrote the thing itself, under the name it has now. What only may have
+            written it is left out then.
+        explained: Whether the deeds explain the change.
+
+    Example:
+        >>> from .procmon_paths import ChangeRow
+        >>> row = ChangeRow(
+        ...     change_id=1, root="C:", path="C:\\work\\a.txt", value_name=None, category=DiffCategory.MODIFIED,
+        ...     noise=False, volatile=False, changed=("size",), is_registry=False, old_path=None,
+        ... )
+        >>> Verdict.of([], row).explained.value
+        'no'
+    """
+
+    category: DiffCategory
+    writer: bool
+    explained: Explained
+
+    @classmethod
+    def of(cls, deeds: Iterable[Deed], change: ChangeRow) -> Self:
+        """Judge *change* by everything that was done to it; the deeds are read once and none is kept.
+
+        Args:
+            deeds: What was done to the thing that changed.
+            change: The change of the diff.
+
+        Returns:
+            The verdict; ask :meth:`keeps` which of the deeds are causes.
+        """
+        category = _judged_category(change)
+        writing = _WRITING | {ChangeEffect.CHILD} if category == DiffCategory.METADATA else _WRITING
+        seen: set[ChangeEffect] = set()
+        writer = False
+        for deed in deeds:
+            seen.add(deed.effect)
+            writer = writer or (deed.effect in writing and not deed.earlier and deed.via is None)
+        kept = {effect for effect in seen if _is_kept(effect, category, writer=writer)}
+        return cls(category=category, writer=writer, explained=_explained(kept, category))
+
+    def keeps(self, deed: Deed) -> bool:
+        """Tell whether *deed*, one of those the verdict was made of, is listed as a cause of the change."""
+        return _is_kept(deed.effect, self.category, writer=self.writer)
+
+
+def _is_kept(effect: ChangeEffect, category: DiffCategory, *, writer: bool) -> bool:
+    match effect:
+        case ChangeEffect.CHILD:
+            return category == DiffCategory.METADATA
+        case ChangeEffect.WRITE_BACK:
+            return not writer
+        case ChangeEffect.POSSIBLE:
+            return not writer and category in _CONTENT_CATEGORIES
+        case _:
+            return True
+
+
+def _explained(kept: set[ChangeEffect], category: DiffCategory) -> Explained:
+    if kept & _EXPLAINING[category]:
+        return Explained.YES
+    if kept & {ChangeEffect.POSSIBLE, ChangeEffect.WRITE_BACK}:
+        return Explained.POSSIBLE
+    return Explained.NO
+
+
 __all__ = [
     "FILE_OPERATIONS",
     "FILE_SUB_OPERATIONS",
     "REGISTRY_OPERATIONS",
     "SUCCESS",
     "SYSTEM_PID",
+    "Deed",
     "EventDetail",
     "LogEvent",
     "LogProcess",
     "ProcessSeen",
+    "Verdict",
     "concerns_no_change",
     "control_name",
     "effects_of",

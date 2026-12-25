@@ -79,6 +79,7 @@ def inject_deploy_with_permission_capture(
             diff_snapshots=prod.diff_snapshots,
             open_store=prod.open_store,
             export_store=prod.export_store,
+            explain_changes=prod.explain_changes,
             list_system_roots=prod.list_system_roots,
         )
         return lambda: test_services
