@@ -12,7 +12,7 @@ moves or removes a module, a CLI option or a public name.
 ### Domain Layer
 - `src/sysdelta/domain/behaviors.py`  -  Pure domain functions (greeting)
 - `src/sysdelta/domain/enums.py`  -  Type-safe enums (OutputFormat, DeployTarget) and the snapshot vocabulary (EntryKind, HashAlgorithm, HashState, SourceKind, Capability, ExeType, DiffCategory, IncludeGroup, ExportFormat, StoreKind, RegistryEntryKind, NoticeCode, SubjectKind, ChangeEffect, Explained)
-- `src/sysdelta/domain/errors.py`  -  Domain exceptions: ConfigurationError, and the SysdeltaError family (OutputExistsError, StoreFormatError, SchemaVersionError, StoreAccessError, RootMismatchError, DuplicateRootLabelError, RegistrySourceError)
+- `src/sysdelta/domain/errors.py`  -  Domain exceptions: ConfigurationError, and the SysdeltaError family (OutputExistsError, StoreFormatError, SchemaVersionError, StoreAccessError, RootMismatchError, DuplicateRootLabelError, RegistrySourceError, LogFormatError)
 - `src/sysdelta/domain/records.py`  -  Immutable snapshot records: FileRecord (one entry), RootInfo, SnapshotOptions, SnapshotMeta
 - `src/sysdelta/domain/paths.py`  -  String-only path rules: match keys, absolute keys, root labels, display paths, sizes, `LABEL=PATH` arguments, `safe_text` and `printable`
 - `src/sysdelta/domain/pairing.py`  -  Which entry of one snapshot is which entry of the other: same name first, then a rename that changed only case
@@ -24,12 +24,12 @@ moves or removes a module, a CLI option or a public name.
   time (BAM) of a program either snapshot names in `self_programs`. `diff` gives such a value the category
   `self` when both snapshots read the running registry of one host and the value is new or `modified`
 - `src/sysdelta/domain/registry_changes.py`  -  Pairs the ordered keys and values of one hive in two snapshots
-- `src/sysdelta/domain/procmon.py`  -  Process Monitor events and processes (LogEvent, EventDetail, LogProcess), the names of the operations, and what each event changes (`effects_of`)
+- `src/sysdelta/domain/procmon.py`  -  Process Monitor events and processes (LogEvent, EventDetail, LogProcess, ProcessSeen), the names of the operations, and what each event changes (`effects_of`)
 - `src/sysdelta/domain/procmon_paths.py`  -  The key under which a path of a Process Monitor log and a change of a diff (ChangeRow) meet, and the rules for such keys
 - `src/sysdelta/domain/classify.py`  -  Diff classification of one entry pair, the self rule and the summary counts
 
 ### Application Layer
-- `src/sysdelta/application/ports.py`  -  Callable Protocol definitions for adapter functions
+- `src/sysdelta/application/ports.py`  -  Callable Protocol definitions for adapter functions, and `LogSource`, an open Process Monitor log
 - `src/sysdelta/application/models.py`  -  Requests, results, plans, the walked entry (`WalkedEntry`: path, record and device) and the pinned column lists (`SNAPSHOT_COLUMNS`, `DIFF_COLUMNS`) of the stores
 - `src/sysdelta/application/snapshot.py`  -  The `take_snapshot` use case: describe the roots, walk them, read content on a thread pool, write in bounded batches
 - `src/sysdelta/application/registry.py`  -  The registry part of `take_snapshot`: batches bounded by rows and by bytes, and the count of keys that could not be read
@@ -47,6 +47,10 @@ moves or removes a module, a CLI option or a public name.
   - `roots.py`  -  `absolute_path`, root description (case sensitivity, filesystem type, capabilities), the system roots and the host facts
   - `walker.py`  -  The scandir walker: one `WalkedEntry` (its `FileRecord` and device) per entry, `.gitignore`-style excludes through igittigitt, never following a symlink or junction below a root, and listing a directory only while its path still names the directory it recorded (`DirectoryChangedError` otherwise)
   - `content.py`  -  The content reader: hash, executable type and kept text of one regular file, read once in chunks, stored only when the open file is the walked entry (same device and inode, `FileReplacedError` otherwise) and its size and mtime match the walk before and after the read (`FileChangedError` otherwise); its text holds at most the walked size, and `ContentReader` gives a read up after the chunk in progress once the run stops (`ReadStoppedError`)
+- `src/sysdelta/adapters/procmon/`  -  Readers of Process Monitor logs:
+  - `__init__.py`  -  Package marker
+  - `pml.py`  -  `open_pml`: a PML log as a `LogSource`, read one event at a time; every offset, size and count from the file is checked before it is used
+  - `pml_layout.py`  -  The layout of a PML: its numbers and texts, the limits, and the decoding of one event
 - `src/sysdelta/adapters/registry/`  -  Registry adapters, on top of lib_registry:
   - `__init__.py`  -  Package marker
   - `reading.py`  -  `open_registry`: the hives a request names, one root each, and the warnings about them
@@ -113,6 +117,7 @@ moves or removes a module, a CLI option or a public name.
 - `tests/isolated_cli.py`  -  Runs the real CLI in a subprocess without the developer's configuration or `LOG_*` variables
 - `tests/fs_walk_helpers.py`  -  Helpers of the walker tests: describe a `tmp_path` root and walk it
 - `tests/hive_builder.py`  -  Writes small registry hive files byte by byte
+- `tests/pml_writer.py`  -  Writes small Process Monitor logs, as PML and as CSV, from one description of the events
 - `tests/registry_factory.py`  -  Builds snapshots with registry roots through the production writer
 - `tests/snapshot_fakes.py`  -  Fakes behind the ports of `take_snapshot` that record what it does with them
 - `tests/snapshot_factory.py`  -  Builds `.sdsnap` files with exactly the records a test states, through the production writer
@@ -204,6 +209,7 @@ moves or removes a module, a CLI option or a public name.
 | `adapters/config/`  | Adapters    | Configuration loading, deployment, display, engine settings            |
 | `adapters/logging/` | Adapters    | lib_log_rich initialization                                            |
 | `adapters/fs/`      | Adapters    | Root description, directory walk, file content (hash, type, text)      |
+| `adapters/procmon/` | Adapters    | Process Monitor logs, read one event at a time                         |
 | `adapters/store/`   | Adapters    | SQLite snapshot and diff stores, the store view, CSV/JSON Lines export |
 | `adapters/cli/`     | Adapters    | Click CLI framework integration                                        |
 | `adapters/memory/`  | Adapters    | In-memory implementations for testing                                  |

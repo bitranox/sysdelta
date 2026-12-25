@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from lib_layered_config import Config
 
     from ..domain.enums import DeployTarget, ExportFormat, OutputFormat, SourceKind, StoreKind
+    from ..domain.procmon import LogEvent, ProcessSeen
     from ..domain.records import FileRecord, OwnEntry, RootInfo, SnapshotMeta
     from ..domain.registry import RegistryItem
     from .models import (
@@ -306,6 +307,35 @@ class CheckLoggingConfig(Protocol):
     def __call__(self, config: Config) -> None: ...
 
 
+class LogSource(Protocol):
+    """An open Process Monitor log, read one event at a time.
+
+    ``host`` is the name of the computer the log was recorded on, None when the log does not say;
+    ``first_time_ns`` is the time of the first event in nanoseconds since 1970, None when no event
+    has one. ``items`` yields the file and registry events in the order of the log, and each process
+    once, before its first event; it raises ``LogFormatError`` for a log damaged in more than one
+    event and ``StoreAccessError`` when the file cannot be read to the end. ``read`` counts the events
+    ``items`` came by so far, whatever their class, ``damaged`` those of them that could not be decoded
+    and were left out; both start again with a new call of ``items``. ``close`` may be called twice.
+    """
+
+    @property
+    def host(self) -> str | None: ...
+
+    @property
+    def first_time_ns(self) -> int | None: ...
+
+    @property
+    def read(self) -> int: ...
+
+    @property
+    def damaged(self) -> int: ...
+
+    def items(self) -> Iterator[ProcessSeen | LogEvent]: ...
+
+    def close(self) -> None: ...
+
+
 __all__ = [
     "WALK_REPORT_KEYWORDS",
     "CheckLoggingConfig",
@@ -320,6 +350,7 @@ __all__ = [
     "InitLogging",
     "IsInsideRoot",
     "ListSystemRoots",
+    "LogSource",
     "MakeReadContent",
     "OpenRegistry",
     "OpenStore",

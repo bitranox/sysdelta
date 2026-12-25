@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, NamedTuple
 
 from .enums import ChangeEffect
 
@@ -362,6 +362,22 @@ class LogProcess:
     started: str = ""
 
 
+class ProcessSeen(NamedTuple):
+    """A process and the number the events of its log name it by.
+
+    Attributes:
+        number: The number, unique within the log.
+        process: The process.
+
+    Example:
+        >>> ProcessSeen(3, LogProcess(name="app.exe", pid=100)).number
+        3
+    """
+
+    number: int
+    process: LogProcess
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class EventDetail:
     """The details of an event that decide what it changed; what the log does not say is None or False.
@@ -657,6 +673,7 @@ __all__ = [
     "EventDetail",
     "LogEvent",
     "LogProcess",
+    "ProcessSeen",
     "control_name",
     "effects_of",
     "is_advanced_output",

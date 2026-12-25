@@ -42,14 +42,15 @@ class SchemaVersionError(StoreFormatError):
 
 
 class StoreAccessError(SysdeltaError):
-    """A store or export file cannot be created, opened, read, written or put in place.
+    """A store, export or log file cannot be created, opened, read, written or put in place.
 
     ``__cause__`` holds what failed underneath: a ``sqlite3.Error`` from the database, an
     ``OSError`` from the filesystem (inspecting the output path, creating the partial file,
     renaming it into place, writing an export; a missing output directory gives
     ``FileNotFoundError``), or an ``OverflowError`` for an integer beyond 64 bits in a record.
     A refusal decided without a failing call has no cause: an output that is a directory or not a
-    regular file, an output that is the same file as a source, no free partial-file name, or a
+    regular file, a log that is not a regular file, an output that is the same file as a source,
+    no free partial-file name, or a
     snapshot writer used after it was closed or with a root it never added.
     """
 
@@ -66,9 +67,17 @@ class RegistrySourceError(SysdeltaError):
     """The registry source a snapshot was asked for cannot be read: not Windows, no hive file, not enough rights."""
 
 
+class LogFormatError(SysdeltaError):
+    """A Process Monitor log is damaged, or is none, or was saved in a form that is not read.
+
+    The message names the file and says what to do.
+    """
+
+
 __all__ = [
     "ConfigurationError",
     "DuplicateRootLabelError",
+    "LogFormatError",
     "OutputExistsError",
     "RegistrySourceError",
     "RootMismatchError",

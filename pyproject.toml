@@ -88,6 +88,8 @@ dev = [
   # No free-threaded build; the tests read TOML with tomllib from 3.11 and need rtoml only on 3.10.
   "rtoml>=0.14.0; python_version < \"3.14\"",
   "httpx2>=2.18.1",
+  # The second reader tests/test_procmon_pml.py checks ours against.
+  "procmon-parser>=0.4.0",
   # Transitive CVE pins: each raises the floor of a package another dependency pulls in.
   "click>=8.5.1",                # CVE-2026-7246
   "jaraco-context>=6.1.2",       # CVE-2025-23949
