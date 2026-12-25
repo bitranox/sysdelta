@@ -391,13 +391,89 @@ class OwnRole(StrEnum):
     FOLDER = "folder"
 
 
+class SubjectKind(StrEnum):
+    """What a Process Monitor event or a change is about.
+
+    Attributes:
+        FILE: A file or folder.
+        KEY: A registry key.
+        VALUE: A registry value; it can have the same path as a key.
+
+    Example:
+        >>> SubjectKind("key") is SubjectKind.KEY
+        True
+    """
+
+    FILE = "file"
+    KEY = "key"
+    VALUE = "value"
+
+
+class ChangeEffect(StrEnum):
+    """What a Process Monitor event did to its file, key or value.
+
+    Attributes:
+        CREATE: It was created.
+        WRITE: Its content was written.
+        METADATA: Its times, attributes or other data beside the content were set.
+        SECURITY: Its owner or access list was set.
+        DELETE: It was deleted.
+        RENAME: It got another name.
+        LINK: The file got one more name.
+        HIVE: A hive was loaded or unloaded at the key.
+        CHILD: Something directly inside the folder or key was made, removed or set.
+        WRITE_BACK: System wrote it later, for a program the event does not name.
+        POSSIBLE: The file was mapped for writing, so the program could have written it.
+        READ: It was opened, read or queried; nothing changed.
+        FAILED: The attempt failed.
+
+    Example:
+        >>> ChangeEffect.WRITE_BACK.value
+        'write_back'
+    """
+
+    CREATE = "create"
+    WRITE = "write"
+    METADATA = "metadata"
+    SECURITY = "security"
+    DELETE = "delete"
+    RENAME = "rename"
+    LINK = "link"
+    HIVE = "hive"
+    CHILD = "child"
+    WRITE_BACK = "write_back"
+    POSSIBLE = "possible"
+    READ = "read"
+    FAILED = "failed"
+
+
+class Explained(StrEnum):
+    """Whether a Process Monitor log explains a change.
+
+    Attributes:
+        YES: A program that made the change is known.
+        POSSIBLE: A program that could have made it is known.
+        NO: The log names no program for it.
+
+    Example:
+        >>> [member.value for member in Explained]
+        ['yes', 'possible', 'no']
+    """
+
+    YES = "yes"
+    POSSIBLE = "possible"
+    NO = "no"
+
+
 __all__ = [
     "Capability",
+    "ChangeEffect",
     "DeployTarget",
     "DiffCategory",
     "EntryKind",
     "EntrySetOption",
     "ExeType",
+    "Explained",
     "ExportFormat",
     "HashAlgorithm",
     "HashOption",
@@ -409,4 +485,5 @@ __all__ = [
     "RegistryEntryKind",
     "SourceKind",
     "StoreKind",
+    "SubjectKind",
 ]

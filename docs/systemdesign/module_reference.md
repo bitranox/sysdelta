@@ -11,7 +11,7 @@ moves or removes a module, a CLI option or a public name.
 
 ### Domain Layer
 - `src/sysdelta/domain/behaviors.py`  -  Pure domain functions (greeting)
-- `src/sysdelta/domain/enums.py`  -  Type-safe enums (OutputFormat, DeployTarget) and the snapshot vocabulary (EntryKind, HashAlgorithm, HashState, SourceKind, Capability, ExeType, DiffCategory, IncludeGroup, ExportFormat, StoreKind, RegistryEntryKind, NoticeCode)
+- `src/sysdelta/domain/enums.py`  -  Type-safe enums (OutputFormat, DeployTarget) and the snapshot vocabulary (EntryKind, HashAlgorithm, HashState, SourceKind, Capability, ExeType, DiffCategory, IncludeGroup, ExportFormat, StoreKind, RegistryEntryKind, NoticeCode, SubjectKind, ChangeEffect, Explained)
 - `src/sysdelta/domain/errors.py`  -  Domain exceptions: ConfigurationError, and the SysdeltaError family (OutputExistsError, StoreFormatError, SchemaVersionError, StoreAccessError, RootMismatchError, DuplicateRootLabelError, RegistrySourceError)
 - `src/sysdelta/domain/records.py`  -  Immutable snapshot records: FileRecord (one entry), RootInfo, SnapshotOptions, SnapshotMeta
 - `src/sysdelta/domain/paths.py`  -  String-only path rules: match keys, absolute keys, root labels, display paths, sizes, `LABEL=PATH` arguments, `safe_text` and `printable`
@@ -24,6 +24,8 @@ moves or removes a module, a CLI option or a public name.
   time (BAM) of a program either snapshot names in `self_programs`. `diff` gives such a value the category
   `self` when both snapshots read the running registry of one host and the value is new or `modified`
 - `src/sysdelta/domain/registry_changes.py`  -  Pairs the ordered keys and values of one hive in two snapshots
+- `src/sysdelta/domain/procmon.py`  -  Process Monitor events and processes (LogEvent, EventDetail, LogProcess), the names of the operations, and what each event changes (`effects_of`)
+- `src/sysdelta/domain/procmon_paths.py`  -  The key under which a path of a Process Monitor log and a change of a diff (ChangeRow) meet, and the rules for such keys
 - `src/sysdelta/domain/classify.py`  -  Diff classification of one entry pair, the self rule and the summary counts
 
 ### Application Layer

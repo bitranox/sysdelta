@@ -167,8 +167,13 @@ def full_key_path(label: str, path: str) -> str:
     return f"{label}\\{path}" if path else label
 
 
-def _upper(text: str) -> str:
-    """Return *text* in upper case, one letter for one letter, as Windows compares names."""
+def windows_upper(text: str) -> str:
+    """Return *text* in upper case, one letter for one letter, as Windows compares names.
+
+    Example:
+        >>> windows_upper("Run"), windows_upper(chr(0xDF)) == chr(0xDF)
+        ('RUN', True)
+    """
     if text.isascii():
         return text.upper()
     return "".join(upper if len(upper := char.upper()) == 1 else char for char in text)
@@ -181,7 +186,7 @@ def registry_match_key(text: str) -> str:
         >>> registry_match_key("Vendor\\App") == registry_match_key("VENDOR\\app")
         True
     """
-    return _upper(text).replace("\\", MATCH_SEPARATOR)
+    return windows_upper(text).replace("\\", MATCH_SEPARATOR)
 
 
 def type_name(reg_type: int) -> str:
@@ -380,4 +385,5 @@ __all__ = [
     "registry_match_key",
     "safe_name",
     "type_name",
+    "windows_upper",
 ]
