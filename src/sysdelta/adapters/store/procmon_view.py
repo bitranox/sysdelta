@@ -15,7 +15,7 @@ from contextlib import closing
 from functools import partial
 from typing import TYPE_CHECKING, Final, cast
 
-from ...application.models import PROCMON_COLUMNS
+from ...application.models import PROCMON_COLUMNS, CauseRow, ProgramTotals
 from ...domain.enums import ChangeEffect, Explained, StoreKind
 from ...domain.errors import StoreFormatError
 from .change_cells import (
@@ -28,31 +28,41 @@ from .change_cells import (
     require_root,
     text_cell,
 )
-from .change_rows import ChangeFilter, ChangeView, selected_rows
+from .change_rows import ChangeFilter, ChangeView, selected_rows, visible_keys
 from .connection import schema_error
 from .procmon import PROCMON_SCHEMA_VERSION
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
+    from collections.abc import Generator, Iterator, Mapping
     from pathlib import Path
 
     from ...application.models import RowQuery
-    from ...application.ports import StoreView
-    from ...domain.enums import DiffCategory
+    from ...application.ports import ProcmonView
+    from ...domain.enums import DiffCategory, IncludeGroup
     from .change_rows import Row
 
 SELECT_CAUSES: Final = (
-    "SELECT changes.root, changes.path, changes.value_name, changes.category, changes.noise, changes.volatile, "
-    "changes.explained, processes.name AS process, processes.pid, processes.image_path, processes.user, "
-    "processes.command_line, causes.operation, causes.effect, causes.events, causes.first_time, causes.last_time, "
-    "causes.earlier, causes.via, causes.cause_id, causes.process_id, processes.process_id AS known_process_id, "
-    "roots.label AS root_label, roots.case_insensitive AS root_case_insensitive "
+    "SELECT changes.change_id, changes.root, changes.path, changes.value_name, changes.category, changes.noise, "
+    "changes.volatile, changes.explained, processes.name AS process, processes.pid, processes.image_path, "
+    "processes.user, processes.command_line, causes.operation, causes.effect, causes.events, "
+    "causes.first_time, causes.last_time, causes.earlier, causes.via, causes.cause_id, causes.process_id, "
+    "processes.process_id AS known_process_id, roots.label AS root_label, "
+    "roots.case_insensitive AS root_case_insensitive "
     "FROM changes LEFT JOIN roots ON roots.label = changes.root "
     "LEFT JOIN causes ON causes.change_id = changes.change_id "
     "LEFT JOIN processes ON processes.process_id = causes.process_id "
     "ORDER BY changes.change_id, causes.cause_id"
 )
 _COUNT_CAUSES: Final = "SELECT COUNT(*) AS causes FROM causes"
+#: ``{keys}`` stands for one ``(?, ?, ?)`` per category, noise and volatile that is visible.
+_SELECT_PROGRAMS: Final = (
+    "SELECT causes.process_id, COUNT(DISTINCT causes.change_id) AS changes, SUM(causes.events) AS events, "
+    "MAX(typeof(causes.events) <> 'integer') AS not_counted "
+    "FROM causes JOIN changes ON changes.change_id = causes.change_id "
+    "WHERE changes.explained <> 'no' AND (changes.category, changes.noise, changes.volatile) IN (VALUES {keys}) "
+    "GROUP BY causes.process_id ORDER BY changes DESC, events DESC, causes.process_id"
+)
+_SELECT_PROGRAM: Final = "SELECT name, pid FROM processes WHERE process_id = ?"
 
 
 class _ResultFilter:
@@ -133,8 +143,8 @@ def _refuse_lost_causes(connection: sqlite3.Connection, path: Path, *, seen: int
         raise StoreFormatError(f"{path}: invalid change row: {lost} of the causes belong to no change")
 
 
-def _result_rows(connection: sqlite3.Connection, path: Path, query: RowQuery) -> Generator[Row]:
-    """The rows of the open result *path* that *query* keeps."""
+def _result_causes(connection: sqlite3.Connection, path: Path, query: RowQuery) -> Generator[CauseRow]:
+    """The rows of the open result *path* that *query* keeps, each with the numbers it goes by."""
     keep = _ResultFilter(query)
     causes = 0
     with closing(selected_rows(connection, SELECT_CAUSES, path)) as changes:
@@ -144,11 +154,63 @@ def _result_rows(connection: sqlite3.Connection, path: Path, query: RowQuery) ->
             folded = flag_cell(stored["root_case_insensitive"], "case_insensitive", path)
             causes += stored["cause_id"] is not None
             if keep.keeps(row, category, case_insensitive=folded == 1):
-                yield row
+                # change_id is the table's rowid and process_id was found in one, so both are integers.
+                yield CauseRow(change_id=stored["change_id"], process_id=stored["known_process_id"], row=row)
     _refuse_lost_causes(connection, path, seen=causes)
 
 
-def open_result(connection: sqlite3.Connection, path: Path, user_version: int) -> StoreView:
+def _result_rows(connection: sqlite3.Connection, path: Path, query: RowQuery) -> Generator[Mapping[str, object]]:
+    with closing(_result_causes(connection, path, query)) as causes:
+        for cause in causes:
+            yield cause.row
+
+
+def _program_totals(
+    connection: sqlite3.Connection, path: Path, include: frozenset[IncludeGroup]
+) -> Generator[ProgramTotals]:
+    """What each program did to the changes visible under *include*, the busiest first.
+
+    SQLite may sort in a file of the temp folder, so the sorted rows hold numbers only; a name is read after.
+    """
+    visible = sorted(visible_keys(include))
+    sql = _SELECT_PROGRAMS.format(keys=", ".join(["(?, ?, ?)"] * len(visible)))
+    parameters = [cell for category, noise, volatile in visible for cell in (category.value, noise, volatile)]
+    with closing(selected_rows(connection, sql, path, parameters)) as programs:
+        for stored in programs:
+            if stored["not_counted"]:
+                raise StoreFormatError(f"{path}: invalid change row: events is not an integer")
+            name, pid = _program(connection, path, stored["process_id"])
+            yield ProgramTotals(name=name, pid=pid, changes=stored["changes"], events=stored["events"])
+
+
+def _program(connection: sqlite3.Connection, path: Path, number: int) -> tuple[str, int | None]:
+    """The name and the process id of program *number*."""
+    with closing(selected_rows(connection, _SELECT_PROGRAM, path, (number,))) as found:
+        program = next(found, None)
+    if program is None:
+        raise StoreFormatError(f"{path}: invalid change row: process {number!r} has no processes row")
+    return text_cell(program["name"], "name", path), optional_int_cell(program["pid"], "pid", path)
+
+
+class _ResultView(ChangeView):
+    """The :class:`~sysdelta.application.ports.ProcmonView` of an open result file."""
+
+    def __init__(self, connection: sqlite3.Connection, path: Path) -> None:
+        super().__init__(StoreKind.PROCMON, connection, partial(_result_rows, connection, path))
+        self._path = path
+
+    def causes(self, query: RowQuery) -> Iterator[CauseRow]:
+        stream = _result_causes(self._connection, self._path, query)
+        self.end_on_close(stream)
+        return stream
+
+    def programs(self, include: frozenset[IncludeGroup]) -> Iterator[ProgramTotals]:
+        stream = _program_totals(self._connection, self._path, include)
+        self.end_on_close(stream)
+        return stream
+
+
+def open_result(connection: sqlite3.Connection, path: Path, user_version: int) -> ProcmonView:
     """Return the view of the result file *path*, already open as *connection*.
 
     Args:
@@ -169,7 +231,7 @@ def open_result(connection: sqlite3.Connection, path: Path, user_version: int) -
             redo="run sysdelta procmon again",
         )
     connection.row_factory = sqlite3.Row
-    return ChangeView(StoreKind.PROCMON, connection, partial(_result_rows, connection, path))
+    return _ResultView(connection, path)
 
 
 __all__ = ["SELECT_CAUSES", "open_result"]

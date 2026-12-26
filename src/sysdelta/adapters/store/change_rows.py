@@ -22,7 +22,7 @@ from ...domain.enums import DiffCategory
 from .connection import fetched_rows, store_error
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Iterator, Mapping
+    from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
     from pathlib import Path
 
     from ...application.models import RowQuery
@@ -53,7 +53,7 @@ class PathMatcher:
         return fnmatch.fnmatchcase(_normalised(path, case_insensitive=case_insensitive), glob)
 
 
-def _visible_keys(include: frozenset[IncludeGroup]) -> frozenset[_TallyKey]:
+def visible_keys(include: frozenset[IncludeGroup]) -> frozenset[_TallyKey]:
     """Every ``(category, noise, volatile)`` that ``summarise`` counts as visible under *include*.
 
     Asking ``summarise`` itself, once per key, keeps one definition of visibility.
@@ -67,7 +67,7 @@ class ChangeFilter:
 
     def __init__(self, query: RowQuery) -> None:
         self._all = query.all_rows
-        self._visible = _visible_keys(query.include)
+        self._visible = visible_keys(query.include)
         self._categories = query.categories
         self._matcher = PathMatcher(query.path_glob)
 
@@ -82,7 +82,9 @@ class ChangeFilter:
         return self._matcher.matches(cast("str", row["path"]), case_insensitive=case_insensitive)
 
 
-def selected_rows(connection: sqlite3.Connection, sql: str, path: Path) -> Generator[sqlite3.Row]:
+def selected_rows(
+    connection: sqlite3.Connection, sql: str, path: Path, parameters: Sequence[str | int] = ()
+) -> Generator[sqlite3.Row]:
     """Run *sql* on the store *path* and yield its rows one at a time; closing the generator closes the cursor.
 
     Raises:
@@ -90,7 +92,7 @@ def selected_rows(connection: sqlite3.Connection, sql: str, path: Path) -> Gener
         StoreAccessError: A row could not be read.
     """
     try:
-        cursor = connection.execute(sql)
+        cursor = connection.execute(sql, parameters)
     except sqlite3.Error as exc:
         raise store_error(exc, path) from exc
     try:
@@ -109,12 +111,15 @@ class ChangeView:
     """
 
     def __init__(
-        self, kind: StoreKind, connection: sqlite3.Connection, read: Callable[[RowQuery], Generator[Row]]
+        self,
+        kind: StoreKind,
+        connection: sqlite3.Connection,
+        read: Callable[[RowQuery], Generator[Mapping[str, object]]],
     ) -> None:
         self._kind = kind
         self._connection = connection
         self._read = read
-        self._streams: list[Generator[Row]] = []
+        self._streams: list[Generator[object]] = []
 
     @property
     def kind(self) -> StoreKind:
@@ -122,8 +127,12 @@ class ChangeView:
 
     def rows(self, query: RowQuery) -> Iterator[Mapping[str, object]]:
         stream = self._read(query)
-        self._streams.append(stream)
+        self.end_on_close(stream)
         return stream
+
+    def end_on_close(self, stream: Generator[object]) -> None:
+        """Have :meth:`close` end *stream*, so that no cursor of it stays open."""
+        self._streams.append(stream)
 
     def close(self) -> None:
         for stream in self._streams:
@@ -132,4 +141,4 @@ class ChangeView:
         self._connection.close()
 
 
-__all__ = ["ChangeFilter", "ChangeView", "PathMatcher", "Row", "selected_rows"]
+__all__ = ["ChangeFilter", "ChangeView", "PathMatcher", "Row", "selected_rows", "visible_keys"]

@@ -658,6 +658,40 @@ class ProcmonResult:
     notices: tuple[Notice, ...]
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CauseRow:
+    """One row of a result of ``procmon`` with the numbers its change and its program go by.
+
+    Two changes, or two programs, can read the same in every column; their numbers differ.
+
+    Attributes:
+        change_id: The number of the change; its rows follow each other.
+        process_id: The number of the program; None when none is known.
+        row: The row, keyed by ``PROCMON_COLUMNS``.
+    """
+
+    change_id: int
+    process_id: int | None
+    row: Mapping[str, object]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ProgramTotals:
+    """What one program did to the visible changes that it explains, or possibly explains.
+
+    Attributes:
+        name: The name of the program.
+        pid: Its process id; None when the log does not hold it.
+        changes: How many of the changes it had a part in.
+        events: How many of its events were listed with them.
+    """
+
+    name: str
+    pid: int | None
+    changes: int
+    events: int
+
+
 __all__ = [
     "DIFF_COLUMNS",
     "KEEP_REGISTRY_DATA_MAX_BYTES",
@@ -665,6 +699,7 @@ __all__ = [
     "PROCMON_COLUMNS",
     "SNAPSHOT_COLUMNS",
     "Act",
+    "CauseRow",
     "ContentPlan",
     "DiffRequest",
     "DiffResult",
@@ -677,6 +712,7 @@ __all__ = [
     "ProcmonHead",
     "ProcmonRequest",
     "ProcmonResult",
+    "ProgramTotals",
     "RegistryRequest",
     "RootCounts",
     "RootRequest",

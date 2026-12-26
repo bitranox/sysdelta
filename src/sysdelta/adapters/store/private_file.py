@@ -1,4 +1,4 @@
-"""Creating a file on Windows that only its user, administrators and the system can open.
+"""Files and folders on Windows that only their user, administrators and the system can open.
 
 The mode of ``os.open`` says nothing about readers there: a new file takes the rights of its folder,
 and in a folder such as ``C:\\temp`` every local user can read it.
@@ -9,9 +9,11 @@ from __future__ import annotations
 import ctypes
 import os
 import sys
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Final
 
 if TYPE_CHECKING:
+    from collections.abc import Generator
     from pathlib import Path
 
 _TOKEN_QUERY: Final = 0x8
@@ -24,6 +26,10 @@ _INVALID_HANDLE: Final = ctypes.c_void_p(-1).value
 #: Protected, so nothing is inherited: full access for the system, administrators and the owner, and for
 #: the user by name, because administrators as a group own what an elevated process creates.
 _RIGHTS: Final = "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;OW)(A;;FA;;;{user})"
+#: The same for a folder, passed on to what is created in it.
+_FOLDER_RIGHTS: Final = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)(A;OICI;FA;;;{user})"
+#: DACL_SECURITY_INFORMATION and PROTECTED_DACL_SECURITY_INFORMATION: replace the list, inherit nothing.
+_PROTECTED_ACCESS_LIST: Final = 0x4 | 0x80000000
 
 
 class _SecurityAttributes(ctypes.Structure):
@@ -78,6 +84,33 @@ def _current_user_sid() -> str:
         kernel32.LocalFree(text)
 
 
+@contextmanager
+def _descriptor(template: str) -> Generator[ctypes.c_void_p]:
+    """The security descriptor of the rights *template*, with the user of this process as ``{user}``."""
+    rights = template.format(user=_current_user_sid())
+    if sys.platform != "win32":
+        msg = "only Windows has security descriptors"
+        raise OSError(msg)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+        ctypes.c_wchar_p,
+        ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_void_p,
+    ]
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    descriptor = ctypes.c_void_p()
+    if not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        rights, _SDDL_REVISION_1, ctypes.byref(descriptor), None
+    ):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        yield descriptor
+    finally:
+        kernel32.LocalFree(descriptor)
+
+
 def create_private_file(path: Path) -> None:
     """Create the empty file *path*, private from its first moment; fail if anything is already there.
 
@@ -90,35 +123,21 @@ def create_private_file(path: Path) -> None:
         FileExistsError: An entry has that name.
         OSError: The file cannot be created, or this is not Windows.
     """
-    rights = _RIGHTS.format(user=_current_user_sid())
-    if sys.platform != "win32":
-        return
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
-    advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
-        ctypes.c_wchar_p,
-        ctypes.c_uint32,
-        ctypes.POINTER(ctypes.c_void_p),
-        ctypes.c_void_p,
-    ]
-    kernel32.CreateFileW.argtypes = [
-        ctypes.c_wchar_p,
-        ctypes.c_uint32,
-        ctypes.c_uint32,
-        ctypes.POINTER(_SecurityAttributes),
-        ctypes.c_uint32,
-        ctypes.c_uint32,
-        ctypes.c_void_p,
-    ]
-    kernel32.CreateFileW.restype = ctypes.c_void_p
-    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
-    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
-    descriptor = ctypes.c_void_p()
-    if not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
-        rights, _SDDL_REVISION_1, ctypes.byref(descriptor), None
-    ):
-        raise ctypes.WinError(ctypes.get_last_error())
-    try:
+    with _descriptor(_RIGHTS) as descriptor:
+        if sys.platform != "win32":
+            return
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateFileW.argtypes = [
+            ctypes.c_wchar_p,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.POINTER(_SecurityAttributes),
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.c_void_p,
+        ]
+        kernel32.CreateFileW.restype = ctypes.c_void_p
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
         attributes = _SecurityAttributes(
             length=ctypes.sizeof(_SecurityAttributes), descriptor=descriptor, inherit_handle=0
         )
@@ -129,8 +148,24 @@ def create_private_file(path: Path) -> None:
             # WinError picks the class by the code: ERROR_FILE_EXISTS becomes FileExistsError.
             raise ctypes.WinError(ctypes.get_last_error())
         kernel32.CloseHandle(handle)
-    finally:
-        kernel32.LocalFree(descriptor)
 
 
-__all__ = ["create_private_file"]
+def restrict_folder(path: Path) -> None:
+    """Close the folder *path* to everybody but its user, administrators and the system.
+
+    Args:
+        path: Absolute path of the folder, which must not be a link.
+
+    Raises:
+        OSError: Its access list cannot be changed, or this is not Windows.
+    """
+    with _descriptor(_FOLDER_RIGHTS) as descriptor:
+        if sys.platform != "win32":
+            return
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        advapi32.SetFileSecurityW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_void_p]
+        if not advapi32.SetFileSecurityW(os.fspath(path), _PROTECTED_ACCESS_LIST, descriptor):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+
+__all__ = ["create_private_file", "restrict_folder"]

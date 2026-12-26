@@ -390,7 +390,7 @@ A_LINES = [
 B_LINE = r"modified C:\work\b.txt <- not explained"
 NOISY_LINE = r"metadata C:\work\noisy.txt <- not explained"
 CACHED_LINE = r"added C:\work\cache\c.txt <- app.exe (100) CreateFile x1 [create]"
-D_LINE = r"deleted C:\work\d.txt <- indexer.exe (200) ReadFile x2 [read]"
+D_LINE = r"deleted C:\work\d.txt <- not explained; seen: indexer.exe (200) ReadFile x2 [read]"
 VALUE_LINE = r"silent HKU\.DEFAULT\App (Default) <- app.exe (100) RegSetValue x1 [write]"
 OWN_LINE = r"self C:\work\before.sdsnap <- not explained"
 

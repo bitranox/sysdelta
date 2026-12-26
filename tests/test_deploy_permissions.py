@@ -80,6 +80,8 @@ def inject_deploy_with_permission_capture(
             open_store=prod.open_store,
             export_store=prod.export_store,
             explain_changes=prod.explain_changes,
+            open_procmon_result=prod.open_procmon_result,
+            scratch_output=prod.scratch_output,
             list_system_roots=prod.list_system_roots,
         )
         return lambda: test_services

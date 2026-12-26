@@ -25,6 +25,7 @@ from .commands import (
     cli_hello,
     cli_info,
     cli_logdemo,
+    cli_procmon,
     cli_show,
     cli_snap,
 )
@@ -59,6 +60,7 @@ __all__ = [
     "cli_hello",
     "cli_info",
     "cli_logdemo",
+    "cli_procmon",
     "cli_show",
     "cli_snap",
     # Entry point

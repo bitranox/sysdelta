@@ -21,13 +21,14 @@ if TYPE_CHECKING:
 
     from lib_layered_config import Config
 
-    from ..domain.enums import DeployTarget, Explained, ExportFormat, OutputFormat, SourceKind, StoreKind
+    from ..domain.enums import DeployTarget, Explained, ExportFormat, IncludeGroup, OutputFormat, SourceKind, StoreKind
     from ..domain.procmon import LogEvent, LogProcess, ProcessSeen
     from ..domain.procmon_paths import ChangeRow, RowSubject
     from ..domain.records import FileRecord, OwnEntry, RootInfo, SnapshotMeta
     from ..domain.registry import RegistryItem
     from .models import (
         Act,
+        CauseRow,
         ContentPlan,
         DiffRequest,
         DiffResult,
@@ -37,6 +38,7 @@ if TYPE_CHECKING:
         ProcmonHead,
         ProcmonRequest,
         ProcmonResult,
+        ProgramTotals,
         RegistryRequest,
         RootCounts,
         RowQuery,
@@ -234,6 +236,34 @@ class StoreView(Protocol):
     def rows(self, query: RowQuery) -> Iterator[Mapping[str, object]]: ...
 
     def close(self) -> None: ...
+
+
+class ProcmonView(StoreView, Protocol):
+    """Read access to one finished result of ``procmon``.
+
+    ``causes`` streams what ``rows`` does, with the numbers of the change and the program beside each row.
+    ``programs`` streams the programs behind the changes visible under *include*, the one with most changes
+    first; a change nobody explains counts for no program, whatever was seen at it.
+    """
+
+    def causes(self, query: RowQuery) -> Iterator[CauseRow]: ...
+
+    def programs(self, include: frozenset[IncludeGroup]) -> Iterator[ProgramTotals]: ...
+
+
+class OpenProcmonResult(Protocol):
+    """Open a result file as :class:`ProcmonView`; raises what :class:`OpenStore` does."""
+
+    def __call__(self, path: Path) -> ProcmonView: ...
+
+
+class ScratchOutput(Protocol):
+    """Give the path of a result file only this user can read; the file is deleted when the block ends.
+
+    Raises ``StoreAccessError`` when there is no place for it, or when the file could not be deleted.
+    """
+
+    def __call__(self) -> AbstractContextManager[Path]: ...
 
 
 class OpenStore(Protocol):
@@ -476,14 +506,17 @@ __all__ = [
     "MakeReadContent",
     "OpenChanges",
     "OpenLogs",
+    "OpenProcmonResult",
     "OpenRegistry",
     "OpenStore",
     "OpenTrace",
     "ProcmonSink",
+    "ProcmonView",
     "Progress",
     "ReadContent",
     "RegistryReading",
     "ReportingWalkFiles",
+    "ScratchOutput",
     "SnapshotSink",
     "StoreView",
     "TakeSnapshot",

@@ -7,7 +7,6 @@ Contents:
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 import lib_log_rich.runtime
@@ -15,7 +14,6 @@ import rich_click as click
 
 from sysdelta import __init__conf__
 from sysdelta.adapters.config.settings import DiffSettings, load_diff_settings
-from sysdelta.adapters.fs.roots import absolute_path
 from sysdelta.application.models import DiffRequest
 from sysdelta.domain.classify import summarise
 from sysdelta.domain.enums import DiffCategory, IncludeGroup
@@ -28,6 +26,7 @@ from ..constants import CLICK_CONTEXT_SETTINGS
 from ..context import get_cli_context
 from ..envelope import display_text, emit_failure, emit_success
 from ..exit_codes import ExitCode
+from ..input_path import input_path
 from ..output_path import output_path
 from ..typed_click import argument, option
 
@@ -55,14 +54,6 @@ def _load_settings(ctx: click.Context) -> DiffSettings:
         for line in str(exc).splitlines():
             safe_console.echo(f"Error: {display_text(line)}", err=True)
         ctx.exit(ExitCode.CONFIG_ERROR)
-
-
-def _input(name: str, value: str) -> Path:
-    """An input snapshot path made absolute; one that is not an existing file is a usage error."""
-    path = Path(absolute_path(value))
-    if not path.is_file():
-        raise click.UsageError(f"{name} {display_text(value)}: {display_text(str(path))} is not a file")
-    return path
 
 
 def include_groups(values: tuple[str, ...]) -> frozenset[IncludeGroup]:
@@ -186,8 +177,8 @@ def cli_diff(
     settings = _load_settings(ctx)
     services = get_cli_context(ctx).services
     request = DiffRequest(
-        old=_input("OLD", old),
-        new=_input("NEW", new),
+        old=input_path("OLD", old),
+        new=input_path("NEW", new),
         output=output_path(output),
         tool_version=__init__conf__.version,
         force=force,

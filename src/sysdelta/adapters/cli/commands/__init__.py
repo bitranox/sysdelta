@@ -11,6 +11,7 @@ Contents:
     * The diff command from :mod:`.diff`
     * The show command from :mod:`.show`
     * The export command from :mod:`.export`
+    * The procmon command from :mod:`.procmon`
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from .diff import cli_diff
 from .export import cli_export
 from .info import cli_fail, cli_hello, cli_info
 from .logging import cli_logdemo
+from .procmon import cli_procmon
 from .show import cli_show
 from .snap import cli_snap
 
@@ -33,6 +35,7 @@ __all__ = [
     "cli_hello",
     "cli_info",
     "cli_logdemo",
+    "cli_procmon",
     "cli_show",
     "cli_snap",
 ]

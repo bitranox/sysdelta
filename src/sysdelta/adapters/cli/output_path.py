@@ -1,4 +1,4 @@
-"""The ``-o/--output`` value of ``snap``, ``diff`` and ``export``, checked and made absolute.
+"""The ``-o/--output`` value of ``snap``, ``diff``, ``export`` and ``procmon``, checked and made absolute.
 
 Contents:
     * :func:`output_path` - the output file a command writes; an empty value is a usage error.

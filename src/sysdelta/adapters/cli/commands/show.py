@@ -14,20 +14,21 @@ from __future__ import annotations
 import logging
 from itertools import islice
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, NoReturn, assert_never, cast
+from typing import TYPE_CHECKING, NoReturn, assert_never, cast
 
 import lib_log_rich.runtime
 import rich_click as click
 
 from sysdelta.adapters.fs.roots import absolute_path
 from sysdelta.application.models import RowQuery
-from sysdelta.domain.enums import DiffCategory, StoreKind
+from sysdelta.domain.enums import DiffCategory, Explained, StoreKind
 from sysdelta.domain.errors import SysdeltaError
 
 from .. import safe_console
+from ..change_text import NOT_EXPLAINED, cell_text, place, seen_act
 from ..constants import CLICK_CONTEXT_SETTINGS
 from ..context import get_cli_context
-from ..envelope import display_text, emit_failure, emit_rows
+from ..envelope import emit_failure, emit_rows
 from ..exit_codes import ExitCode
 from ..typed_click import argument, option
 from .diff import INCLUDE_CHOICES, include_groups
@@ -43,20 +44,12 @@ logger = logging.getLogger(__name__)
 _COMMAND = "show"
 
 
-def _text(value: object) -> str:
-    return value if isinstance(value, str) else str(value)
-
-
-#: What Windows calls the value of a key that has no name.
-_DEFAULT_VALUE: Final = "(Default)"
-
-
 def _changed(value: object) -> list[str]:
     """The ``changed`` names of a diff row; a row from the view always holds a list of text."""
     if not isinstance(value, list):
         return []
     # The view decodes ``changed`` into a list of str.
-    return [_text(item) for item in cast("list[object]", value)]
+    return [cell_text(item) for item in cast("list[object]", value)]
 
 
 def _change(row: Mapping[str, object]) -> str:
@@ -64,38 +57,31 @@ def _change(row: Mapping[str, object]) -> str:
     text = ""
     changed = _changed(row["changed"])
     if changed:
-        text += f" [{display_text(','.join(changed))}]"
+        text += f" [{','.join(changed)}]"
     if row["old_rel_path"] is not None:
-        text += f" (was {display_text(_text(row['old_rel_path']))})"
+        text += f" (was {cell_text(row['old_rel_path'])})"
     return text
 
 
 def _cause(row: Mapping[str, object]) -> str:
-    """Who made the change of a row of a ``procmon`` result."""
+    """Who made the change of a row of a ``procmon`` result, or who was only seen at it."""
     if row["process"] is None:
-        return " <- not explained"
-    pid = "" if row["pid"] is None else f" ({row['pid']})"
-    did = f"{display_text(_text(row['operation']))} x{row['events']} [{display_text(_text(row['effect']))}]"
-    text = f" <- {display_text(_text(row['process']))}{pid} {did}"
-    if row["earlier"] == 1:
-        text += " earlier"
-    if row["via"] is not None:
-        text += f" via {display_text(_text(row['via']))}"
-    return text
+        return NOT_EXPLAINED
+    if row["explained"] == Explained.NO:
+        return f"{NOT_EXPLAINED}; seen: {seen_act(row)}"
+    return f" <- {seen_act(row)}"
 
 
 def _line(kind: StoreKind, row: Mapping[str, object]) -> str:
     """The human line of one row, every text of the file escaped for the terminal."""
-    path = display_text(_text(row["path"]))
-    if row["value_name"] is not None:
-        path += f" {display_text(_text(row['value_name']) or _DEFAULT_VALUE)}"
+    where = place(row)
     match kind:
         case StoreKind.SNAPSHOT:
-            return f"{display_text(_text(row['kind']))} {path}"
+            return f"{cell_text(row['kind'])} {where}"
         case StoreKind.DIFF:
-            return f"{display_text(_text(row['category']))} {path}{_change(row)}"
+            return f"{cell_text(row['category'])} {where}{_change(row)}"
         case StoreKind.PROCMON:
-            return f"{display_text(_text(row['category']))} {path}{_cause(row)}"
+            return f"{cell_text(row['category'])} {where}{_cause(row)}"
         case _:
             assert_never(kind)
 

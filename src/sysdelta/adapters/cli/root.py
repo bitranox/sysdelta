@@ -26,6 +26,7 @@ from .commands import (
     cli_hello,
     cli_info,
     cli_logdemo,
+    cli_procmon,
     cli_show,
     cli_snap,
 )
@@ -143,6 +144,7 @@ def _register_commands() -> None:
         cli_diff,
         cli_show,
         cli_export,
+        cli_procmon,
     ):
         cli.add_command(cmd)
 

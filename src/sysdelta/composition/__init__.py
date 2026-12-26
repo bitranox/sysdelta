@@ -30,6 +30,7 @@ from ..adapters.memory import (
     get_config_in_memory,
     get_default_config_path_in_memory,
     init_logging_in_memory,
+    scratch_output_in_temp,
 )
 from ..adapters.procmon.logs import open_logs
 from ..adapters.registry.reading import open_registry
@@ -37,8 +38,9 @@ from ..adapters.store.changes import open_changes
 from ..adapters.store.diff import diff_snapshots
 from ..adapters.store.export import export_store
 from ..adapters.store.procmon import open_trace, write_procmon
+from ..adapters.store.scratch import scratch_output
 from ..adapters.store.snapshot import create_snapshot
-from ..adapters.store.view import open_store
+from ..adapters.store.view import open_procmon_result, open_store
 from ..application.procmon import ProcmonPorts, explain_changes
 from ..application.snapshot import SnapshotPorts, take_snapshot
 
@@ -57,7 +59,9 @@ if TYPE_CHECKING:
         InitLogging,
         IsInsideRoot,
         ListSystemRoots,
+        OpenProcmonResult,
         OpenStore,
+        ScratchOutput,
         TakeSnapshot,
     )
 
@@ -65,6 +69,8 @@ if TYPE_CHECKING:
     _assert_is_inside_root: IsInsideRoot = is_inside_root
     _assert_diff_snapshots: DiffSnapshots = diff_snapshots
     _assert_open_store: OpenStore = open_store
+    _assert_open_procmon_result: OpenProcmonResult = open_procmon_result
+    _assert_scratch_output: ScratchOutput = scratch_output
     _assert_export_store: ExportStore = export_store
     _assert_get_config: GetConfig = get_config
     _assert_get_default_config_path: GetDefaultConfigPath = get_default_config_path
@@ -90,6 +96,8 @@ class AppServices:
     open_store: OpenStore
     export_store: ExportStore
     explain_changes: ExplainChanges
+    open_procmon_result: OpenProcmonResult
+    scratch_output: ScratchOutput
 
 
 def _snapshot_use_case() -> TakeSnapshot:
@@ -137,6 +145,8 @@ def build_production() -> AppServices:
         open_store=open_store,
         export_store=export_store,
         explain_changes=_procmon_use_case(),
+        open_procmon_result=open_procmon_result,
+        scratch_output=scratch_output,
     )
 
 
@@ -159,6 +169,8 @@ def build_testing() -> AppServices:
         open_store=open_store,
         export_store=export_store,
         explain_changes=_procmon_use_case(),
+        open_procmon_result=open_procmon_result,
+        scratch_output=scratch_output_in_temp,
     )
 
 

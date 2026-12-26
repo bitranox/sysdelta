@@ -48,7 +48,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from ...application.models import RowQuery, StoredRoot
-    from ...application.ports import StoreView
+    from ...application.ports import ProcmonView, StoreView
     from ...domain.enums import DiffCategory
     from ...domain.records import FileRecord, RootInfo
     from ...domain.registry_changes import RegistryRow
@@ -257,4 +257,29 @@ def open_store(path: Path) -> StoreView:
         raise
 
 
-__all__ = ["open_store"]
+def open_procmon_result(path: Path) -> ProcmonView:
+    """Open the result of ``procmon`` at the absolute *path* read-only.
+
+    Args:
+        path: Absolute path of a ``.sdproc`` file; the name does not matter.
+
+    Returns:
+        The view; call ``close()`` when done.
+
+    Raises:
+        StoreFormatError: The file is not a SQLite database or not a result of ``procmon``.
+        SchemaVersionError: Its schema version is not supported.
+        StoreAccessError: The file cannot be opened or read.
+    """
+    connection = open_reader(path)
+    try:
+        application_id, user_version = read_identity(connection, path)
+        if application_id != PROCMON_APPLICATION_ID:
+            raise StoreFormatError(f"{path}: not a result of procmon")
+    except BaseException:
+        connection.close()
+        raise
+    return open_result(connection, path, user_version)
+
+
+__all__ = ["open_procmon_result", "open_store"]

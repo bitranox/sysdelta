@@ -15,10 +15,10 @@ from procmon_result import FIRST, INDEXER, LAST, Change, damage, write_result, w
 from rss_probe import run_and_measure
 
 from sysdelta.adapters.store.procmon_view import SELECT_CAUSES
-from sysdelta.adapters.store.view import open_store
-from sysdelta.application.models import PROCMON_COLUMNS, RowQuery
+from sysdelta.adapters.store.view import open_procmon_result, open_store
+from sysdelta.application.models import PROCMON_COLUMNS, ProgramTotals, RowQuery
 from sysdelta.domain.enums import DiffCategory, Explained, IncludeGroup, StoreKind
-from sysdelta.domain.errors import SchemaVersionError, StoreFormatError
+from sysdelta.domain.errors import SchemaVersionError, StoreFormatError, SysdeltaError
 from sysdelta.domain.procmon import LogProcess
 
 if TYPE_CHECKING:
@@ -109,6 +109,89 @@ def test_rows_come_by_change_then_by_cause(tmp_path: Path) -> None:
     path = write_result(tmp_path / "r.sdproc", changes)
 
     assert _named(path, RowQuery()) == [("first", "app.exe"), ("second", "indexer.exe"), ("second", "app.exe")]
+
+
+@pytest.mark.os_agnostic
+def test_each_row_comes_with_the_numbers_of_its_change_and_its_program(tmp_path: Path) -> None:
+    """Two programs, or two changes, can read the same; their numbers tell them apart."""
+    twins = {number: LogProcess(name="app.exe", pid=None) for number in (3, 8)}
+    changes = [
+        Change(number=5, path="C:\\work\\a", acts=[written_by(3), written_by(8)]),
+        Change(number=6, path="C:\\work\\a", explained=Explained.NO),
+    ]
+    path = write_result(tmp_path / "r.sdproc", changes, twins)
+
+    with closing(open_procmon_result(path)) as view:
+        causes = list(view.causes(RowQuery()))
+        rows = list(view.rows(RowQuery()))
+
+    assert [(cause.change_id, cause.process_id) for cause in causes] == [(5, 3), (5, 8), (6, None)]
+    assert [cause.row for cause in causes] == rows
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("include", "expected"),
+    [
+        (frozenset[IncludeGroup](), [("app.exe", 100, 2, 4), ("indexer.exe", 200, 1, 1)]),
+        (frozenset({VOLATILE}), [("app.exe", 100, 3, 5), ("indexer.exe", 200, 1, 1)]),
+        (EVERY_GROUP, [("app.exe", 100, 3, 5), ("indexer.exe", 200, 1, 1)]),
+    ],
+)
+def test_the_programs_count_what_they_did_to_the_visible_changes(
+    result: Path, include: frozenset[IncludeGroup], expected: list[tuple[str, int, int, int]]
+) -> None:
+    """What ``indexer.exe`` read of a change nobody explains is not a change it made."""
+    with closing(open_procmon_result(result)) as view:
+        assert list(view.programs(include)) == [
+            ProgramTotals(name=name, pid=pid, changes=changes, events=events) for name, pid, changes, events in expected
+        ]
+
+
+@pytest.mark.os_agnostic
+def test_the_programs_come_by_changes_then_events_then_number(tmp_path: Path) -> None:
+    """Program 4 did one change twice, which is one change; possible changes count."""
+    programs = {number: LogProcess(name="p", pid=number) for number in (1, 2, 3, 4)}
+    changes = [
+        Change(number=1, path="C:\\work\\a", acts=[written_by(4), written_by(4), written_by(1), written_by(2)]),
+        Change(number=2, path="C:\\work\\b", acts=[written_by(3)], explained=Explained.POSSIBLE),
+        Change(number=3, path="C:\\work\\c", acts=[written_by(3)]),
+    ]
+    path = write_result(tmp_path / "r.sdproc", changes, programs)
+
+    with closing(open_procmon_result(path)) as view:
+        listed = [(program.pid, program.changes, program.events) for program in view.programs(frozenset())]
+
+    assert listed == [(3, 2, 2), (4, 1, 2), (1, 1, 1), (2, 1, 1)]
+
+
+@pytest.mark.os_agnostic
+def test_only_a_result_opens_as_one(tmp_path: Path) -> None:
+    bench = Bench(tmp_path)
+    diff = bench.diff(Side(files=[entry("a.txt")]), Side(files=[entry("a.txt", "b", changed_at=2)]))
+
+    with pytest.raises(StoreFormatError, match="not a result of procmon"):
+        open_procmon_result(diff)
+
+    assert not is_open_here(diff)
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("statement", "named"),
+    [
+        ("DELETE FROM processes WHERE process_id = 2", "process 2"),
+        ("UPDATE processes SET name = X'07' WHERE process_id = 2", "name"),
+        ("UPDATE processes SET pid = 'x' WHERE process_id = 2", "pid"),
+        ("UPDATE causes SET events = 'x' WHERE process_id = 2", "events"),
+        ("UPDATE causes SET events = 9223372036854775807 WHERE process_id = 1", "integer overflow"),
+    ],
+)
+def test_a_damaged_program_is_refused(result: Path, statement: str, named: str) -> None:
+    damage(result, statement)
+
+    with closing(open_procmon_result(result)) as view, pytest.raises(SysdeltaError, match=named):
+        list(view.programs(EVERY_GROUP))
 
 
 A_BY_APP, A_BY_INDEXER, B = ("a.txt", "app.exe"), ("a.txt", "indexer.exe"), ("b.txt", None)

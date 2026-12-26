@@ -65,7 +65,7 @@ moves or removes a module, a CLI option or a public name.
   - `__init__.py`  -  Package marker
   - `connection.py`  -  The only place that opens SQLite: connection helpers, the URI a store is opened through (`sqlite_file_uri`: a UNC path gets an empty authority), error mapping (`store_error`), rows fetched one at a time, so a row generator closed after its connection raises nothing (`fetched_rows`), output preparation (`prepare_output`, returning the checked `PreparedOutput` the placement takes), the 0600 file mode, the partial-file lifecycle every writer shares (`write_via_partial`, `create_store`, `put_in_place` with its no-replace placement without `--force`, `discard_partial`) and the output-is-an-input refusal (`refuse_output_among`)
   - `snapshot.py`  -  The `.sdsnap` writer (`create_snapshot`) and reader (`open_snapshot`)
-  - `private_file.py`  -  Creates a file on Windows that only its user, administrators and the system can open
+  - `private_file.py`  -  Creates a file, and closes a folder, on Windows so that only its user, administrators and the system can open it
   - `registry_tables.py`  -  The registry tables of a snapshot: schema, writer and reader
   - `registry_cells.py`  -  What the listed columns hold for a registry key or value
   - `diff.py`  -  `diff_snapshots`: pairs two snapshots by root label and their entries by name (`domain/pairing.py`) and writes the `.sddiff` store
@@ -74,8 +74,9 @@ moves or removes a module, a CLI option or a public name.
   - `trace.py`  -  `TraceStore`: the working store that follows files, keys and values through the renames, links and deletions of a Process Monitor log and tells who did what to a change; a file on disk that is deleted afterwards
   - `procmon.py`  -  `write_procmon`: the `.sdproc` store, each change with the programs behind it; `open_trace`: the working store beside it, deleted when the block ends
   - `change_rows.py`  -  What the views of a list of changes share: which rows a `RowQuery` keeps (`ChangeFilter`, `PathMatcher`) and the open file behind them (`ChangeView`)
-  - `procmon_view.py`  -  `open_result`: the rows of a `.sdproc` file, one per change and cause, for `open_store`
-  - `view.py`  -  `open_store`: rows of a snapshot, a diff or a result of `procmon` as mappings of the pinned columns, filtered by a `RowQuery`
+  - `procmon_view.py`  -  `open_result`: the rows of a `.sdproc` file, one per change and cause, with the numbers of both, and the totals per program
+  - `scratch.py`  -  `scratch_output`: the path of a private result in the user's cache folder, deleted when the block ends; removes what killed runs left there more than a day ago
+  - `view.py`  -  `open_store`: rows of a snapshot, a diff or a result of `procmon` as mappings of the pinned columns, filtered by a `RowQuery`; `open_procmon_result`: a result of `procmon` only, as `ProcmonView`
   - `export.py`  -  `export_store`: every row of a store to CSV or JSON Lines
 - `src/sysdelta/adapters/logging/setup.py`  -  lib_log_rich initialization; takes only the `LOG_*` lines of a `.env`, and raises `InvalidLoggingConfigError` for a refused `[lib_log_rich]` value or `LOG_*` variable, after starting logging with lib_log_rich's own defaults at the bundled console level (`BUNDLED_CONSOLE_LEVEL`, WARNING, pinned to `90-logging.toml` by a test; and without the `LOG_*` variables only when one of them is refused); `check_logging_config` refuses another configuration's logging settings through lib_log_rich's `validate_config`, without touching the running runtime; `run_logdemo` runs lib_log_rich's demo and raises `InvalidLoggingConfigError` for a `LOG_*` variable the demo refuses
 - `src/sysdelta/adapters/cli/`  -  CLI adapter package:
@@ -87,7 +88,10 @@ moves or removes a module, a CLI option or a public name.
   - `config_load.py`  -  Configuration load for the CLI; records a load failure, `require_config` refuses with exit 78, `check_logging` checks the logging settings of a configuration reloaded by `config --profile`, refusing them as the root does
   - `root.py`  -  Root command group
   - `main.py`  -  Entry point
-  - `output_path.py`  -  `output_path`: the `-o/--output` value of `snap`, `diff` and `export` made absolute; an empty value is a usage error
+  - `input_path.py`  -  `input_path`: a file `diff` or `procmon` reads, made absolute; one that is not a file is a usage error
+  - `change_text.py`  -  How `show` and `procmon` write a change and what a program did to it, every text safe for a terminal
+  - `procmon_report.py`  -  The human report of `procmon`, written while the result is read, and the counts it shares with `--json`
+  - `output_path.py`  -  `output_path`: the `-o/--output` value of `snap`, `diff`, `export` and `procmon` made absolute; an empty value is a usage error
   - `running_programs.py`  -  The real paths of the Python programs this process consists of (Windows only)
   - `registry_options.py`  -  The registry options of `snap`, checked and turned into a `RegistryRequest`
   - `typed_click.py`  -  Strictly typed wrappers for rich_click's `option`, `argument`, `version_option` and `get_current_context`
@@ -96,6 +100,7 @@ moves or removes a module, a CLI option or a public name.
   - `commands/diff.py`  -  diff command (and the `--include` choices `show` shares)
   - `commands/show.py`  -  show command
   - `commands/export.py`  -  export command
+  - `commands/procmon.py`  -  procmon command
   - `commands/info.py`  -  info, hello, fail commands
   - `commands/config.py`  -  config, config-deploy, config-generate-examples commands
   - `commands/logging.py`  -  logdemo command
@@ -103,6 +108,7 @@ moves or removes a module, a CLI option or a public name.
 ### Adapters Layer (In-Memory / Testing)
 - `src/sysdelta/adapters/memory/__init__.py`  -  Public facade + Protocol conformance assertions
 - `src/sysdelta/adapters/memory/config.py`  -  In-memory config adapters
+- `src/sysdelta/adapters/memory/scratch.py`  -  The private result of `procmon` in a temporary folder, away from the user's cache folder
 - `src/sysdelta/adapters/memory/logging.py`  -  In-memory logging (a quiet lib_log_rich runtime for tests)
 
 ### Composition Layer
@@ -152,6 +158,7 @@ moves or removes a module, a CLI option or a public name.
 - `tests/test_cli_export.py`  -  `export` through the real CLI
 - `tests/test_cli_main_exit.py`  -  Exit codes and stderr through the real `main()` entry point
 - `tests/test_cli_overrides.py`  -  `--set` through the CLI
+- `tests/test_cli_procmon.py`  -  `procmon` through the real CLI: the report, the JSON document, the result file, what is left behind, hostile texts, the exit codes
 - `tests/test_cli_show.py`  -  `show` through the real CLI
 - `tests/test_cli_snap.py`  -  `snap` through the real CLI with the real filesystem and store adapters
 - `tests/test_cli_snap_registry.py`  -  The registry options of `snap` through the real CLI, on built hive files
@@ -209,6 +216,8 @@ moves or removes a module, a CLI option or a public name.
 - `tests/test_spec_test_names.py`  -  Every test the P1 plan names exists, or its replacement is named in "Departures from the P1 plan"
 - `tests/test_store_diff.py`  -  The `.sddiff` store: pinned schema and the diff rules, on snapshots built with exact records
 - `tests/test_store_procmon.py`  -  The `.sdproc` store: pinned schema, who may read it, damaged diffs, and the memory of a long log
+- `tests/scratch_env.py`  -  The environment and the place of a cache folder of a test's own
+- `tests/test_store_scratch.py`  -  The private file of `procmon`: where it lies, who may read it, that it is deleted, and which leftovers are
 - `tests/test_store_procmon_view.py`  -  The view of a `.sdproc` file: its columns, each filter, damaged files, and the memory of a large result
 - `tests/test_store_registry.py`  -  The registry tables of a snapshot store
 - `tests/test_store_snapshot.py`  -  The `.sdsnap` store: pinned schema, writer, reader and the output refusals
@@ -699,8 +708,9 @@ it was renamed so, or another one took its place. A line of a result is
 `<category> <path> <- <program> (<process id>) <operation> x<events> [<effect>]`, without
 ` (<process id>)` when the log does not give it, with ` earlier` when it was done to something that
 had the name before, and with ` via <old> -> <new>` or ` via <key>` when a move or a key led to the
-entry; or `<category> <path> <- not explained`. The last line counts the rows shown and the rows that
-pass the filters:
+entry; or `<category> <path> <- not explained`, followed by `; seen: ` and the same words about the
+program when the log shows only acts that cannot have made the change. The last line counts the rows
+shown and the rows that pass the filters:
 
 ```text
 modified /tmp/demo/data/a.txt [content_hash,ctime_ns,mtime_ns,size]
