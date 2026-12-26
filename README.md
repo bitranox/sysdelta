@@ -109,6 +109,13 @@ folder is `%LOCALAPPDATA%\sysdelta` on Windows, `~/Library/Caches/sysdelta` on m
 terminal ends the run, and it still deletes its file. A run that is killed cannot. The next run
 without `-o` removes such files once they are more than a day old.
 
+A log calls the registry of the user who ran Process Monitor `HKCU` and does not say who that was; other
+users appear with their SID. When the snapshots hold the registry of several users and the log leaves open
+which of them ran it, the changes below `HKCU` stay unexplained and a warning lists the possible SIDs: name
+the right one with `--user SID`. If Process Monitor ran as a user whose registry is not in the snapshots,
+such as a separate administrator account, `--user` does not help, and what that user changed can be
+credited to a user who is.
+
 What a log cannot tell:
 
 - Changes made while Process Monitor was not recording are listed as not explained.
