@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from sysdelta.adapters.store.connection import create_partial
-from sysdelta.adapters.store.private_file import create_private_file
+from sysdelta.adapters.store.private_file import create_private_file, open_folder, restrict_folder
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -64,3 +64,17 @@ def test_the_partial_file_never_replaces_an_entry(tmp_path: Path) -> None:
 def test_a_missing_folder_is_reported_as_missing(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
         create_private_file(tmp_path / "gone" / "file")
+
+
+@pytest.mark.os_windows
+def test_the_rights_go_to_the_folder_that_was_opened_whatever_has_its_name_now(tmp_path: Path) -> None:
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    with open_folder(folder) as opened:
+        folder.rename(tmp_path / "moved")
+        folder.mkdir()
+        before = _rights(folder)
+        restrict_folder(opened)
+
+    assert "D:P" in _rights(tmp_path / "moved")
+    assert _rights(folder) == before

@@ -18,13 +18,13 @@ import secrets
 import stat
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, Final
 
 from ...domain.errors import StoreAccessError
 from ...domain.paths import PARTIAL_SUFFIX, PARTIAL_TOKEN_HEX_DIGITS
-from .private_file import restrict_folder
+from .private_file import attributes_of, has_trusted_owner, open_folder, restrict_folder
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Mapping
@@ -76,34 +76,50 @@ def _private_folder(environ: Mapping[str, str]) -> Path:
     folder = Path(cache_base(environ, sys.platform)) / _FOLDER
     try:
         folder.parent.mkdir(mode=_PRIVATE, parents=True, exist_ok=True)
-        try:
+        with suppress(FileExistsError):
             # Python gives a folder of this very mode a private access list on Windows too, from its first moment.
             folder.mkdir(mode=_PRIVATE)
-        except FileExistsError:
-            _refuse_other_than_folder(folder)
         _close_to_others(folder)
     except OSError as exc:
         raise StoreAccessError(f"{folder}: {exc.strerror or exc}; {_WAY_OUT}") from exc
     return folder
 
 
-def _refuse_other_than_folder(folder: Path) -> None:
+def _refuse_other_than_folder(folder: Path, *, is_link: bool, is_folder: bool) -> None:
     """Behind a link lies a folder that is not sysdelta's, whose rights and files are not its to change."""
-    if folder.is_symlink() or folder.is_junction():
+    if is_link:
         raise StoreAccessError(f"{folder}: is a link, and private files go into a folder only; {_WAY_OUT}")
-    if not stat.S_ISDIR(folder.lstat().st_mode):
+    if not is_folder:
         raise StoreAccessError(f"{folder}: is not a folder; {_WAY_OUT}")
 
 
+def _refuse_foreign(folder: Path, *, is_ours: bool) -> None:
+    """The owner of a folder can open it to others again at any time."""
+    if not is_ours:
+        raise StoreAccessError(f"{folder}: belongs to another user; {_WAY_OUT}")
+
+
 def _close_to_others(folder: Path) -> None:
+    """Check the folder and take the rights of others away, both on the open folder.
+
+    So the folder that was checked is the one that is changed, whatever its name leads to by now.
+    """
     if sys.platform == "win32":
-        restrict_folder(folder)
+        with open_folder(folder) as handle:
+            kind = attributes_of(handle)
+            _refuse_other_than_folder(
+                folder,
+                is_link=bool(kind & stat.FILE_ATTRIBUTE_REPARSE_POINT),
+                is_folder=bool(kind & stat.FILE_ATTRIBUTE_DIRECTORY),
+            )
+            _refuse_foreign(folder, is_ours=has_trusted_owner(handle))
+            restrict_folder(handle)
         return
-    # The open folder is the one that was checked, whatever its name leads to by now.
+    mode = folder.lstat().st_mode
+    _refuse_other_than_folder(folder, is_link=stat.S_ISLNK(mode), is_folder=stat.S_ISDIR(mode))
     opened = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        if os.fstat(opened).st_uid != os.geteuid():
-            raise StoreAccessError(f"{folder}: belongs to another user; {_WAY_OUT}")
+        _refuse_foreign(folder, is_ours=os.fstat(opened).st_uid == os.geteuid())
         os.fchmod(opened, _PRIVATE)
     finally:
         os.close(opened)

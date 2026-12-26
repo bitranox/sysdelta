@@ -11,6 +11,18 @@ from typing import TYPE_CHECKING
 
 import pytest
 from scratch_env import cache_environ, cache_folder
+from windows_account import (
+    ADMINISTRATORS,
+    AUTHENTICATED_USERS,
+    SYSTEM,
+    USERS,
+    is_elevated,
+    make_junction,
+    need_elevation,
+    run_tool,
+    set_owner,
+    without_elevation,
+)
 
 from sysdelta.adapters.store.connection import create_partial
 from sysdelta.adapters.store.scratch import cache_base, scratch_output
@@ -189,16 +201,130 @@ def test_a_cache_folder_that_is_a_junction_is_refused(home: Path, tmp_path: Path
     old = target / LEFT
     old.write_bytes(b"left")
     os.utime(old, (NOW - 2 * DAY, NOW - 2 * DAY))
-    subprocess.run(  # noqa: S603 - paths this test made
-        ["cmd", "/c", "mklink", "/J", str(cache_folder(home)), str(target)],  # noqa: S607 - a Windows tool
-        capture_output=True,
-        check=True,
-    )
+    make_junction(cache_folder(home), target)
+    before = _sddl(target)
 
     with pytest.raises(StoreAccessError, match="is a link"):
         _enter_and_leave(home)
 
     assert old.read_bytes() == b"left"
+    assert _sddl(target) == before
+
+
+@pytest.mark.os_windows
+def test_a_cache_folder_of_another_owner_is_refused_and_kept(home: Path) -> None:
+    """Its owner could open it again to everybody at any time."""
+    need_elevation()
+    left = _leave(home, LEFT, age=2 * DAY)
+    set_owner(cache_folder(home), USERS)
+    before = _sddl(cache_folder(home))
+
+    with pytest.raises(StoreAccessError, match=r"belongs to another user; .*-o FILE"):
+        _enter_and_leave(home)
+
+    assert left.read_bytes() == b"left"
+    assert _sddl(cache_folder(home)) == before
+
+
+@pytest.mark.os_windows
+@pytest.mark.parametrize("owner", [ADMINISTRATORS, SYSTEM])
+def test_a_cache_folder_of_the_administrators_or_the_system_is_used(home: Path, owner: str) -> None:
+    need_elevation()
+    cache_folder(home).mkdir()
+    set_owner(cache_folder(home), owner)
+
+    _enter_and_leave(home)
+
+    assert "D:P" in _sddl(cache_folder(home))
+
+
+@pytest.mark.os_windows
+def test_a_cache_folder_the_user_made_without_elevation_is_used_again(home: Path) -> None:
+    """Such a folder belongs to the user, not to the administrators."""
+    run_tool("icacls", str(home), "/grant", f"*{AUTHENTICATED_USERS}:(OI)(CI)F")
+
+    with without_elevation():
+        cache_folder(home).mkdir()
+        _enter_and_leave(home)
+
+    rights = _sddl(cache_folder(home))
+    assert "D:P" in rights
+    assert not rights.startswith("O:BA")
+
+
+@pytest.mark.os_windows
+def test_the_folder_of_an_elevated_run_serves_the_same_user_without_elevation(home: Path) -> None:
+    need_elevation()
+    run_tool("icacls", str(home), "/grant", f"*{AUTHENTICATED_USERS}:(OI)(CI)F")
+    _enter_and_leave(home)
+    set_owner(cache_folder(home), ADMINISTRATORS)
+
+    with without_elevation():
+        elevated = is_elevated()
+        with scratch_output(environ=cache_environ(home)) as path:
+            path.write_bytes(b"result")
+            written = path.read_bytes()
+
+    assert elevated is False
+    assert written == b"result"
+    assert list(cache_folder(home).iterdir()) == []
+
+
+@pytest.mark.os_windows
+def test_a_folder_only_administrators_may_open_is_refused_without_elevation(home: Path) -> None:
+    need_elevation()
+    run_tool("icacls", str(home), "/grant", f"*{AUTHENTICATED_USERS}:(OI)(CI)F")
+    folder = cache_folder(home)
+    folder.mkdir()
+    set_owner(folder, ADMINISTRATORS)
+    run_tool("icacls", str(folder), "/inheritance:r", "/grant", f"*{ADMINISTRATORS}:(OI)(CI)F")
+
+    with without_elevation(), pytest.raises(StoreAccessError, match="-o FILE"):
+        _enter_and_leave(home)
+
+
+@pytest.mark.os_windows
+def test_a_file_this_user_cannot_open_stops_no_run(home: Path) -> None:
+    need_elevation()
+    run_tool("icacls", str(home), "/grant", f"*{AUTHENTICATED_USERS}:(OI)(CI)F")
+    _enter_and_leave(home)
+    locked = cache_folder(home) / "locked"
+    locked.mkdir()
+    (locked / "file").write_bytes(b"x")
+    set_owner(locked, SYSTEM)
+    run_tool("icacls", str(locked), "/inheritance:r", "/grant", f"*{SYSTEM}:(OI)(CI)F")
+
+    with without_elevation():
+        with pytest.raises(PermissionError):
+            list(locked.iterdir())
+        _enter_and_leave(home)
+
+
+@pytest.mark.os_windows
+def test_a_file_already_in_the_folder_is_closed_to_others_too(home: Path) -> None:
+    run_tool("icacls", str(home), "/grant", "*S-1-1-0:(OI)(CI)(RX)")
+    left = _leave(home, LEFT, age=HOUR)
+    assert ";;;WD)" in _sddl(left)
+
+    _enter_and_leave(home)
+
+    assert ";;;WD)" not in _sddl(left)
+
+
+@pytest.mark.os_windows
+def test_what_a_junction_in_the_folder_leads_to_keeps_its_rights(home: Path, tmp_path: Path) -> None:
+    """Windows passes the rights of a folder on to what lies in it."""
+    target = tmp_path / "shared"
+    target.mkdir()
+    (target / "file").write_bytes(b"x")
+    run_tool("icacls", str(target), "/grant", "*S-1-1-0:(OI)(CI)(RX)")
+    cache_folder(home).mkdir()
+    make_junction(cache_folder(home) / "inside", target)
+    before = [_sddl(target), _sddl(target / "file")]
+
+    _enter_and_leave(home)
+
+    assert [_sddl(target), _sddl(target / "file")] == before
 
 
 @pytest.mark.os_agnostic

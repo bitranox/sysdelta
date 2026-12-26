@@ -65,7 +65,7 @@ moves or removes a module, a CLI option or a public name.
   - `__init__.py`  -  Package marker
   - `connection.py`  -  The only place that opens SQLite: connection helpers, the URI a store is opened through (`sqlite_file_uri`: a UNC path gets an empty authority), error mapping (`store_error`), rows fetched one at a time, so a row generator closed after its connection raises nothing (`fetched_rows`), output preparation (`prepare_output`, returning the checked `PreparedOutput` the placement takes), the 0600 file mode, the partial-file lifecycle every writer shares (`write_via_partial`, `create_store`, `put_in_place` with its no-replace placement without `--force`, `discard_partial`) and the output-is-an-input refusal (`refuse_output_among`)
   - `snapshot.py`  -  The `.sdsnap` writer (`create_snapshot`) and reader (`open_snapshot`)
-  - `private_file.py`  -  Creates a file, and closes a folder, on Windows so that only its user, administrators and the system can open it
+  - `private_file.py`  -  Creates a file, and checks and closes an open folder, on Windows so that only its user, administrators and the system can open it
   - `registry_tables.py`  -  The registry tables of a snapshot: schema, writer and reader
   - `registry_cells.py`  -  What the listed columns hold for a registry key or value
   - `diff.py`  -  `diff_snapshots`: pairs two snapshots by root label and their entries by name (`domain/pairing.py`) and writes the `.sddiff` store
@@ -216,6 +216,7 @@ moves or removes a module, a CLI option or a public name.
 - `tests/test_spec_test_names.py`  -  Every test the P1 plan names exists, or its replacement is named in "Departures from the P1 plan"
 - `tests/test_store_diff.py`  -  The `.sddiff` store: pinned schema and the diff rules, on snapshots built with exact records
 - `tests/test_store_procmon.py`  -  The `.sdproc` store: pinned schema, who may read it, damaged diffs, and the memory of a long log
+- `tests/windows_account.py`  -  Folders of other owners, junctions, and this user without elevation, for tests on Windows
 - `tests/scratch_env.py`  -  The environment and the place of a cache folder of a test's own
 - `tests/test_store_scratch.py`  -  The private file of `procmon`: where it lies, who may read it, that it is deleted, and which leftovers are
 - `tests/test_store_procmon_view.py`  -  The view of a `.sdproc` file: its columns, each filter, damaged files, and the memory of a large result
