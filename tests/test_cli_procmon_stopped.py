@@ -7,7 +7,6 @@ Windows' TerminateProcess leave a program no time for anything, so they are not 
 from __future__ import annotations
 
 import signal
-import subprocess
 import sys
 import threading
 from contextlib import contextmanager
@@ -16,7 +15,7 @@ from typing import TYPE_CHECKING, Final
 
 import click
 import pytest
-from isolated_cli import clean_environ
+from isolated_cli import start_isolated
 from procmon_bench import Bench, Side, entry, write
 from procmon_that_waits import READY
 from scratch_env import cache_environ, cache_folder
@@ -24,6 +23,7 @@ from scratch_env import cache_environ, cache_folder
 from sysdelta.adapters.cli.clean_stop import clean_stop
 
 if TYPE_CHECKING:
+    import subprocess
     from collections.abc import Generator
 
 _PROGRAM: Final = Path(__file__).with_name("procmon_that_waits.py")
@@ -36,16 +36,7 @@ def _waiting_run(bench: Bench, home: Path, stage: str, *options: str) -> Generat
     """A ``procmon`` run that has come to *stage* and stays there."""
     diff = bench.diff(Side(files=[entry("a.txt")]), Side(files=[entry("a.txt", "b", changed_at=2)]))
     log = bench.log([write("C:\\work\\a.txt")] * 3)
-    child = subprocess.Popen(  # noqa: S603 - fixed argv: this interpreter running a program of the tests
-        [sys.executable, str(_PROGRAM), stage, str(diff), str(log), *options],
-        env=clean_environ(home, cache_environ(home)),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        encoding="utf-8",
-        errors="replace",
-        # Ctrl-Break goes to a whole process group, so the child has its own.
-        creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0,
-    )
+    child = start_isolated(home, _PROGRAM, stage, str(diff), str(log), *options, env=cache_environ(home))
     try:
         assert child.stdout is not None
         ready = child.stdout.readline().strip()
