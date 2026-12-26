@@ -10,6 +10,7 @@ import csv
 import struct
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from itertools import accumulate
 from typing import TYPE_CHECKING, Final, TypedDict, Unpack
 
 from sysdelta.domain.procmon import FILE_OPERATIONS, FILE_SUB_OPERATIONS, REGISTRY_OPERATIONS, EventDetail, LogProcess
@@ -287,7 +288,7 @@ def event_bytes(spec: EventSpec) -> bytes:
 
 def _strings(texts: Sequence[str], damage: Damage) -> bytes:
     entries = [_utf16(text) + bytes(2) for text in texts]
-    body = b""
+    body = bytearray()
     offsets: list[int] = []
     for entry in entries:
         offsets.append(4 + 4 * len(entries) + len(body))
@@ -306,10 +307,13 @@ def _filetime(started: str) -> int:
 def _processes(processes: Sequence[LogProcess], texts: list[str], damage: Damage) -> bytes:
     """Return the process table; append the strings it names to *texts*."""
 
+    numbers = {text: position for position, text in enumerate(texts)}
+
     def number(text: str) -> int:
-        if text not in texts:
+        if text not in numbers:
+            numbers[text] = len(texts)
             texts.append(text)
-        return damage.get("string_number", texts.index(text))
+        return damage.get("string_number", numbers[text])
 
     entries: list[bytes] = []
     for index, process in enumerate(processes):
@@ -318,7 +322,7 @@ def _processes(processes: Sequence[LogProcess], texts: list[str], damage: Damage
         names = ("Medium", process.user, process.name, process.image_path, process.command_line, "", "1.0", "")
         entries.append(ids + session + _u32(*map(number, names)) + struct.pack("<IIQI", 0, 0, 0, 0))
     start = 4 + 8 * len(entries)
-    offsets = [start + sum(map(len, entries[:position])) for position in range(len(entries))]
+    offsets = list(accumulate(map(len, entries[:-1]), initial=start))
     offsets[-1] = damage.get("process_at", offsets[-1])
     count = damage.get("process_count", len(entries))
     return _u32(count, *range(len(entries)), *offsets) + b"".join(entries)

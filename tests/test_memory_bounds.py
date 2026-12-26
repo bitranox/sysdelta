@@ -10,6 +10,12 @@ margin for the walker, the hashing threads and the allocator. Keeping one record
 The registry is measured with hives of 2,000 and 40,000 keys, two values each: `snap` grew by 5.6 MiB
 between them and by 1.5 MiB more up to 160,000 keys. The hive reader marks each place it has listed, one
 byte per 32 bytes of the file.
+
+``procmon`` is measured with logs of 30,000 and 300,000 events about the same 5,000 changed files. The
+names of a log are kept in a store on disk with a page cache of 64 MiB, so a log of ever new names takes
+up to that much more; ``test_store_trace.py`` measures that part. The report is measured apart, on a
+result that is written already, because reading a log keeps the number of each program and so grows by a
+few hundred bytes for each.
 """
 
 from __future__ import annotations
@@ -18,16 +24,22 @@ import dataclasses
 import os
 import sqlite3
 import sys
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
 from hive_builder import HiveBuilder, K, V
 from layer_roots import SYSTEM_LAYER_ROOT_VARIABLES, USER_LAYER_ROOT_VARIABLES
+from pml_writer import write_csv_log
+from procmon_bench import PROCESSES, Bench, Side, entry, write
+from procmon_result import Change, write_result, written_by
 from rss_probe import run_and_measure
+from scratch_env import cache_environ
+
+from sysdelta.domain.procmon import LogProcess
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
-    from pathlib import Path
 
 SMALL_FILES = 2_000
 LARGE_FILES = 40_000
@@ -35,6 +47,9 @@ FILES_PER_DIRECTORY = 100
 BOUND_BYTES = 8 * 1024 * 1024
 #: How far every file's mtime is moved before the second snapshot, so each one becomes a change.
 MTIME_SHIFT_NS = 5_000_000_000
+CHANGED_FILES = 5_000
+SMALL_LOG = 30_000
+LARGE_LOG = 300_000
 
 
 @dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
@@ -179,6 +194,60 @@ def test_registry_peak_memory_is_flat_across_hive_sizes(tmp_path: Path) -> None:
 
     grown = {command: large[command] - peak for command, peak in small.items() if large[command] - peak > BOUND_BYTES}
     assert grown == {}, (small, large)
+
+
+@pytest.fixture
+def cache_in_tmp_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the private file of a ``procmon`` run without ``-o`` out of the user's cache folder."""
+    for name, value in cache_environ(tmp_path).items():
+        monkeypatch.setenv(name, value)
+
+
+def _write_log(bench: Bench, kind: str, events: int) -> Path:
+    """A log of *events* writes that come round to every changed file again and again."""
+    made = (write(f"C:\\work\\f{number % CHANGED_FILES:04}.txt", by=number % 3) for number in range(events))
+    path = bench.folder / f"{events}.{kind}"
+    if kind == "pml":
+        return bench.log(made, name=path.name)
+    columns = "Time of Day", "Process Name", "PID", "Operation", "Path", "Result", "Detail", "Command Line"
+    return write_csv_log(path, processes=PROCESSES, events=made, columns=columns)
+
+
+@pytest.mark.os_posix
+@pytest.mark.usefixtures("cache_in_tmp_path")
+@pytest.mark.parametrize(("kind", "options"), [("pml", ()), ("pml", ("--json",)), ("csv", ())])
+def test_procmon_peak_memory_is_flat_across_log_sizes(tmp_path: Path, kind: str, options: tuple[str, ...]) -> None:
+    bench = Bench(tmp_path)
+    names = [f"f{number:04}.txt" for number in range(CHANGED_FILES)]
+    diff = bench.diff(
+        Side(files=[entry(name) for name in names]), Side(files=[entry(name, "b", changed_at=2) for name in names])
+    )
+
+    small, large = (
+        _measured("procmon", str(diff), str(_write_log(bench, kind, events)), *options)
+        for events in (SMALL_LOG, LARGE_LOG)
+    )
+
+    assert large <= small * 1.3, (small, large)
+
+
+@pytest.mark.os_posix
+@pytest.mark.usefixtures("cache_in_tmp_path")
+@pytest.mark.parametrize("options", [(), ("--json",)])
+def test_the_procmon_report_does_not_collect_the_programs_of_a_change(tmp_path: Path, options: tuple[str, ...]) -> None:
+    program = Path(__file__).with_name("procmon_ready_result.py")
+    peaks: list[int] = []
+    for count in (1_000, 10_000):
+        programs = {number: LogProcess(name="app.exe", pid=number) for number in range(1, count + 1)}
+        change = Change(number=1, path="C:\\work\\a.txt", acts=[written_by(number) for number in programs])
+        result = write_result(tmp_path / f"{count}.sdproc", [change], programs)
+        inputs = str(tmp_path / "changes.sddiff"), str(tmp_path / "log.pml")
+        exit_code, peak = run_and_measure([sys.executable, str(program), str(result), *inputs, *options])
+        assert exit_code == 0
+        peaks.append(peak)
+
+    small, large = peaks
+    assert large - small <= BOUND_BYTES // 2, (small, large)
 
 
 @pytest.mark.os_posix
