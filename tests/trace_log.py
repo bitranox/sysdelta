@@ -94,6 +94,11 @@ class TraceLog:
     def delete(self, process: int, name: Name) -> None:
         self.add(process, ChangeEffect.DELETE, name)
 
+    def take_back(self, name: Name) -> None:
+        """Record that a file marked for deletion stays."""
+        self.events += 1
+        self.trace.take_back_deletion(name.subject)
+
     def rename(self, process: int, old: Name, new: Name) -> None:
         self.add(process, ChangeEffect.RENAME, old, new)
 

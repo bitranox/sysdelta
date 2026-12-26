@@ -740,7 +740,9 @@ flowchart LR
 ```
 
 So the changed `a.txt` names the write to `a.tmp`, and what was done to the file that had its name before
-is listed too, marked `earlier`. A rename or a deletion of a folder or key also explains what lies below it. A hard
+is listed too, marked `earlier`. A deletion only marks a file until it is closed; when an event takes the mark back
+(`takes_back_deletion`), whoever sent it, the life goes on and the deletion is no act of the file or its folder. When
+the name was made again in between, the event is about the new file. A rename or a deletion of a folder or key also explains what lies below it. A hard
 link explains what is under the new name; for the name the file had already it explains changed metadata, such as
 the number of names, and is listed beside a change of content without explaining it. The rules are in the module's
 docstring, and `Verdict` (`domain/procmon.py`) says which effect explains which change.

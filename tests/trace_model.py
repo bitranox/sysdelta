@@ -31,6 +31,7 @@ MODELLED = (
     "rename",
     "rename folder",
     "delete",
+    "delete and take back",
     "link",
     "make folder",
 )
@@ -85,7 +86,7 @@ class ModelledFiles:
         """Run one operation; one that is not possible now does nothing."""
         often = (self._write, self._open, self._write_by_handle, self._write_by_handle, self._rename)
         folders = (self._rename_folder, self._rename_folder, self._make_folder)
-        self.random.choice((*often, *often, *folders, self._create, self._delete, self._link))()
+        self.random.choice((*often, *often, *folders, self._create, self._delete, self._take_back, self._link))()
 
     def written(self, path: Path) -> Counter[int]:
         """Return how often each process wrote the file that is at *path* now."""
@@ -146,6 +147,15 @@ class ModelledFiles:
             self._leave(path)
             del self.files[path]
             self.done["delete"] += 1
+
+    def _take_back(self) -> None:
+        """Mark a file for deletion, write to it and take the mark back: it is the same file all the time."""
+        path = self._some_file()
+        if path is not None:
+            self.log.delete(self._process(), file("\\".join(path)))
+            self._written_by(self.files[path], path)
+            self.log.take_back(file("\\".join(path)))
+            self.done["delete and take back"] += 1
 
     def _link(self) -> None:
         old, new = self._some_file(), self._some_path()

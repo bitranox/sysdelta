@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 
     from ..domain.enums import DeployTarget, Explained, ExportFormat, IncludeGroup, OutputFormat, SourceKind, StoreKind
     from ..domain.procmon import LogEvent, LogProcess, ProcessSeen
-    from ..domain.procmon_paths import ChangeRow, RowSubject
+    from ..domain.procmon_paths import ChangeRow, RowSubject, Subject
     from ..domain.records import FileRecord, OwnEntry, RootInfo, SnapshotMeta
     from ..domain.registry import RegistryItem
     from .models import (
@@ -393,9 +393,14 @@ class Trace(Protocol):
     two ways counts once. It may be called again for the same change, and ``record`` may follow. A ``record`` or
     a call for another change ends the iteration before it: going on with it raises ``RuntimeError``. Both raise
     ``StoreAccessError`` when the working file cannot be written or read.
+
+    ``take_back_deletion`` takes an event too: the file, marked for deletion before, stays, so its deletions were
+    none. It does nothing for a name that is not deleted or was made again since.
     """
 
     def record(self, event: TracedEvent) -> None: ...
+
+    def take_back_deletion(self, subject: Subject) -> None: ...
 
     def acts_on(self, subjects: Sequence[RowSubject]) -> Iterator[Act]: ...
 

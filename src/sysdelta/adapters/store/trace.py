@@ -8,6 +8,8 @@ What an event does to the names:
 
 - CREATE gives the name a new life of a new node. DELETE ends the life; what follows without a CREATE still
   belongs to it, but a value, for which no create event exists, starts anew with its next WRITE.
+- The DELETE of a file only marks it: it goes when it is closed. A mark that is taken back before the name began
+  another life was no deletion, whoever set it and whoever took it back: the life goes on without its DELETEs.
 - RENAME gives everything at or below the old name a life of the same node under the new one and ends what was
   there. LINK gives the new name a life of the node of the existing one.
 - A log can go on calling a thing by its old name, for example through a handle opened before the rename. An
@@ -34,6 +36,9 @@ A LINK is counted once, for the life of the existing name, and found under every
 One thing stays wrong: a rename adds at most 100 older spellings, those with the fewest renamed folders first. An event
 through a further one goes where its folder went: when the file there was renamed and its old name was made again, to
 that new file.
+
+What a mark means for the folder waits in a table of its own until a question is asked, because the acts of a folder
+no longer say which of its files each was about. So a mark taken back after a question still counts for the folder.
 
 Memory holds a bounded number of names and of acts not yet written, and SQLite's page cache of fixed size. For one name
 it holds all names around it, so a path has at most ``MAX_KEY_NAMES`` names. The caller takes no event beyond that, but
@@ -108,8 +113,9 @@ _SPELLINGS_MAX: Final = 100
 
 #: ``names`` holds the last life of each name, ``moves`` each rename, ``aliases`` where an old name went and how
 #: many renamed folders or keys that name spells the old way. ``linked`` is the life of the existing name for a life
-#: that a LINK began. The ``reached`` tables and ``found`` belong to the question last asked. They are no TEMP tables,
-#: because those lie in the system's temp folder, which is often memory.
+#: that a LINK began. ``marks`` holds what the deletions of a life mean for its folder, ``parent_life``, until they
+#: are settled as acts of it. The ``reached`` tables and ``found`` belong to the question last asked. They are no TEMP
+#: tables, because those lie in the system's temp folder, which is often memory.
 TRACE_SCHEMA: Final = """
 CREATE TABLE names (
     space TEXT NOT NULL, name TEXT NOT NULL, life INTEGER NOT NULL, live INTEGER NOT NULL,
@@ -127,6 +133,13 @@ CREATE TABLE acts (
     first_position INTEGER NOT NULL, last_position INTEGER NOT NULL,
     PRIMARY KEY (life, process, operation, effect)
 ) WITHOUT ROWID;
+CREATE TABLE marks (
+    life INTEGER NOT NULL, parent_life INTEGER NOT NULL, process INTEGER NOT NULL, operation TEXT NOT NULL,
+    events INTEGER NOT NULL, first_time TEXT NOT NULL, last_time TEXT NOT NULL,
+    first_position INTEGER NOT NULL, last_position INTEGER NOT NULL,
+    PRIMARY KEY (life, parent_life, process, operation)
+) WITHOUT ROWID;
+CREATE INDEX marks_parent ON marks (parent_life, last_position);
 CREATE TABLE aliases (
     space TEXT NOT NULL, old TEXT NOT NULL, new TEXT NOT NULL, replaced INTEGER NOT NULL,
     PRIMARY KEY (space, old)
@@ -170,6 +183,7 @@ INSERT INTO names (space, name, life, live) VALUES (:space, :name, :life, 1)
 ON CONFLICT (space, name) DO UPDATE SET life = excluded.life, live = 1
 """
 _END_NAME: Final = "UPDATE names SET live = 0 WHERE space = :space AND name = :name"
+_REVIVE_NAME: Final = "UPDATE names SET live = 1 WHERE space = :space AND name = :name"
 
 # Below x is the range between x || char(1) and x || char(2), since no name holds a character below char(2). At
 # or below x needs both bounds as plain terms: with x itself joined to the range by OR, SQLite reads the space.
@@ -261,6 +275,32 @@ ON CONFLICT (life, process, operation, effect) DO UPDATE SET
 events = events + excluded.events, last_time = excluded.last_time, last_position = excluded.last_position
 """
 
+_TAKE_BACK_DELETIONS: Final = "DELETE FROM acts WHERE life = :life AND effect = 'delete'"
+_ADD_MARK: Final = """
+INSERT INTO marks
+(life, parent_life, process, operation, events, first_time, last_time, first_position, last_position)
+VALUES (:life, :parent_life, :process, :operation, 1, :time, :time, :position, :position)
+ON CONFLICT (life, parent_life, process, operation) DO UPDATE SET
+events = events + 1, last_time = excluded.last_time, last_position = excluded.last_position
+"""
+_DROP_MARKS: Final = "DELETE FROM marks WHERE life = :life"
+# These two read all marks, but each mark once: a question leaves none behind.
+_SETTLE_MARKS: Final = (
+    """
+INSERT INTO acts
+(life, process, operation, effect, events, first_time, last_time, first_position, last_position)
+SELECT parent_life, process, operation, 'child', events, first_time, last_time, first_position, last_position
+FROM marks WHERE true
+ON CONFLICT (life, process, operation, effect) DO UPDATE SET
+events = events + excluded.events,
+first_time = CASE WHEN excluded.first_position < first_position THEN excluded.first_time ELSE first_time END,
+last_time = CASE WHEN excluded.last_position > last_position THEN excluded.last_time ELSE last_time END,
+first_position = min(first_position, excluded.first_position),
+last_position = max(last_position, excluded.last_position)
+""",
+    "DELETE FROM marks",
+)
+
 # --- questions ---
 
 _CLEAR: Final = ("DELETE FROM reached_acts", "DELETE FROM reached_moves", "DELETE FROM found")
@@ -306,7 +346,11 @@ _MARK_NAMING_LINKS: Final = """
 UPDATE reached_acts SET gave_name = 1
 WHERE life IN (SELECT linked FROM lives WHERE space = :space AND name = :name) AND effect = 'link'
 """
-_FIND_LAST_ACT: Final = "SELECT max(last_position) FROM acts WHERE life = :life"
+_FIND_LAST_ACT: Final = """
+SELECT max(last) FROM (
+SELECT max(last_position) AS last FROM acts WHERE life = :life
+UNION ALL SELECT max(last_position) FROM marks WHERE parent_life = :life)
+"""
 # max() of an indexed column reads one row per name, however often the name was moved to.
 _FIND_LAST_MOVE: Final = """
 SELECT moves.position, moves.old, moves.new FROM moves WHERE moves.position = (
@@ -386,6 +430,9 @@ STATEMENTS: Final = (
     *RANGE_STATEMENTS,
     _FIND_NAME,
     _END_NAME,
+    _REVIVE_NAME,
+    _TAKE_BACK_DELETIONS,
+    _DROP_MARKS,
     _SET_MOVED_NAMES,
     _FIND_ALIAS,
     _DROP_ALIASES,
@@ -524,9 +571,7 @@ class TraceStore:
             ValueError: A RENAME or LINK without the new name.
             StoreAccessError: The file cannot be written.
         """
-        self._position += 1
-        self._turn += 1
-        self._asked = None
+        self._advance()
         try:
             match event.effect:
                 case ChangeEffect.CREATE:
@@ -539,6 +584,20 @@ class TraceStore:
                     self._link(event)
                 case _:
                     self._touch(event)
+        except sqlite3.Error as exc:
+            raise store_error(exc, self._path) from exc
+
+    def take_back_deletion(self, subject: Subject) -> None:
+        """Take the next event of the log, which says that the file *subject*, marked for deletion before, stays.
+
+        It changes nothing when the last life of the name goes on or did not end by a deletion.
+
+        Raises:
+            StoreAccessError: The file cannot be written.
+        """
+        self._advance()
+        try:
+            self._take_back(self._resolved(subject))
         except sqlite3.Error as exc:
             raise store_error(exc, self._path) from exc
 
@@ -577,6 +636,12 @@ class TraceStore:
 
     # --- taking events ---
 
+    def _advance(self) -> None:
+        """Count the next event; the answer to the last question holds no longer."""
+        self._position += 1
+        self._turn += 1
+        self._asked = None
+
     def _run(self, sql: str, **values: object) -> sqlite3.Cursor:
         return self._connection.execute(sql, values)
 
@@ -605,11 +670,43 @@ class TraceStore:
     def _delete(self, event: TracedEvent) -> None:
         self._names_change()
         subject = self._resolved(event.subject)
-        self._count(self._current(subject).life, event, ChangeEffect.DELETE)
+        life = self._current(subject).life
+        self._count(life, event, ChangeEffect.DELETE)
         self._run(_END_NAME, space=subject.kind, name=subject.key)
+        if subject.kind == _FILE:
+            self._mark(event, subject, life)
+            return
         if subject.kind == _KEY:
             self._end_tree(subject)
         self._count_child(event, subject)
+
+    def _mark(self, event: TracedEvent, subject: Subject, life: int) -> None:
+        """Note what the deletion of the file *subject* in its *life* means for the folder it lies in."""
+        parent = _parent(subject)
+        if parent is None:
+            return
+        self._run(
+            _ADD_MARK,
+            life=life,
+            parent_life=self._current(parent).life,
+            process=event.process_id,
+            operation=bindable(event.operation),
+            time=bindable(event.time),
+            position=self._position,
+        )
+
+    def _take_back(self, subject: Subject) -> None:
+        """Let the last life of the file *subject* go on when only a deletion ended it."""
+        last = self._find(subject)
+        # A life that goes on has no deletion to undo; most logs say so for every file they close.
+        if last is None or last.live:
+            return
+        if self._replaced_at(last, _FILE, _holders(subject), before=self._position) is not None:
+            return
+        self._names_change()
+        if self._run(_TAKE_BACK_DELETIONS, life=last.life).rowcount:
+            self._run(_DROP_MARKS, life=last.life)
+            self._run(_REVIVE_NAME, space=subject.kind, name=subject.key)
 
     def _rename(self, event: TracedEvent) -> None:
         self._names_change()
@@ -818,7 +915,7 @@ class TraceStore:
     def _ask(self, asked: tuple[RowSubject, ...]) -> None:
         """Fill ``found`` with what was done to the change that has the names *asked*."""
         self._flush()
-        for sql in _CLEAR:
+        for sql in (*_SETTLE_MARKS, *_CLEAR):
             self._run(sql)
         for one in asked:
             if is_beyond_bounds(one.subject.key):

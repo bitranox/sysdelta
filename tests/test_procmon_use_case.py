@@ -35,6 +35,7 @@ from procmon_bench import (
     map_for_writing,
     rename,
     set_times,
+    take_back,
     write,
     write_back,
 )
@@ -193,6 +194,83 @@ def test_a_link_over_a_file_explains_the_new_content_of_its_name(bench: Bench) -
     rows = bench.explain(diff, bench.log([map_for_writing(BAK), link(A, BAK)])).rows
 
     assert rows == {f"modified {BAK}": Row("yes", [LINK])}
+
+
+# --- a deletion that is taken back ---
+
+WORK = "C:\\work"
+FILE = "C:\\work\\a.txt"
+DELETE = "app.exe SetDispositionInformationFile delete"
+CREATE = "app.exe CreateFile create"
+
+
+@pytest.mark.parametrize(
+    ("made", "stays"),
+    [
+        ([create(f"{WORK}\\t.tmp"), delete(f"{WORK}\\t.tmp")], take_back(f"{WORK}\\t.tmp")),
+        ([create(f"{WORK}\\t.tmp"), delete(f"{WORK}\\t.tmp")], take_back(f"{WORK}\\t.tmp", by=BY_INDEXER)),
+        (
+            [event("CreateFile", f"{WORK}\\t.tmp", open_result="Created", delete_on_close=True)],
+            take_back(f"{WORK}\\t.tmp"),
+        ),
+        (
+            [create(f"{WORK}\\t.tmp"), event("SetDispositionInformationEx", f"{WORK}\\t.tmp", delete=True)],
+            event("SetDispositionInformationEx", f"{WORK}\\t.tmp", delete=False),
+        ),
+    ],
+    ids=["by the same program", "by another program", "delete on close", "the newer call"],
+)
+@pytest.mark.parametrize("name", ["log.pml", "log.csv"])
+def test_a_file_whose_deletion_was_taken_back_keeps_its_writer(
+    bench: Bench, made: list[EventSpec], stays: EventSpec, name: str
+) -> None:
+    diff = bench.diff(Side(files=[entry("b.txt")]), Side(files=[entry("b.txt"), entry("a.txt")]))
+    moved = replace(rename(f"{WORK}\\t.tmp", f"{WORK}\\a.txt"), process=BY_INDEXER)
+    events = [*made, write(f"{WORK}\\t.tmp"), stays, moved]
+    log = bench.log(events) if name == "log.pml" else _csv(bench, events, name)
+
+    assert bench.explain(diff, log).rows == {
+        f"added {WORK}\\a.txt": Row("yes", [CREATE, WRITE, "indexer.exe SetRenameInformationFile rename"])
+    }
+
+
+def test_a_mapped_file_whose_deletion_was_taken_back_is_possibly_changed(bench: Bench) -> None:
+    row = bench.one_file(map_for_writing(FILE), delete(FILE), take_back(FILE))
+
+    assert row == Row("possible", ["app.exe CreateFileMapping possible"])
+
+
+def test_a_deletion_marked_again_after_it_was_taken_back_is_one(bench: Bench) -> None:
+    diff = bench.diff(Side(files=[entry("a.txt"), entry("b.txt")]), Side(files=[entry("b.txt")]))
+    log = bench.log([delete(FILE), take_back(FILE), delete(FILE)])
+
+    assert bench.explain(diff, log).rows == {f"deleted {FILE}": Row("yes", [DELETE])}
+
+
+def test_a_deletion_is_not_taken_back_by_a_failed_attempt_or_for_a_stream(bench: Bench) -> None:
+    diff = bench.diff(Side(files=[entry("a.txt"), entry("b.txt")]), Side(files=[entry("b.txt")]))
+    log = bench.log([delete(FILE), replace(take_back(FILE), result="ACCESS DENIED"), take_back(f"{FILE}:note")])
+
+    assert bench.explain(diff, log).rows == {f"deleted {FILE}": Row("yes", [DELETE])}
+
+
+def test_taking_back_for_a_file_made_anew_leaves_the_deletion_before_it(bench: Bench) -> None:
+    row = bench.one_file(write(FILE), delete(FILE), create(FILE), take_back(FILE), write(FILE, by=BY_INDEXER))
+
+    assert row == Row("yes", [f"{WRITE} earlier", f"{DELETE} earlier", CREATE, "indexer.exe WriteFile write"])
+
+
+def test_a_taken_back_deletion_does_not_explain_the_folder(bench: Bench) -> None:
+    diff = bench.diff(
+        Side(files=[folder("."), entry("a.txt"), entry("b.txt")]),
+        Side(files=[folder(".", changed_at=2), entry("a.txt")]),
+    )
+    log = bench.log([delete(f"{WORK}\\b.txt"), delete(FILE), take_back(FILE)])
+
+    assert bench.explain(diff, log).rows == {
+        f"metadata {WORK}": Row("yes", ["app.exe SetDispositionInformationFile child"]),
+        f"deleted {WORK}\\b.txt": Row("yes", [DELETE]),
+    }
 
 
 # --- a network share ---

@@ -35,6 +35,7 @@ from ..domain.procmon import (
     is_system,
     passive_effect,
     stream_effects,
+    takes_back_deletion,
 )
 from ..domain.procmon_paths import (
     event_subject,
@@ -228,9 +229,17 @@ class _Reading:
         if effects:
             self.seen.changing += 1
             self.seen.write_back += ChangeEffect.WRITE_BACK in effects
-        elif not self._all_events:
+        elif takes_back_deletion(event):
+            self._keep(event.path)
+        if not (effects or self._all_events):
             return
         self._place(event, kind, number, effects)
+
+    def _keep(self, path: str) -> None:
+        """Let the file *path* stay; that a stream of it stays says nothing about the file."""
+        subject, stream = event_subject(SubjectKind.FILE, path)
+        if not stream:
+            self._trace.take_back_deletion(subject)
 
     def _note_user(self, path: str) -> None:
         sid = shown_sid(path)

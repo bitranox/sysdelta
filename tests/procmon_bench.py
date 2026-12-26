@@ -172,6 +172,11 @@ def delete(path: str) -> EventSpec:
     return event("SetDispositionInformationFile", path, delete=True)
 
 
+def take_back(path: str, *, by: int = BY_APP) -> EventSpec:
+    """Say that the file, marked for deletion before, stays."""
+    return event("SetDispositionInformationFile", path, by=by, delete=False)
+
+
 def rename(old: str, new: str) -> EventSpec:
     return event("SetRenameInformationFile", old, new_path=new)
 
@@ -300,6 +305,7 @@ __all__ = [
     "read_result",
     "rename",
     "set_times",
+    "take_back",
     "write",
     "write_back",
     "write_diff",

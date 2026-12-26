@@ -590,6 +590,29 @@ def effects_of(event: LogEvent, *, by_system: bool) -> tuple[ChangeEffect, ...]:
     return () if effect is None else (effect,)
 
 
+def takes_back_deletion(event: LogEvent) -> bool:
+    r"""Tell whether *event* says that a file marked for deletion before stays.
+
+    A mark takes effect when the file is closed, and until then a program can take it back. An event that says so
+    changes nothing by itself: a file without a mark stays as it is.
+
+    Args:
+        event: An event of a log.
+
+    Returns:
+        Whether it succeeded and sets the deletion of the file to off.
+
+    Example:
+        >>> event = LogEvent(
+        ...     process=0, operation="SetDispositionInformationFile", path="C:\\work\\a.tmp", result="SUCCESS",
+        ...     detail=EventDetail(delete=False), time="", time_ns=None,
+        ... )
+        >>> takes_back_deletion(event), effects_of(event, by_system=False)
+        (True, ())
+    """
+    return event.result == SUCCESS and event.detail.delete is False
+
+
 _INTO_STREAM: Final[Mapping[ChangeEffect, ChangeEffect]] = MappingProxyType(
     {ChangeEffect.RENAME: ChangeEffect.WRITE, ChangeEffect.LINK: ChangeEffect.METADATA}
 )
@@ -867,4 +890,5 @@ __all__ = [
     "is_system",
     "passive_effect",
     "stream_effects",
+    "takes_back_deletion",
 ]

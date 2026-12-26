@@ -123,6 +123,91 @@ def test_a_read_or_failed_attempt_makes_no_new_life_for_a_deleted_value(log: Tra
     assert log.found(v) == [Found(1, "write"), Found(2, "delete"), Found(3, "read"), Found(4, "failed")]
 
 
+# --- a deletion that is taken back ---
+
+
+@pytest.mark.os_agnostic
+def test_a_file_whose_deletion_is_taken_back_lives_on(log: TraceLog) -> None:
+    a, b = file("p\\a"), file("p\\b")
+    log.create(1, a)
+    log.delete(2, a)
+    log.write(1, a)
+    log.delete(3, a)
+    log.take_back(a)
+    log.rename(4, a, b)
+
+    assert log.found(b) == [Found(1, "create"), Found(1, "write"), Found(4, "rename")]
+    assert log.found(file("p")) == [Found(1, "child"), Found(4, "child")]
+
+
+@pytest.mark.os_agnostic
+def test_only_the_deletion_taken_back_leaves_the_folder(log: TraceLog) -> None:
+    a, b, c = file("p\\a"), file("p\\b"), file("p\\c")
+    for name in (a, b, c, a):
+        log.delete(1, name)
+    log.take_back(a)
+
+    (act,) = log.acts(file("p"))
+    assert (act.events, act.first_time, act.last_time) == (2, "t2", "t3")
+    assert log.found(b) == [Found(1, "delete")]
+    assert log.found(a) == []
+
+
+@pytest.mark.os_agnostic
+def test_deletions_before_and_after_a_question_are_one_act_of_the_folder(log: TraceLog) -> None:
+    log.delete(1, file("p\\a"))
+    log.delete(1, file("p\\b"))
+    assert log.found(file("p")) == [Found(1, "child", 2)]
+    log.delete(1, file("p\\0"))
+
+    (act,) = log.acts(file("p"))
+    assert (act.events, act.first_time, act.last_time) == (3, "t1", "t3")
+
+
+@pytest.mark.os_agnostic
+def test_nothing_is_taken_back_for_a_name_that_was_not_deleted(log: TraceLog) -> None:
+    a, b, new = file("a"), file("b"), file("new")
+    log.take_back(new)
+    log.write(1, a)
+    log.take_back(a)
+    log.write(2, new)
+    log.rename(2, new, a)
+    log.take_back(b)
+
+    assert log.found(a) == [Found(1, "write", earlier=True), Found(2, "write"), Found(2, "rename")]
+    assert log.found(b) == []
+
+
+@pytest.mark.os_agnostic
+def test_a_deletion_is_taken_back_through_the_old_name_of_the_folder(log: TraceLog) -> None:
+    log.write(1, file("p\\a"))
+    log.rename(2, file("p"), file("q"))
+    log.delete(3, file("q\\a"))
+    log.take_back(file("p\\a"))
+    log.rename(4, file("q\\a"), file("q\\b"))
+
+    found = log.found(file("q\\b"))
+    assert (Found(1, "write") in found, [one for one in found if one.effect == "delete"]) == (True, [])
+
+
+@pytest.mark.os_agnostic
+def test_taking_back_does_not_reach_a_file_whose_folder_was_replaced(log: TraceLog) -> None:
+    log.delete(1, file("p\\a"))
+    log.rename(2, file("q"), file("p"))
+    log.take_back(file("p\\a"))
+
+    assert Found(1, "delete", earlier=True) in log.found(file("p\\a"))
+
+
+@pytest.mark.os_agnostic
+def test_a_deletion_shows_that_its_folder_was_there_after_an_older_move(log: TraceLog) -> None:
+    log.rename(1, file("x"), file("t"))
+    log.delete(2, file("t\\p\\f"))
+    log.rename(3, file("x\\p\\f"), file("t"))
+
+    assert Found(2, "child") in log.found(file("t\\p"))
+
+
 # --- renames ---
 
 
@@ -1485,7 +1570,7 @@ def test_every_name_range_is_searched_between_two_bounds(plans: dict[str, str]) 
 def test_no_statement_reads_a_whole_table(plans: dict[str, str]) -> None:
     assert set(RANGE_STATEMENTS) < set(STATEMENTS)
     for sql, plan in plans.items():
-        for table in ("names", "lives", "acts", "aliases", "moves"):
+        for table in ("names", "lives", "acts", "marks", "aliases", "moves"):
             assert f"SCAN {table}" not in plan, (sql, plan)
 
 
