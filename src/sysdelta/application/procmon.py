@@ -34,6 +34,7 @@ from ..domain.procmon import (
     is_known_operation,
     is_system,
     passive_effect,
+    process_identity,
     stream_effects,
     takes_back_deletion,
 )
@@ -199,7 +200,8 @@ class _Reading:
         self._trace = trace
         self._sink = sink
         self._all_events = all_events
-        self._processes = 0
+        #: The number in the result of every process of the logs so far, by its identity.
+        self._processes: dict[bytes, int] = {}
         #: The number of each process of the current log in the result, and whether it is System.
         self._numbers: dict[int, tuple[int, bool]] = {}
 
@@ -208,9 +210,13 @@ class _Reading:
         self._numbers.clear()
 
     def take_process(self, found: ProcessSeen) -> None:
-        self._processes += 1
-        self._numbers[found.number] = (self._processes, is_system(found.process))
-        self._sink.add_process(self._processes, found.process)
+        """Give *found* its number in the result, the one it has already when a log before named it."""
+        identity = process_identity(found.process)
+        number = self._processes.get(identity)
+        if number is None:
+            number = self._processes[identity] = len(self._processes) + 1
+            self._sink.add_process(number, found.process)
+        self._numbers[found.number] = (number, is_system(found.process))
 
     def take_event(self, event: LogEvent) -> None:
         kind = kind_of_operation(event.operation)

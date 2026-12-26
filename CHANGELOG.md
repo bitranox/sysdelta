@@ -47,7 +47,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   A file renamed or linked on a network share is found under its new name too, which Windows words
   `\??\UNC\server\share\...`, and a snapshot of `\\?\UNC\server\share` meets the log's `\\server\share`.
   A file that was marked for deletion and then kept counts as never deleted, so the program that wrote
-  it is still named after another one renamed it.
+  it is still named after another one renamed it. A program that several files of one recording name
+  is listed once, with its events added up.
 - `sysdelta show` lists a result of `procmon` too, filtered also by `--process NAME` and
   `--unexplained`, and `sysdelta export` writes one, with a row for each change and each thing a
   program did to it.

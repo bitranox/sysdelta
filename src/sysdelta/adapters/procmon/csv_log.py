@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import csv
 import re
-from hashlib import blake2b
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final
 
@@ -21,6 +20,7 @@ from ...domain.procmon import (
     concerns_no_change,
     control_name,
     is_advanced_output,
+    process_identity,
 )
 from .log_file import LogFile
 
@@ -240,9 +240,7 @@ class _Processes:
         Raises:
             OverflowError: The log has more processes than are held.
         """
-        identity = (process.name, process.pid, process.user, process.image_path, process.command_line)
-        # repr keeps neighbouring texts apart whatever characters they hold.
-        key = blake2b(repr(identity).encode(), digest_size=16).digest()
+        key = process_identity(process)
         number = self._numbers.get(key)
         if number is not None:
             return number, False

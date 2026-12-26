@@ -747,7 +747,11 @@ link explains what is under the new name; for the name the file had already it e
 the number of names, and is listed beside a change of content without explaining it. The rules are in the module's
 docstring, and `Verdict` (`domain/procmon.py`) says which effect explains which change.
 
-**Memory.** Held are one event, one change, a number for each process of the log, and SQLite's page
+**Processes.** Each log numbers its processes anew, so a process is known again by its name, process id, program
+path and start time (`process_identity`); it has one row in `processes` for all files of a recording. A CSV has no
+start times: there the name, process id and whatever other texts it holds decide.
+
+**Memory.** Held are one event, one change, a digest and a number for each process of the logs, and SQLite's page
 cache, at most 64 MiB for the working store. Names, acts and changes are on disk. For one event the store looks up
 every folder or key around its name by the full path, so a path may have at most 520 names and 32,767 characters: an
 event beyond that is left out and counts as damaged, and a change beyond it is `no`. Registry keys lie at most 512

@@ -634,6 +634,16 @@ def test_the_json_document_names_the_1000_programs_with_most_changes(command: Co
 
 
 @pytest.mark.os_agnostic
+def test_a_program_in_two_files_of_a_recording_is_counted_once(command: Command, diff: Path) -> None:
+    logs = [command.bench.log(_events(), name=name) for name in ("1.pml", "2.pml")]
+
+    one, both = (_data(command.run(diff, *given, "--json")) for given in (logs[:1], logs))
+
+    assert both["processes_total"] == one["processes_total"]
+    assert [program["events"] for program in both["processes"]] == [2 * p["events"] for p in one["processes"]]
+
+
+@pytest.mark.os_agnostic
 def test_a_pml_and_a_csv_of_one_recording_give_the_same_rows_but_for_the_times(command: Command, diff: Path) -> None:
     pml = command.bench.log(_events())
     columns = "Time of Day", "Process Name", "PID", "Operation", "Path", "Result", "Detail"

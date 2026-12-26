@@ -6,9 +6,10 @@ Every expected cause was written down from the rules, not from a run.
 from __future__ import annotations
 
 import functools
+import sqlite3
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -861,6 +862,68 @@ def test_the_same_number_in_two_logs_is_not_the_same_process(bench: Bench) -> No
 
     assert [row.causes for row in result.rows.values()] == [[WRITE, "indexer.exe WriteFile write"]]
     assert result.result.events.read == 2
+
+
+def test_a_process_in_two_files_of_a_recording_is_one_program(bench: Bench) -> None:
+    diff = bench.diff(Side(files=[entry("a.txt")]), Side(files=[entry("a.txt", "b")]))
+    first = bench.log([write(A), write(A), _at(write(A, by=BY_INDEXER), 910)], name="1.pml")
+    second = write_pml(
+        bench.folder / "2.pml",
+        processes=PROCESSES[::-1],
+        events=[_at(write(A, by=2), 1000), _at(write(A, by=0), 1010)],
+        host="PC-ONE",
+    )
+
+    result = bench.explain(diff, second, first)
+
+    assert [row.causes for row in result.rows.values()] == [[f"{WRITE} x3", "indexer.exe WriteFile write x2"]]
+    assert sorted(result.processes) == ["app.exe", "indexer.exe"]
+    assert _times_of_causes(bench) == [("00:15:00", "00:16:40"), ("00:15:10", "00:16:50")]
+
+
+def _times_of_causes(bench: Bench) -> list[tuple[str, str]]:
+    with closing(sqlite3.connect(bench.output)) as connection:
+        times = connection.execute("SELECT first_time, last_time FROM causes ORDER BY cause_id").fetchall()
+    return [(first[11:19], last[11:19]) for first, last in times]
+
+
+@pytest.mark.parametrize(
+    ("change", "programs"),
+    [
+        ({"started": "2026-01-01T00:16:00.0000000Z"}, 2),
+        ({"image_path": "C:\\other\\app.exe"}, 2),
+        ({"pid": 101}, 2),
+        ({"name": "other.exe"}, 2),
+        ({"command_line": ""}, 1),
+        ({"started": "", "command_line": "app.exe --other"}, 2),
+    ],
+    ids=[
+        "started later",
+        "another program file",
+        "another process id",
+        "another name",
+        "texts not read again",
+        "no start time",
+    ],
+)
+def test_which_processes_of_two_files_are_one(bench: Bench, change: dict[str, Any], programs: int) -> None:
+    diff = bench.diff(Side(files=[entry("a.txt")]), Side(files=[entry("a.txt", "b")]))
+    first = bench.log([write(A)], name="1.pml")
+    second = write_pml(
+        bench.folder / "2.pml", processes=[replace(APP, **change)], events=[_at(write(A), 1000)], host="PC-ONE"
+    )
+
+    assert len(bench.explain(diff, first, second).processes) == programs
+
+
+def test_a_program_in_two_csv_logs_is_one(bench: Bench) -> None:
+    diff = bench.diff(Side(files=[entry("a.txt")]), Side(files=[entry("a.txt", "b")]))
+    logs = [_csv(bench, [write(A, by=by)], f"{by}-{part}.csv") for part in range(2) for by in (0, 2)]
+
+    result = bench.explain(diff, *logs)
+
+    assert [row.causes for row in result.rows.values()] == [[f"{WRITE} x2", "indexer.exe WriteFile write x2"]]
+    assert result.processes == ["app.exe", "indexer.exe"]
 
 
 @pytest.mark.parametrize(

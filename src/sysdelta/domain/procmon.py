@@ -18,6 +18,7 @@ Example:
 from __future__ import annotations
 
 from dataclasses import dataclass
+from hashlib import blake2b
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, NamedTuple, Protocol, Self
 
@@ -28,6 +29,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
 
     from .procmon_paths import ChangeRow
+
+_IDENTITY_BYTES: Final = 16
 
 #: The process id of ``System``, the process Windows itself writes and flushes from.
 SYSTEM_PID: Final = 4
@@ -528,6 +531,31 @@ _DETAIL_RULES: Final[Mapping[str, Callable[[EventDetail], tuple[ChangeEffect, ..
 )
 
 
+def process_identity(process: LogProcess) -> bytes:
+    r"""Return what tells *process* from every other one of a recording, also across its files.
+
+    Windows gives a process id again once its process has ended, so the start time belongs to it. A log
+    without start times, a CSV, leaves the texts: two processes that agree in all of them count as one.
+
+    Args:
+        process: A process of a log.
+
+    Returns:
+        A digest of fixed size, because a command line can be long and every process is remembered.
+
+    Example:
+        >>> first = LogProcess(name="app.exe", pid=100, started="2026-01-01T00:00:00Z")
+        >>> later = LogProcess(name="app.exe", pid=100, started="2026-01-01T00:05:00Z")
+        >>> process_identity(first) == process_identity(later)
+        False
+    """
+    texts = (process.image_path, process.started)
+    if not process.started:
+        texts = (process.image_path, process.user, process.command_line)
+    # repr keeps neighbouring texts apart whatever characters they hold.
+    return blake2b(repr((process.name, process.pid, texts)).encode(), digest_size=_IDENTITY_BYTES).digest()
+
+
 def is_system(process: LogProcess) -> bool:
     """Tell whether *process* is ``System``, which writes for other programs.
 
@@ -889,6 +917,7 @@ __all__ = [
     "is_known_operation",
     "is_system",
     "passive_effect",
+    "process_identity",
     "stream_effects",
     "takes_back_deletion",
 ]
