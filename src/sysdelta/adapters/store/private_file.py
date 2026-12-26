@@ -287,7 +287,8 @@ def has_trusted_owner(opened: int) -> bool:
 def restrict_folder(opened: int) -> None:
     """Close a folder to everybody but its user, administrators and the system.
 
-    Windows passes the rights on to what is in the folder and takes its rights from there.
+    Only the folder itself changes. What is made in it later takes its rights; what already lies in it keeps
+    its own, because it can be a hard link to a file elsewhere.
 
     Args:
         opened: The handle of the folder, from :func:`open_folder`.
@@ -299,22 +300,10 @@ def restrict_folder(opened: int) -> None:
         if sys.platform != "win32":
             return
         advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
-        advapi32.GetSecurityDescriptorDacl.argtypes = [ctypes.c_void_p] * 4
-        advapi32.SetSecurityInfo.argtypes = [
-            ctypes.c_void_p,
-            ctypes.c_int32,
-            ctypes.c_uint32,
-            *[ctypes.c_void_p] * 4,
-        ]
-        advapi32.SetSecurityInfo.restype = ctypes.c_uint32
-        present, access_list, defaulted = ctypes.c_int32(), ctypes.c_void_p(), ctypes.c_int32()
-        if not advapi32.GetSecurityDescriptorDacl(
-            descriptor, ctypes.byref(present), ctypes.byref(access_list), ctypes.byref(defaulted)
-        ):
+        # SetSecurityInfo, which Microsoft names for files, passes the rights on to the content by itself.
+        advapi32.SetKernelObjectSecurity.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p]
+        if not advapi32.SetKernelObjectSecurity(opened, _PROTECTED_ACCESS_LIST, descriptor):
             raise ctypes.WinError(ctypes.get_last_error())
-        error = advapi32.SetSecurityInfo(opened, _FILE_OBJECT, _PROTECTED_ACCESS_LIST, None, None, access_list, None)
-        if error:
-            raise ctypes.WinError(error)
 
 
 __all__ = ["attributes_of", "create_private_file", "has_trusted_owner", "open_folder", "restrict_folder"]

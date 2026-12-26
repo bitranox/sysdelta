@@ -291,8 +291,9 @@ def test_a_file_this_user_cannot_open_stops_no_run(home: Path) -> None:
     locked = cache_folder(home) / "locked"
     locked.mkdir()
     (locked / "file").write_bytes(b"x")
-    set_owner(locked, SYSTEM)
+    # In this order: a change of the owner turns inherited rights into the folder's own, which would then stay.
     run_tool("icacls", str(locked), "/inheritance:r", "/grant", f"*{SYSTEM}:(OI)(CI)F")
+    set_owner(locked, SYSTEM)
 
     with without_elevation():
         with pytest.raises(PermissionError):
@@ -301,19 +302,40 @@ def test_a_file_this_user_cannot_open_stops_no_run(home: Path) -> None:
 
 
 @pytest.mark.os_windows
-def test_a_file_already_in_the_folder_is_closed_to_others_too(home: Path) -> None:
+def test_only_what_is_made_in_the_folder_from_now_on_takes_its_rights(home: Path) -> None:
     run_tool("icacls", str(home), "/grant", "*S-1-1-0:(OI)(CI)(RX)")
     left = _leave(home, LEFT, age=HOUR)
-    assert ";;;WD)" in _sddl(left)
+    before = _sddl(left)
+    assert ";;;WD)" in before
+
+    with scratch_output(environ=cache_environ(home)):
+        made = cache_folder(home) / "made"
+        made.write_bytes(b"x")
+        rights = _sddl(made)
+
+    assert _sddl(left) == before
+    assert ";ID;FA;;;SY)" in rights
+    assert ";;;WD)" not in rights
+
+
+@pytest.mark.os_windows
+def test_a_file_elsewhere_that_is_linked_into_the_folder_keeps_its_rights(home: Path, tmp_path: Path) -> None:
+    """A hard link is the file itself, so rights passed on to the folder's content would reach it."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    run_tool("icacls", str(outside), "/grant", "*S-1-1-0:(OI)(CI)(RX)")
+    (outside / "file").write_bytes(b"x")
+    cache_folder(home).mkdir()
+    (cache_folder(home) / "linked").hardlink_to(outside / "file")
+    before = _sddl(outside / "file")
 
     _enter_and_leave(home)
 
-    assert ";;;WD)" not in _sddl(left)
+    assert _sddl(outside / "file") == before
 
 
 @pytest.mark.os_windows
 def test_what_a_junction_in_the_folder_leads_to_keeps_its_rights(home: Path, tmp_path: Path) -> None:
-    """Windows passes the rights of a folder on to what lies in it."""
     target = tmp_path / "shared"
     target.mkdir()
     (target / "file").write_bytes(b"x")

@@ -76,5 +76,7 @@ def test_the_rights_go_to_the_folder_that_was_opened_whatever_has_its_name_now(t
         before = _rights(folder)
         restrict_folder(opened)
 
-    assert "D:P" in _rights(tmp_path / "moved")
+    rights = _rights(tmp_path / "moved")
+    assert "D:P" in rights
+    assert "(A;OICI;FA;;;SY)" in rights
     assert _rights(folder) == before
