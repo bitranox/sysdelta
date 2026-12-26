@@ -39,6 +39,7 @@ from ..domain.procmon import (
 from ..domain.procmon_paths import (
     event_subject,
     is_at_or_below,
+    is_beyond_bounds,
     kind_of_operation,
     moved_path,
     row_subjects,
@@ -166,6 +167,14 @@ class _Deed(NamedTuple):
     new_path: str | None
 
 
+def _is_too_deep(event: LogEvent, kind: SubjectKind) -> bool:
+    """Tell whether a path of *event* has more names or characters than the trace takes."""
+    if is_beyond_bounds(event_subject(kind, event.path).subject.key):
+        return True
+    new = event.detail.new_path
+    return new is not None and is_beyond_bounds(event_subject(kind, moved_path(kind, event.path, new)).subject.key)
+
+
 def _deed(event: LogEvent, kind: SubjectKind, effects: tuple[ChangeEffect, ...]) -> _Deed:
     subject, stream = event_subject(kind, event.path)
     done = stream_effects(effects) if stream else effects
@@ -204,6 +213,9 @@ class _Reading:
 
     def take_event(self, event: LogEvent) -> None:
         kind = kind_of_operation(event.operation)
+        if _is_too_deep(event, kind):
+            self.seen.damaged += 1
+            return
         if kind != SubjectKind.FILE:
             self._note_user(event.path)
         if not self._is_between_the_snapshots(event.time_ns):

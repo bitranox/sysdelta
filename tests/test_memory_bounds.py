@@ -15,7 +15,7 @@ byte per 32 bytes of the file.
 names of a log are kept in a store on disk with a page cache of 64 MiB, so a log of ever new names takes
 up to that much more; ``test_store_trace.py`` measures that part. The report is measured apart, on a
 result that is written already, because reading a log keeps the number of each program and so grows by a
-few hundred bytes for each.
+few hundred bytes for each. Logs with a path of 500 and of 16,000 names show that a path costs no more the deeper it is.
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ import pytest
 from hive_builder import HiveBuilder, K, V
 from layer_roots import SYSTEM_LAYER_ROOT_VARIABLES, USER_LAYER_ROOT_VARIABLES
 from pml_writer import write_csv_log
-from procmon_bench import PROCESSES, Bench, Side, entry, write
+from procmon_bench import PROCESSES, Bench, Side, delete, entry, rename, write
 from procmon_result import Change, write_result, written_by
 from rss_probe import run_and_measure
 from scratch_env import cache_environ
@@ -39,7 +39,9 @@ from scratch_env import cache_environ
 from sysdelta.domain.procmon import LogProcess
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterable, Iterator
+
+    from pml_writer import EventSpec
 
 SMALL_FILES = 2_000
 LARGE_FILES = 40_000
@@ -206,7 +208,11 @@ def cache_in_tmp_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 def _write_log(bench: Bench, kind: str, events: int) -> Path:
     """A log of *events* writes that come round to every changed file again and again."""
     made = (write(f"C:\\work\\f{number % CHANGED_FILES:04}.txt", by=number % 3) for number in range(events))
-    path = bench.folder / f"{events}.{kind}"
+    return _log_of(bench, kind, made, name=str(events))
+
+
+def _log_of(bench: Bench, kind: str, made: Iterable[EventSpec], *, name: str) -> Path:
+    path = bench.folder / f"{name}.{kind}"
     if kind == "pml":
         return bench.log(made, name=path.name)
     columns = "Time of Day", "Process Name", "PID", "Operation", "Path", "Result", "Detail", "Command Line"
@@ -229,6 +235,56 @@ def test_procmon_peak_memory_is_flat_across_log_sizes(tmp_path: Path, kind: str,
     )
 
     assert large <= small * 1.3, (small, large)
+
+
+def _deep_events(what: str, names: int) -> list[EventSpec]:
+    """Events of one sort about a path of so many names, inside and outside the diff, after a rename.
+
+    Only after a rename does the store look for old names in the paths of the log.
+    """
+    inside, outside = (f"C:\\{top}" + "\\d" * (names - 2) for top in ("work", "else"))
+    first = rename("C:\\work\\x", "C:\\work\\y")
+    match what:
+        case "write":
+            return [first, write(inside), write(outside)]
+        case "delete":
+            return [first, delete(inside), delete(outside)]
+        case "rename from":
+            return [first, rename(outside, "C:\\work\\f.txt"), rename(inside, "C:\\work\\f.txt")]
+        case _:
+            return [first, rename("C:\\work\\f.txt", inside), rename("C:\\work\\g.txt", outside)]
+
+
+@pytest.mark.os_posix
+@pytest.mark.usefixtures("cache_in_tmp_path")
+@pytest.mark.parametrize("kind", ["pml", "csv"])
+@pytest.mark.parametrize("what", ["write", "delete", "rename from", "rename to"])
+def test_procmon_peak_memory_is_flat_across_the_depth_of_a_path(tmp_path: Path, what: str, kind: str) -> None:
+    bench = Bench(tmp_path)
+    diff = bench.diff(Side(files=[entry("f.txt")]), Side(files=[entry("f.txt", "b", changed_at=2)]))
+
+    # A path in a log of Process Monitor has at most 32,767 characters, so at most 16,383 names.
+    small, large = (
+        _measured("procmon", str(diff), str(_log_of(bench, kind, _deep_events(what, names), name=str(names))))
+        for names in (500, 16_000)
+    )
+
+    assert large <= small * 1.3, (small, large)
+
+
+@pytest.mark.os_posix
+@pytest.mark.usefixtures("cache_in_tmp_path")
+def test_procmon_peak_memory_is_flat_across_the_depth_of_a_change(tmp_path: Path) -> None:
+    peaks: list[int] = []
+    for names in (500, 16_000):
+        folder = tmp_path / str(names)
+        folder.mkdir()
+        bench, path = Bench(folder), "d/" * names + "f.txt"
+        diff = bench.diff(Side(files=[entry(path)]), Side(files=[entry(path, "b", changed_at=2)]))
+        log = bench.log([rename("C:\\work\\x", "C:\\work\\y"), write("C:\\work\\y")])
+        peaks.append(_measured("procmon", str(diff), str(log)))
+
+    assert peaks[1] <= peaks[0] * 1.3, peaks
 
 
 @pytest.mark.os_posix

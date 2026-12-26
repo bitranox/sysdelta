@@ -26,6 +26,14 @@ if TYPE_CHECKING:
 #: Separates the names in a key; no name of a file, key or value keeps this character.
 SEPARATOR: Final = MATCH_SEPARATOR
 
+# Every folder or key around a name is looked up by its full path, so what one event costs grows with the length of its
+# path times the number of names in it. Windows allows a path 32,767 characters, which is up to 16,383 names.
+#: The most characters of a key: the longest path Windows takes.
+MAX_KEY_LENGTH: Final = 32_767
+#: The most names in a key. Registry keys lie at most 512 deep; a value adds one name and ``HKCC`` stands for five. For
+#: files Windows sets no such limit, but the 260 characters of an ordinary path hold at most 130 names.
+MAX_KEY_NAMES: Final = 520
+
 
 class Subject(NamedTuple):
     r"""One file, key or value, under the key it is looked up by.
@@ -233,6 +241,16 @@ def ancestors(key: str) -> Iterator[str]:
         yield key
 
 
+def is_beyond_bounds(key: str) -> bool:
+    r"""Tell whether *key* is longer or has more names than any path a program really uses.
+
+    Example:
+        >>> is_beyond_bounds("c:\x01work\x01a.txt"), is_beyond_bounds("c:" + "\x01d" * 16_000)
+        (False, True)
+    """
+    return len(key) > MAX_KEY_LENGTH or key.count(SEPARATOR) >= MAX_KEY_NAMES
+
+
 def is_at_or_below(key: str, top: str) -> bool:
     r"""Tell whether *key* is *top* or lies below it.
 
@@ -349,6 +367,8 @@ def shown_sid(path: str) -> str | None:
 
 
 __all__ = [
+    "MAX_KEY_LENGTH",
+    "MAX_KEY_NAMES",
     "SEPARATOR",
     "ChangeRow",
     "EventSubject",
@@ -357,6 +377,7 @@ __all__ = [
     "ancestors",
     "event_subject",
     "is_at_or_below",
+    "is_beyond_bounds",
     "kind_of_operation",
     "moved_path",
     "row_subjects",

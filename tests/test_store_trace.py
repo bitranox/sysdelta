@@ -1307,6 +1307,102 @@ def test_leaving_the_context_closes_the_file_so_it_can_be_deleted(tmp_path: Path
     assert list(tmp_path.iterdir()) == []
 
 
+def _tower(letter: str) -> str:
+    """A path of 512 names with the drive; two of them in one path are beyond the bound."""
+    return "\\".join([letter] * 511)
+
+
+@pytest.mark.os_agnostic
+def test_what_a_move_would_take_beyond_the_bound_is_followed_no_further(log: TraceLog) -> None:
+    log.create(1, file(f"new\\{_tower('a')[:-8]}\\f"))
+    log.create(1, file("new\\g"))
+    log.rename(2, file("new"), file(_tower("b")))
+
+    assert log.found(file(f"{_tower('b')}\\g"))[0] == Found(1, "create")
+    assert log.found(file(f"{_tower('b')}\\{_tower('a')[:-8]}\\f")) == []
+
+
+@pytest.mark.os_agnostic
+def test_an_event_under_an_old_name_that_leads_beyond_the_bound_stays_there(log: TraceLog) -> None:
+    log.rename(2, file("old"), file(_tower("b")))
+    log.write(1, file(f"old\\{_tower('a')[:-8]}"))
+    log.write(1, file("old\\g"))
+
+    assert Found(1, "write") in log.found(file(f"{_tower('b')}\\g"))
+    assert Found(1, "write") in log.found(file(f"old\\{_tower('a')[:-8]}"))
+
+
+@pytest.mark.os_agnostic
+def test_a_value_moves_with_its_key_only_within_the_bound(log: TraceLog) -> None:
+    log.write(1, value("Old", "v"))
+    log.write(1, value(f"Old\\{_tower('a')[:-8]}", "v"))
+    log.rename(2, key("Old"), key(_tower("b")))
+
+    assert log.found(value(_tower("b"), "v"))[0] == Found(1, "write")
+    assert log.found(value(f"{_tower('b')}\\{_tower('a')[:-8]}", "v")) == []
+
+
+@pytest.mark.os_agnostic
+def test_an_old_name_that_a_move_leads_beyond_the_bound_is_followed_no_further(log: TraceLog) -> None:
+    log.rename(2, file("old"), file(f"top\\{_tower('a')[:-8]}"))
+    log.rename(2, file("top"), file(_tower("b")))
+    log.rename(2, file(_tower("b")), file("short"))
+    log.write(1, file("old\\g"))
+
+    assert Found(1, "write") in log.found(file("old\\g"))
+    assert Found(1, "write") not in log.found(file(f"short\\{_tower('a')[:-8]}\\g"))
+
+
+@pytest.mark.os_agnostic
+def test_a_new_name_beside_an_old_one_is_kept_when_the_folder_would_make_it_too_long(log: TraceLog) -> None:
+    longer = file("old\\" + "n" * 900)
+    log.rename(2, file("old"), file("\\".join(["d" * 319] * 100)))
+    log.write(1, file("old\\a"))
+    log.rename(2, file("old\\a"), longer)
+
+    assert Found(1, "write") in log.found(longer)
+
+
+_TOWERS = """
+import sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+from trace_log import TraceLog, file, key, value
+from sysdelta.adapters.store.connection import create_partial
+from sysdelta.adapters.store.trace import TraceStore
+
+rounds = int(sys.argv[3])
+tower = "\\\\".join(["d"] * 500)
+with TraceStore(create_partial(Path(sys.argv[2]))) as trace:
+    log = TraceLog(trace)
+    # Forwards: each round puts 500 names in front of all names so far.
+    for number in range(rounds):
+        log.write(1, file(f"f{number}\\\\x"))
+        log.rename(1, file(f"f{number}"), file(f"f{number + 1}\\\\{tower}"))
+        log.write(1, file(f"f0\\\\x"))
+        log.write(1, value(f"k{number}\\\\x", "v"))
+        log.rename(1, key(f"k{number}"), key(f"k{number + 1}\\\\{tower}"))
+    log.found(file(f"f{rounds}\\\\x"))
+    # Backwards: each step from the last name to the first puts 500 names between.
+    for number in range(rounds):
+        log.rename(1, file(f"b{number}\\\\{tower}"), file(f"b{number + 1}"))
+    log.found(file(f"b{rounds}\\\\x"))
+"""
+
+
+@pytest.mark.os_posix
+def test_memory_does_not_grow_with_names_that_moves_put_together(tmp_path: Path) -> None:
+    peaks: list[int] = []
+    for rounds in (5, 40):
+        command = [sys.executable, "-c", _TOWERS, str(Path(__file__).parent), str(tmp_path / f"{rounds}"), str(rounds)]
+        exit_code, peak = run_and_measure(command)
+        assert exit_code == 0
+        peaks.append(peak)
+
+    assert peaks[1] <= peaks[0] * 1.3, peaks
+
+
 @pytest.fixture
 def plans() -> Iterator[dict[str, str]]:
     """The query plan of each statement of the store, on its empty schema."""

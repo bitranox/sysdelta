@@ -738,7 +738,10 @@ is listed too, marked `earlier`. A rename or a deletion of a folder or key also 
 are in the module's docstring.
 
 **Memory.** Held are one event, one change, a number for each process of the log, and SQLite's page
-cache, at most 64 MiB for the working store. Names, acts and changes are on disk.
+cache, at most 64 MiB for the working store. Names, acts and changes are on disk. For one event the store looks up
+every folder or key around its name by the full path, so a path may have at most 520 names and 32,767 characters: an
+event beyond that is left out and counts as damaged, and a change beyond it is `no`. Registry keys lie at most 512
+deep, and a path of 260 characters holds at most 130 names.
 
 `--json` data: `kind`, `output` (null without `-o`), `summary` (per category the count of `yes`,
 `possible` and `no`), `hidden`, `events` (what was read and left out), `user_sid`, `processes`,

@@ -32,7 +32,10 @@ One thing stays wrong: a rename adds at most 100 older spellings, those with the
 through a further one goes where its folder went: when the file there was renamed and its old name was made again, to
 that new file.
 
-Memory holds a bounded number of names and of acts not yet written, and SQLite's page cache of fixed size.
+Memory holds a bounded number of names and of acts not yet written, and SQLite's page cache of fixed size. For one name
+it holds all names around it, so a path has at most ``MAX_KEY_NAMES`` names. The caller takes no event beyond that, but
+moves can put a longer path together: what a move would take there is followed no further, an event that an old name
+would lead there stays under the old name, and nothing is found for a change that lies there.
 
 Example:
     >>> import tempfile
@@ -60,11 +63,20 @@ from __future__ import annotations
 import json
 import sqlite3
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, NamedTuple, Self
 
 from ...application.models import Act
 from ...domain.enums import ChangeEffect, SubjectKind
-from ...domain.procmon_paths import SEPARATOR, Subject, ancestors, is_at_or_below
+from ...domain.procmon_paths import (
+    MAX_KEY_LENGTH,
+    MAX_KEY_NAMES,
+    SEPARATOR,
+    Subject,
+    ancestors,
+    is_at_or_below,
+    is_beyond_bounds,
+)
 from .connection import bindable, create_store, fetched_rows, store_error
 
 if TYPE_CHECKING:
@@ -77,6 +89,7 @@ if TYPE_CHECKING:
 #: The page cache of this store, in KiB. The other stores are written in order and need 256 KiB; this one
 #: looks up a random name per event: 1,200,000 events took 64 us each with 256 KiB and 23 us with 64 MiB.
 _CACHE_SIZE_KIB: Final = 64 * 1024
+_BOUNDS: Final = MappingProxyType({"max_length": MAX_KEY_LENGTH, "max_names": MAX_KEY_NAMES})
 #: The names whose current life is kept in memory. All are dropped when names change hands.
 _KNOWN_NAMES_MAX: Final = 4_096
 #: The acts that wait in memory for one common write.
@@ -171,12 +184,18 @@ SELECT names.space, :new || substr(names.name, :rest), lives.node, :position, 'r
 FROM names JOIN lives ON lives.life = names.life
 WHERE names.space = :space AND names.name >= :top AND names.name < :top || char(2)
 AND (names.name = :top OR names.name > :top || char(1)) AND names.live = 1
+AND length(:new || substr(names.name, :rest)) <= :max_length
+AND length(:new || substr(names.name, :rest)) - length(replace(:new || substr(names.name, :rest), char(1), ''))
+< :max_names
 """
 _MOVE_BELOW: Final = """
 INSERT INTO lives (space, name, node, started, began)
 SELECT names.space, :new || substr(names.name, :rest), lives.node, :position, 'rename'
 FROM names JOIN lives ON lives.life = names.life
 WHERE names.space = :space AND names.name > :top || char(1) AND names.name < :top || char(2) AND names.live = 1
+AND length(:new || substr(names.name, :rest)) <= :max_length
+AND length(:new || substr(names.name, :rest)) - length(replace(:new || substr(names.name, :rest), char(1), ''))
+< :max_names
 """
 _SET_MOVED_NAMES: Final = """
 INSERT INTO names (space, name, life, live) SELECT space, name, life, 1 FROM lives WHERE life > :life
@@ -199,11 +218,14 @@ _FORWARD_ALIASES: Final = """
 UPDATE aliases SET new = :new || substr(new, :rest)
 WHERE space = :space AND new >= :top AND new < :top || char(2) AND (new = :top OR new > :top || char(1))
 """
-# An alias that would lead to its own old name or below it: what it leads to is an old name again, only longer.
+# An alias that would lead to its own old name or below it: what it leads to is an old name again, only longer. One that
+# would lead beyond the bounds goes too.
 _DROP_LOOPS: Final = """
 DELETE FROM aliases
 WHERE space = :space AND new >= :top AND new < :top || char(2) AND (new = :top OR new > :top || char(1))
-AND instr(:new || substr(new, :rest) || char(1), old || char(1)) = 1
+AND (instr(:new || substr(new, :rest) || char(1), old || char(1)) = 1
+OR length(:new || substr(new, :rest)) > :max_length
+OR length(:new || substr(new, :rest)) - length(replace(:new || substr(new, :rest), char(1), '')) >= :max_names)
 """
 # What went to a folder around the old name spells the old name in an older way. An alias that is there already
 # belongs to an older file of that spelling. The inner limit keeps a folder with many old names from being read whole.
@@ -213,6 +235,9 @@ SELECT :space, went.old || substr(:top, length(went.new) + 1), :new, went.replac
 FROM json_each(:around) AS folder CROSS JOIN aliases AS went ON went.space = :space AND went.old IN (
 SELECT old FROM aliases WHERE space = :space AND new = folder.value ORDER BY replaced, old LIMIT :most)
 WHERE instr(:new || char(1), went.old || substr(:top, length(went.new) + 1) || char(1)) <> 1
+AND length(went.old || substr(:top, length(went.new) + 1)) <= :max_length
+AND length(went.old || substr(:top, length(went.new) + 1))
+- length(replace(went.old || substr(:top, length(went.new) + 1), char(1), '')) < :max_names
 ORDER BY went.replaced, went.old LIMIT :most
 ON CONFLICT (space, old) DO NOTHING
 """
@@ -431,6 +456,11 @@ def _holders(subject: Subject) -> list[str]:
     return ([] if subject.kind == _VALUE else [subject.key]) + _around(subject)
 
 
+def _as_list(names: Sequence[str]) -> str:
+    """Return *names* as the JSON list a statement takes. Escapes would make it up to six times as long."""
+    return json.dumps(names, ensure_ascii=False)
+
+
 def _keys_around(asked: RowSubject) -> list[str]:
     """Return the names around *asked*, of the key first in which a value lies.
 
@@ -577,7 +607,7 @@ class TraceStore:
             self._count(self._current(old).life, event, ChangeEffect.METADATA)
             self._count_child(event, old)
             return
-        move = {"space": old.kind, "top": old.key, "new": new.key, "rest": len(old.key) + 1}
+        move = {"space": old.kind, "top": old.key, "new": new.key, "rest": len(old.key) + 1, **_BOUNDS}
         self._run(
             _ADD_MOVE,
             **move,
@@ -602,7 +632,7 @@ class TraceStore:
     def _lead_on(self, old: Subject, move: Mapping[str, object]) -> None:
         """Let the name *old*, its older spellings and what led to it lead to the new name of *move*."""
         if self._has_aliases:
-            self._run(_ADD_SPELLINGS, **move, around=json.dumps(_around(old)), most=_SPELLINGS_MAX)
+            self._run(_ADD_SPELLINGS, **move, around=_as_list(_around(old)), most=_SPELLINGS_MAX)
             self._run(_DROP_LOOPS, **move)
             self._run(_FORWARD_ALIASES, **move)
         self._run(_ADD_ALIAS, **move)
@@ -641,11 +671,14 @@ class TraceStore:
             return subject
         space = _alias_space(subject.kind)
         for _ in range(_ALIAS_STEPS_MAX):
-            names = json.dumps(holders(subject))
+            names = _as_list(holders(subject))
             row: tuple[str, str] | None = self._run(_FIND_ALIAS, space=space, names=names).fetchone()
             if row is None or is_at_or_below(row[1], row[0]):
                 break
-            subject = Subject(subject.kind, row[1] + subject.key[len(row[0]) :])
+            leads_to = row[1] + subject.key[len(row[0]) :]
+            if is_beyond_bounds(leads_to):
+                break
+            subject = Subject(subject.kind, leads_to)
         return subject
 
     def _resolved(self, subject: Subject) -> Subject:
@@ -660,7 +693,7 @@ class TraceStore:
         """
         if subject.kind == _FILE:
             if self._has_aliases:
-                self._run(_DROP_ALIASES, space=_FILE, names=json.dumps(_around(subject)))
+                self._run(_DROP_ALIASES, space=_FILE, names=_as_list(_around(subject)))
             self._drop_aliases(subject)
             return subject
         made = self._aliased(subject, _around)
@@ -676,6 +709,8 @@ class TraceStore:
             return self._made(new)
         old_folder, new_folder = (len(subject.key.rpartition(SEPARATOR)[0]) for subject in (old, new))
         given = Subject(new.kind, old.key[:old_folder] + new.key[new_folder:])
+        if is_beyond_bounds(given.key):
+            return self._made(new)
         self._drop_aliases(new, given)
         return given
 
@@ -766,6 +801,8 @@ class TraceStore:
         for sql in _CLEAR:
             self._run(sql)
         for one in asked:
+            if is_beyond_bounds(one.subject.key):
+                continue
             last = self._find(one.subject) or _NO_LIFE
             self._reach_acts(one, last)
             self._reach_chain(one)
@@ -783,7 +820,7 @@ class TraceStore:
         if last.live:
             self._run(_REACH_OTHER_NAMES, node=last.node, name=subject.key)
         if subject.kind != _FILE:
-            self._run(_REACH_HIVES, keys=json.dumps(_keys_around(asked)))
+            self._run(_REACH_HIVES, keys=_as_list(_keys_around(asked)))
         if asked.value_key is not None:
             self._run(_REACH_KEY_DELETIONS, key=asked.value_key.key, started=last.started)
 
@@ -805,7 +842,7 @@ class TraceStore:
     def _last_move(self, space: SubjectKind, names: list[str], *, before: int) -> tuple[int, str, str] | None:
         """Return position, old and new name of the last move to one of *names* before the position *before*."""
         row: tuple[int, str, str] | None
-        row = self._run(_FIND_LAST_MOVE, space=space, names=json.dumps(names), before=before).fetchone()
+        row = self._run(_FIND_LAST_MOVE, space=space, names=_as_list(names), before=before).fetchone()
         return row
 
     def _reach_chain(self, asked: RowSubject) -> None:
@@ -822,6 +859,8 @@ class TraceStore:
                 return
             self._run(_REACH_CHAINED_MOVE, position=position, name=asked.subject.key)
             name, before = old + name[len(new) :], position
+            if is_beyond_bounds(name):
+                return
             around = _names_from(old + around[0][len(new) :])
 
     def _taken(self, space: SubjectKind, name: str, after: int, before: int) -> bool:
@@ -830,7 +869,7 @@ class TraceStore:
 
     def _reach_moves(self, asked: RowSubject, last: _Life) -> None:
         """Rule d of the module docstring."""
-        space, names = _alias_space(asked.subject.kind), json.dumps(_moved_with(asked))
+        space, names = _alias_space(asked.subject.kind), _as_list(_moved_with(asked))
         for sql in (_REACH_MOVES_FROM, _REACH_MOVES_TO):
             self._run(sql, space=space, names=names, name=asked.subject.key, started=last.started)
 

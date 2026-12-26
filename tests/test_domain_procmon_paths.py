@@ -12,6 +12,7 @@ from sysdelta.domain.procmon_paths import (
     ancestors,
     event_subject,
     is_at_or_below,
+    is_beyond_bounds,
     kind_of_operation,
     moved_path,
     row_subjects,
@@ -273,6 +274,31 @@ def test_a_new_name_is_complete_or_stands_beside_the_old_one(
     kind: SubjectKind, old: str, new: str, expected: str
 ) -> None:
     assert moved_path(kind, old, new) == expected
+
+
+def test_what_windows_allows_is_within_the_bounds() -> None:
+    # Keys can lie 512 deep, a value adds one, and HKCC stands for four keys below HKLM.
+    value = key_of(VALUE, "HKCC\\" + "\\".join(["k"] * 511) + "\\v")
+    # A name has at most 255 characters and a path 32,767.
+    file = key_of(FILE, "C:\\" + "\\".join(["n" * 255] * 127) + "\\" + "n" * 252)
+
+    assert len(file) == 32_767
+    assert not is_beyond_bounds(value)
+    assert not is_beyond_bounds(file)
+
+
+@pytest.mark.parametrize(
+    ("key", "expected"),
+    [
+        ("a" + "\x01a" * 519, False),
+        ("a" + "\x01a" * 520, True),
+        ("\x01" * 520, True),
+        ("a" * 32_767, False),
+        ("a" * 32_768, True),
+    ],
+)
+def test_a_path_beyond_a_bound_is_told(key: str, expected: bool) -> None:
+    assert is_beyond_bounds(key) is expected
 
 
 @pytest.mark.parametrize(

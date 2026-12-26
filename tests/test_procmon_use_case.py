@@ -585,6 +585,40 @@ def test_a_damaged_event_is_left_out_and_told(bench: Bench) -> None:
     assert [row.causes for row in result.rows.values()] == [[WRITE]]
 
 
+#: With the drive, the most names a path may have.
+AT_THE_BOUND = "C:\\work" + "\\d" * 517 + "\\a.txt"
+BEYOND = "C:\\work" + "\\d" * 518 + "\\a.txt"
+
+
+@pytest.mark.parametrize("kind", ["pml", "csv"])
+def test_a_path_of_the_most_names_is_followed_and_a_deeper_one_is_damaged(bench: Bench, kind: str) -> None:
+    diff = bench.diff(
+        Side(files=[entry("a.txt"), entry("b.txt")]),
+        Side(files=[entry("a.txt", "b", changed_at=2), entry("b.txt", "b", changed_at=2)]),
+    )
+    beyond = [write(BEYOND), delete(BEYOND), rename(BEYOND, "C:\\work\\b.txt"), rename("C:\\work\\b.txt", BEYOND)]
+    outside = [write(BEYOND.replace("work", "else")), event("ReadFile", BEYOND)]
+    followed = [write(AT_THE_BOUND, by=BY_INDEXER), rename(AT_THE_BOUND, A)]
+
+    events = [*beyond, *outside, *followed]
+    result = bench.explain(diff, bench.log(events) if kind == "pml" else _csv(bench, events))
+
+    assert result.rows == {
+        f"modified {A}": Row("yes", ["indexer.exe WriteFile write", RENAME]),
+        "modified C:\\work\\b.txt": Row("no", []),
+    }
+    assert result.notice("log_damaged_events") == "6 events could not be read and were left out"
+    counts = result.result.events
+    assert (counts.read, counts.damaged, counts.changing) == (8, 6, 2)
+
+
+def test_a_change_whose_path_is_beyond_the_bound_is_not_explained(bench: Bench) -> None:
+    deep = BEYOND.removeprefix("C:\\work\\").replace("\\", "/")
+    diff = bench.diff(Side(files=[entry(deep)]), Side(files=[entry(deep, "b", changed_at=2)]))
+
+    assert bench.explain(diff, bench.log([write(A)])).rows == {f"modified {BEYOND}": Row("no", [])}
+
+
 def test_unknown_operations_are_named_up_to_a_limit(bench: Bench) -> None:
     diff = bench.diff(Side(files=[entry("a.txt")]), Side(files=[entry("a.txt", "b")]))
     names = [f"Operation{number:03}" + "x" * 500 for number in range(150)]
