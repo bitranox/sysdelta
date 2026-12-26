@@ -719,6 +719,7 @@ _WRITING: Final = frozenset(
 )
 _CONTENT_EFFECTS: Final = _WRITING - {ChangeEffect.DELETE}
 _CONTENT_CATEGORIES: Final = frozenset({DiffCategory.MODIFIED, DiffCategory.SILENT})
+_METADATA_CATEGORIES: Final = frozenset({DiffCategory.METADATA, DiffCategory.SELF})
 _ANY_CHANGE: Final = frozenset(ChangeEffect) - _PROVE_NOTHING
 #: The effects that explain a change, by its category.
 _EXPLAINING: Final[Mapping[DiffCategory, frozenset[ChangeEffect]]] = MappingProxyType(
@@ -738,8 +739,9 @@ _EXPLAINING: Final[Mapping[DiffCategory, frozenset[ChangeEffect]]] = MappingProx
 class Deed(Protocol):
     """What :class:`Verdict` has to know of something that was done to a file, key or value.
 
-    ``effect`` is what it did, ``earlier`` whether it was done to something that had the name before, and
-    ``via`` the move or key through which it reached the thing, None when it was done to the thing itself.
+    ``effect`` is what it did, ``earlier`` whether it was done to something that had the name before,
+    ``via`` the move or key through which it reached the thing, None when it was done to the thing itself, and
+    ``gave_name`` whether it is a LINK that gave the thing its name.
     """
 
     @property
@@ -750,6 +752,9 @@ class Deed(Protocol):
 
     @property
     def via(self) -> str | None: ...
+
+    @property
+    def gave_name(self) -> bool: ...
 
 
 def _judged_category(change: ChangeRow) -> DiffCategory:
@@ -763,6 +768,9 @@ def _judged_category(change: ChangeRow) -> DiffCategory:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Verdict:
     r"""What the deeds done to a changed thing say about the change.
+
+    A LINK puts a file under a new name, so it explains what is there now. For the name the file had already it
+    explains changed metadata, such as the number of names, and is listed beside any other change as no cause of it.
 
     Attributes:
         category: The category the change was judged as.
@@ -800,6 +808,8 @@ class Verdict:
         seen: set[ChangeEffect] = set()
         writer = False
         for deed in deeds:
+            if category not in _METADATA_CATEGORIES and _only_added_a_name(deed):
+                continue
             seen.add(deed.effect)
             writer = writer or (deed.effect in writing and not deed.earlier and deed.via is None)
         kept = {effect for effect in seen if _is_kept(effect, category, writer=writer)}
@@ -808,6 +818,11 @@ class Verdict:
     def keeps(self, deed: Deed) -> bool:
         """Tell whether *deed*, one of those the verdict was made of, is listed as a cause of the change."""
         return _is_kept(deed.effect, self.category, writer=self.writer)
+
+
+def _only_added_a_name(deed: Deed) -> bool:
+    """Tell whether *deed* gave the file another name than the one that changed, and left its content as it was."""
+    return deed.effect == ChangeEffect.LINK and not deed.gave_name
 
 
 def _is_kept(effect: ChangeEffect, category: DiffCategory, *, writer: bool) -> bool:

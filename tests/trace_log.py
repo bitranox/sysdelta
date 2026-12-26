@@ -103,6 +103,10 @@ class TraceLog:
     def acts(self, *names: Name) -> list[Act]:
         return list(self.trace.acts_on([name.looked_up for name in names]))
 
+    def naming(self, *names: Name) -> list[int]:
+        """The processes whose link gave the change that has *names* its name."""
+        return [act.process_id for act in self.acts(*names) if act.gave_name]
+
     def found(self, *names: Name) -> list[Found]:
         """What was done to one change that has *names*, in the order the trace gives it."""
         return [Found(act.process_id, act.effect.value, act.events, act.earlier, act.via) for act in self.acts(*names)]

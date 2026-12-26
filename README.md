@@ -121,6 +121,8 @@ What a log cannot tell:
 - Changes made while Process Monitor was not recording are listed as not explained.
 - A write through a memory map leaves no write event. The program that opened the file that way is
   listed as `possible`: it could have written.
+- A program that made a hard link to a file did not write the file. It explains the new name; the changed content
+  of the linked file is not explained by it, though the link is listed there.
 - When a service did the work for another program, as with many installers, the service is named. The
   log does not say who asked it.
 

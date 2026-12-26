@@ -17,7 +17,8 @@ _EFFECTS = (
     "create", "write", "metadata", "security", "delete", "rename", "link", "hive", "child",
     "write_back", "possible", "read", "failed",
 )  # fmt: skip
-#: How far each effect alone, in the order above, explains a change: y(es), p(ossible) or n(o).
+#: How far each effect alone, in the order above, explains a change: y(es), p(ossible) or n(o). The link is the one
+#: that gave the thing its name.
 _EXPLAINED = {
     DiffCategory.ADDED: "yynnnyyynpnnn",
     DiffCategory.DELETED: "nnnnyynynpnnn",
@@ -44,6 +45,7 @@ class _Deed(NamedTuple):
     effect: ChangeEffect
     earlier: bool = False
     via: str | None = None
+    gave_name: bool = False
 
 
 def _change(category: DiffCategory, *changed: str) -> ChangeRow:
@@ -78,7 +80,7 @@ def test_each_effect_alone(category: DiffCategory, position: int) -> None:
     effect = _EFFECTS[position]
     words = {"y": Explained.YES, "p": Explained.POSSIBLE, "n": Explained.NO}
 
-    explained, kept = _judged(category, _Deed(ChangeEffect(effect)))
+    explained, kept = _judged(category, _Deed(ChangeEffect(effect), gave_name=True))
 
     assert explained == words[_EXPLAINED[category][position]]
     assert kept == ([effect] if _KEPT[category][position] == "y" else [])
@@ -86,7 +88,7 @@ def test_each_effect_alone(category: DiffCategory, position: int) -> None:
 
 @pytest.mark.parametrize("effect", ["create", "write", "delete", "rename", "link", "hive"])
 def test_beside_a_writer_what_only_may_have_written_is_left_out(effect: str) -> None:
-    writer = _Deed(ChangeEffect(effect))
+    writer = _Deed(ChangeEffect(effect), gave_name=True)
     unsure = [_Deed(ChangeEffect.WRITE_BACK), _Deed(ChangeEffect.POSSIBLE)]
 
     assert _judged(DiffCategory.MODIFIED, *unsure, writer)[1] == [effect]
@@ -108,6 +110,23 @@ def test_a_write_to_an_earlier_file_or_through_a_move_leaves_the_mapping_listed(
 
     # It explains the change all the same: the content may have come with it.
     assert _judged(DiffCategory.MODIFIED, write, _Deed(ChangeEffect.POSSIBLE)) == ("yes", ["write", "possible"])
+
+
+@pytest.mark.parametrize("category", DiffCategory)
+def test_a_link_that_gave_the_file_another_name_explains_only_metadata(category: DiffCategory) -> None:
+    link, back = _Deed(ChangeEffect.LINK), _Deed(ChangeEffect.WRITE_BACK)
+
+    of_metadata = category in {DiffCategory.METADATA, DiffCategory.SELF}
+
+    assert _judged(category, link) == ("yes" if of_metadata else "no", ["link"])
+    assert _judged(category, link, back)[1] == (["link"] if of_metadata else ["link", "write_back"])
+
+
+def test_a_link_that_gave_the_file_another_name_explains_a_change_of_metadata_fields_alone() -> None:
+    link = _Deed(ChangeEffect.LINK)
+
+    assert _judged(DiffCategory.MODIFIED, link, changed=("nlink", "ctime_ns")) == ("yes", ["link"])
+    assert _judged(DiffCategory.MODIFIED, link, changed=("nlink", "size")) == ("no", ["link"])
 
 
 def test_a_program_that_changed_an_entry_of_a_folder_is_its_writer() -> None:

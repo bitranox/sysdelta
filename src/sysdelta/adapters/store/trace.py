@@ -28,6 +28,9 @@ c. the moves that brought it there, back to the first or to where another file t
 d. the other moves of it or of a folder around it, ``earlier`` where they lie before its last life;
 e. a hive loaded at a key around it, and for a value the deletion of its key.
 
+A LINK is counted once, for the life of the existing name, and found under every name of the file. It is marked
+``gave_name`` for the name it made.
+
 One thing stays wrong: a rename adds at most 100 older spellings, those with the fewest renamed folders first. An event
 through a further one goes where its folder went: when the file there was renamed and its old name was made again, to
 that new file.
@@ -104,9 +107,9 @@ _ALIAS_STEPS_MAX: Final = 100
 _SPELLINGS_MAX: Final = 100
 
 #: ``names`` holds the last life of each name, ``moves`` each rename, ``aliases`` where an old name went and how
-#: many renamed folders or keys that name spells the old way. The
-#: ``reached`` tables and ``found`` belong to the question last asked. They are no TEMP tables, because those
-#: lie in the system's temp folder, which is often memory.
+#: many renamed folders or keys that name spells the old way. ``linked`` is the life of the existing name for a life
+#: that a LINK began. The ``reached`` tables and ``found`` belong to the question last asked. They are no TEMP tables,
+#: because those lie in the system's temp folder, which is often memory.
 TRACE_SCHEMA: Final = """
 CREATE TABLE names (
     space TEXT NOT NULL, name TEXT NOT NULL, life INTEGER NOT NULL, live INTEGER NOT NULL,
@@ -114,7 +117,7 @@ CREATE TABLE names (
 ) WITHOUT ROWID;
 CREATE TABLE lives (
     life INTEGER PRIMARY KEY, space TEXT NOT NULL, name TEXT NOT NULL, node INTEGER NOT NULL,
-    started INTEGER NOT NULL, began TEXT NOT NULL
+    started INTEGER NOT NULL, began TEXT NOT NULL, linked INTEGER
 );
 CREATE INDEX lives_name ON lives (space, name);
 CREATE INDEX lives_node ON lives (node);
@@ -138,7 +141,7 @@ CREATE INDEX moves_old ON moves (space, old);
 CREATE INDEX moves_new ON moves (space, new);
 CREATE TABLE reached_acts (
     life INTEGER NOT NULL, process INTEGER NOT NULL, operation TEXT NOT NULL, effect TEXT NOT NULL,
-    earlier INTEGER NOT NULL, via TEXT NOT NULL,
+    earlier INTEGER NOT NULL, via TEXT NOT NULL, gave_name INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (life, process, operation, effect)
 ) WITHOUT ROWID;
 CREATE TABLE reached_moves (
@@ -147,7 +150,7 @@ CREATE TABLE reached_moves (
 CREATE TABLE found (
     process INTEGER NOT NULL, operation TEXT NOT NULL, effect TEXT NOT NULL, earlier INTEGER NOT NULL,
     via TEXT NOT NULL, events INTEGER NOT NULL, first_time TEXT NOT NULL, last_time TEXT NOT NULL,
-    first_position INTEGER NOT NULL, last_position INTEGER NOT NULL,
+    first_position INTEGER NOT NULL, last_position INTEGER NOT NULL, gave_name INTEGER NOT NULL,
     PRIMARY KEY (process, operation, effect, earlier, via)
 ) WITHOUT ROWID;
 """
@@ -159,7 +162,8 @@ SELECT names.life, names.live, lives.node, lives.started FROM names JOIN lives O
 WHERE names.space = :space AND names.name = :name
 """
 _ADD_LIFE: Final = """
-INSERT INTO lives (life, space, name, node, started, began) VALUES (:life, :space, :name, :node, :started, :began)
+INSERT INTO lives (life, space, name, node, started, began, linked)
+VALUES (:life, :space, :name, :node, :started, :began, :linked)
 """
 _SET_NAME: Final = """
 INSERT INTO names (space, name, life, live) VALUES (:space, :name, :life, 1)
@@ -296,6 +300,12 @@ WHERE lives.space = 'key' AND lives.name = :key
 ON CONFLICT (life, process, operation, effect) DO UPDATE SET earlier = excluded.earlier, via = excluded.via
 WHERE excluded.earlier < earlier
 """
+# All links made from one life of the existing name are marked, also those that made other names: each act is found
+# through that life, so where one of them is found, the one that made this name is found too.
+_MARK_NAMING_LINKS: Final = """
+UPDATE reached_acts SET gave_name = 1
+WHERE life IN (SELECT linked FROM lives WHERE space = :space AND name = :name) AND effect = 'link'
+"""
 _FIND_LAST_ACT: Final = "SELECT max(last_position) FROM acts WHERE life = :life"
 # max() of an indexed column reads one row per name, however often the name was moved to.
 _FIND_LAST_MOVE: Final = """
@@ -330,9 +340,9 @@ WHERE excluded.earlier < earlier
 """
 _MERGE_ACTS: Final = """
 INSERT INTO found
-(process, operation, effect, earlier, via, events, first_time, last_time, first_position, last_position)
+(process, operation, effect, earlier, via, events, first_time, last_time, first_position, last_position, gave_name)
 SELECT acts.process, acts.operation, acts.effect, reached_acts.earlier, reached_acts.via, acts.events,
-acts.first_time, acts.last_time, acts.first_position, acts.last_position
+acts.first_time, acts.last_time, acts.first_position, acts.last_position, reached_acts.gave_name
 FROM reached_acts CROSS JOIN acts ON acts.life = reached_acts.life AND acts.process = reached_acts.process
 AND acts.operation = reached_acts.operation AND acts.effect = reached_acts.effect
 WHERE true
@@ -341,14 +351,15 @@ events = events + excluded.events,
 first_time = CASE WHEN excluded.first_position < first_position THEN excluded.first_time ELSE first_time END,
 last_time = CASE WHEN excluded.last_position > last_position THEN excluded.last_time ELSE last_time END,
 first_position = min(first_position, excluded.first_position),
-last_position = max(last_position, excluded.last_position)
+last_position = max(last_position, excluded.last_position),
+gave_name = max(gave_name, excluded.gave_name)
 """
 # Moves come in ascending position, so the first one of a group keeps the first time and each later one is last.
 _MERGE_MOVES: Final = """
 INSERT INTO found
-(process, operation, effect, earlier, via, events, first_time, last_time, first_position, last_position)
+(process, operation, effect, earlier, via, events, first_time, last_time, first_position, last_position, gave_name)
 SELECT moves.process, moves.operation, 'rename', reached_moves.earlier, reached_moves.via, 1,
-moves.time, moves.time, moves.position, moves.position
+moves.time, moves.time, moves.position, moves.position, 0
 FROM reached_moves CROSS JOIN moves ON moves.position = reached_moves.position
 WHERE true
 ORDER BY reached_moves.position
@@ -356,7 +367,7 @@ ON CONFLICT (process, operation, effect, earlier, via) DO UPDATE SET
 events = events + 1, last_time = excluded.last_time, last_position = excluded.last_position
 """
 _READ_FOUND: Final = """
-SELECT process, operation, effect, events, first_time, last_time, earlier, via FROM found
+SELECT process, operation, effect, events, first_time, last_time, earlier, via, gave_name FROM found
 ORDER BY first_position, effect, operation, process, earlier, via
 """
 
@@ -383,6 +394,7 @@ STATEMENTS: Final = (
     _REACH_OTHER_NAMES,
     _REACH_HIVES,
     _REACH_KEY_DELETIONS,
+    _MARK_NAMING_LINKS,
     _FIND_LAST_ACT,
     _FIND_LAST_MOVE,
     _FIND_TAKEN,
@@ -548,7 +560,7 @@ class TraceStore:
             raise store_error(exc, self._path) from exc
         turn = self._turn
         for row in fetched_rows(cursor, self._path):
-            process, operation, effect, events, first_time, last_time, earlier, via = row
+            process, operation, effect, events, first_time, last_time, earlier, via, gave_name = row
             yield Act(
                 process_id=process,
                 operation=operation,
@@ -558,6 +570,7 @@ class TraceStore:
                 last_time=last_time,
                 earlier=bool(earlier),
                 via=via or None,
+                gave_name=bool(gave_name),
             )
             if self._turn != turn:
                 raise RuntimeError("the acts of a change were read on after an event or another question")
@@ -645,7 +658,9 @@ class TraceStore:
         new = self._given(event.subject, old=existing, new=named)
         life = self._current(existing)
         self._count(life.life, event, ChangeEffect.LINK)
-        self._begin(new, began="link", started=self._position, node=life.node)
+        # A link of a name to itself makes no name.
+        linked = None if new == existing else life.life
+        self._begin(new, began="link", started=self._position, node=life.node, linked=linked)
         self._count_child(event, new)
 
     # --- names ---
@@ -737,12 +752,17 @@ class TraceStore:
         life = self._begin(subject, began="seen", started=started)
         return _Life(life, live=True, node=life, started=started)
 
-    def _begin(self, subject: Subject, *, began: str, started: int, node: int | None = None) -> int:
-        """Give the name *subject* a new life, of a file of its own unless *node* is given; return its number."""
+    def _begin(
+        self, subject: Subject, *, began: str, started: int, node: int | None = None, linked: int | None = None
+    ) -> int:
+        """Give the name *subject* a new life, of a file of its own unless *node* is given; return its number.
+
+        *linked* is the life of the existing name when a link made this one.
+        """
         self._last_life += 1
         life = self._last_life
         name = {"space": subject.kind, "name": subject.key, "life": life}
-        self._run(_ADD_LIFE, **name, node=node or life, started=started, began=began)
+        self._run(_ADD_LIFE, **name, node=node or life, started=started, began=began, linked=linked)
         self._run(_SET_NAME, **name)
         return life
 
@@ -819,6 +839,7 @@ class TraceStore:
         self._run(_REACH_OWN, space=subject.kind, name=subject.key, node=node)
         if last.live:
             self._run(_REACH_OTHER_NAMES, node=last.node, name=subject.key)
+        self._run(_MARK_NAMING_LINKS, space=subject.kind, name=subject.key)
         if subject.kind != _FILE:
             self._run(_REACH_HIVES, keys=_as_list(_keys_around(asked)))
         if asked.value_key is not None:

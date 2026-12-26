@@ -925,6 +925,52 @@ def test_writes_through_two_links_have_the_times_of_the_first_and_the_last(log: 
     assert [(act.events, act.first_time, act.last_time) for act in writes] == [(len(order), "t2", f"t{len(order) + 1}")]
 
 
+@pytest.mark.os_agnostic
+def test_only_the_new_name_was_given_by_the_link(log: TraceLog) -> None:
+    log.link(1, file("x"), file("y"))
+
+    assert log.naming(file("x")) == []
+    assert log.naming(file("y")) == [1]
+    assert log.naming(file("x"), file("y")) == [1]
+
+
+@pytest.mark.os_agnostic
+def test_in_a_chain_of_links_each_name_was_given_by_its_own(log: TraceLog) -> None:
+    log.link(1, file("x"), file("y"))
+    log.link(2, file("y"), file("z"))
+
+    assert log.found(file("y")) == [Found(1, "link"), Found(2, "link")]
+    assert [log.naming(file(name)) for name in "xyz"] == [[], [1], [2]]
+
+
+@pytest.mark.os_agnostic
+def test_a_name_taken_away_and_given_back_by_a_link_was_given_by_that_link(log: TraceLog) -> None:
+    log.link(1, file("x"), file("y"))
+    log.delete(2, file("x"))
+    log.link(1, file("y"), file("x"))
+
+    assert log.found(file("x")) == [Found(1, "link", 2), Found(2, "delete")]
+    assert log.naming(file("x")) == log.naming(file("y")) == [1]
+
+
+@pytest.mark.os_agnostic
+def test_a_name_made_anew_was_not_given_by_the_link_before(log: TraceLog) -> None:
+    log.link(1, file("x"), file("y"))
+    log.delete(2, file("y"))
+    log.create(3, file("y"))
+    log.link(4, file("y"), file("z"))
+
+    assert log.naming(file("y")) == []
+
+
+@pytest.mark.os_agnostic
+def test_a_link_of_a_name_to_itself_gave_no_name(log: TraceLog) -> None:
+    log.link(1, file("x"), file("X"))
+
+    assert log.found(file("x")) == [Found(1, "link")]
+    assert log.naming(file("x")) == []
+
+
 # --- the registry ---
 
 

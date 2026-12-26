@@ -736,8 +736,10 @@ flowchart LR
 ```
 
 So the changed `a.txt` names the write to `a.tmp`, and what was done to the file that had its name before
-is listed too, marked `earlier`. A rename or a deletion of a folder or key also explains what lies below it. The rules
-are in the module's docstring.
+is listed too, marked `earlier`. A rename or a deletion of a folder or key also explains what lies below it. A hard
+link explains what is under the new name; for the name the file had already it explains changed metadata, such as
+the number of names, and is listed beside a change of content without explaining it. The rules are in the module's
+docstring, and `Verdict` (`domain/procmon.py`) says which effect explains which change.
 
 **Memory.** Held are one event, one change, a number for each process of the log, and SQLite's page
 cache, at most 64 MiB for the working store. Names, acts and changes are on disk. For one event the store looks up

@@ -35,7 +35,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 - `sysdelta procmon DIFF LOG...` names the program behind each change of a diff, from logs that
   Process Monitor saved as PML or CSV. The report lists each change with its programs, the changes no
   event explains, the totals per program and the counts; a program that could have written through a
-  memory map is marked `possible`. `-o FILE` keeps the result in one `.sdproc` SQLite file; without it
+  memory map is marked `possible`. A hard link explains the new name and the changed number of names
+  of the linked file, not its content. `-o FILE` keeps the result in one `.sdproc` SQLite file; without it
   the result lies in a private file of the user's cache folder and is deleted at the end, also when
   the run is stopped by Ctrl-C, SIGTERM (exit 143), Ctrl-Break (exit 149) or a closed terminal on
   Linux and macOS (SIGHUP, exit 129; a run started with `nohup` goes on). Report and result hold the

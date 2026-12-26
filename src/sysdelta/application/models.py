@@ -538,6 +538,8 @@ class Act:
         via: The move or the key through which it reached the thing, written ``old -> new`` for a move and as
             the key's path (in the upper case keys are compared in) for a key; None when it was done to the
             thing itself.
+        gave_name: Whether it is a LINK that gave the thing its name. A LINK without this mark only gave the
+            file one more name.
     """
 
     process_id: int
@@ -548,6 +550,7 @@ class Act:
     last_time: str
     earlier: bool = False
     via: str | None = None
+    gave_name: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

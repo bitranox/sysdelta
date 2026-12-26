@@ -124,6 +124,77 @@ def test_a_mapping_stays_listed_when_only_the_case_of_the_folder_changes(bench: 
     assert MAP in [cause.partition(" via ")[0] for cause in row.causes]
 
 
+# --- a hard link ---
+
+BAK = "C:\\work\\bak.txt"
+LINK = "indexer.exe SetLinkInformationFile link"
+
+
+def link(existing: str, new: str) -> EventSpec:
+    return event("SetLinkInformationFile", existing, by=BY_INDEXER, new_path=f"\\??\\{new}")
+
+
+def test_a_link_does_not_hide_the_program_that_may_have_written_the_file(bench: Bench) -> None:
+    diff = bench.diff(
+        Side(files=[entry("a.txt")]),
+        Side(files=[entry("a.txt", "b", changed_at=2), entry("bak.txt", "b", changed_at=2)]),
+    )
+
+    assert bench.explain(diff, bench.log([map_for_writing(A), link(A, BAK)])).rows == {
+        f"modified {A}": Row("possible", [MAP, LINK]),
+        f"added {BAK}": Row("yes", [LINK]),
+    }
+
+
+@pytest.mark.parametrize(
+    ("category", "changed", "explained"),
+    [
+        pytest.param("modified", entry("a.txt", "b", nlink=2, changed_at=2), "no", id="modified"),
+        pytest.param("silent", entry("a.txt", "b", nlink=2), "no", id="silent"),
+        pytest.param("metadata", entry("a.txt", nlink=2), "yes", id="metadata"),
+        pytest.param(
+            "type_changed", FileRecord(rel_path="a.txt", kind=EntryKind.SYMLINK, link_target="b"), "no", id="type"
+        ),
+    ],
+)
+def test_a_link_alone_explains_only_the_metadata_of_the_linked_file(
+    bench: Bench, category: str, changed: FileRecord, explained: str
+) -> None:
+    diff = bench.diff(Side(files=[entry("a.txt", nlink=1)]), Side(files=[changed]))
+
+    assert bench.explain(diff, bench.log([link(A, BAK)])).rows == {f"{category} {A}": Row(explained, [LINK])}
+
+
+@pytest.mark.parametrize(
+    ("events", "causes"),
+    [
+        pytest.param([write(A), link(A, BAK)], [WRITE, LINK], id="before the link"),
+        pytest.param([link(A, BAK), write(A)], [LINK, WRITE], id="through the existing name"),
+        pytest.param([link(A, BAK), write(BAK)], [LINK, WRITE], id="through the new name"),
+    ],
+)
+def test_a_write_through_either_name_of_a_linked_file_explains_both(
+    bench: Bench, events: list[EventSpec], causes: list[str]
+) -> None:
+    old = [entry("a.txt"), entry("bak.txt")]
+    new = [entry("a.txt", "b", changed_at=2), entry("bak.txt", "b", changed_at=2)]
+
+    rows = bench.explain(bench.diff(Side(files=old), Side(files=new)), bench.log(events)).rows
+
+    assert rows == {f"modified {A}": Row("yes", causes), f"modified {BAK}": Row("yes", causes)}
+
+
+def test_a_link_over_a_file_explains_the_new_content_of_its_name(bench: Bench) -> None:
+    diff = bench.diff(
+        Side(files=[entry("a.txt", "b", changed_at=2), entry("bak.txt")]),
+        Side(files=[entry("a.txt", "b", changed_at=2), entry("bak.txt", "b", changed_at=2)]),
+    )
+
+    rows = bench.explain(diff, bench.log([map_for_writing(BAK), link(A, BAK)])).rows
+
+    assert rows == {f"modified {BAK}": Row("yes", [LINK])}
+
+
 # --- a new name that is a stream ---
 
 #: The trick by which a running program deletes itself: its content moves into a stream, then its file goes.
