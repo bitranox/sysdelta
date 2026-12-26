@@ -90,7 +90,7 @@ moves or removes a module, a CLI option or a public name.
   - `main.py`  -  Entry point
   - `input_path.py`  -  `input_path`: a file `diff` or `procmon` reads, made absolute; one that is not a file is a usage error
   - `change_text.py`  -  How `show` and `procmon` write a change and what a program did to it, every text safe for a terminal
-  - `clean_stop.py`  -  `clean_stop`: turns SIGTERM and Ctrl-Break into an exception while `procmon` works, so that its private file is deleted
+  - `clean_stop.py`  -  `clean_stop`: turns SIGTERM, SIGHUP and Ctrl-Break into an exception while `procmon` works, so that its private file is deleted
   - `procmon_report.py`  -  The human report of `procmon`, written while the result is read, and the counts it shares with `--json`
   - `output_path.py`  -  `output_path`: the `-o/--output` value of `snap`, `diff`, `export` and `procmon` made absolute; an empty value is a usage error
   - `running_programs.py`  -  The real paths of the Python programs this process consists of (Windows only)
@@ -271,6 +271,7 @@ POSIX-conventional exit codes defined in `adapters/cli/exit_codes.py`:
 | 22   | `INVALID_ARGUMENT`  | Invalid CLI argument or section not found                                                                |
 | 78   | `CONFIG_ERROR`      | Configuration missing, not loadable or invalid                                                           |
 | 110  | `TIMEOUT`           | Operation timed out                                                                                      |
+| 129  | `SIGNAL_HUP`        | Hangup (SIGHUP): the terminal was closed or the connection to it was lost                                |
 | 130  | `SIGNAL_INT`        | Interrupted (SIGINT/Ctrl+C)                                                                              |
 | 141  | `BROKEN_PIPE`       | Output pipe closed                                                                                       |
 | 143  | `SIGNAL_TERM`       | Terminated (SIGTERM)                                                                                     |
@@ -278,10 +279,11 @@ POSIX-conventional exit codes defined in `adapters/cli/exit_codes.py`:
 `procmon` ends with 0 (reported, changes without an explanation included), 1 (a file that cannot be
 read or written, a refused log) or 2 (a usage error, PML and CSV logs in one call, a log given
 twice, a `--user` the diff does not hold). While it reads the logs and writes the report it takes
-SIGTERM (exit code 143) and on Windows Ctrl-Break (149, which has no name in the table), deletes its
-unfinished and private files and then ends (`clean_stop.py`). SIGKILL and Windows' TerminateProcess
-end it with the files left behind. SIGHUP does too: it is not handled. No other command handles
-SIGTERM or Ctrl-Break, so the partial file of a `snap`, `diff` or `export` stopped that way stays.
+SIGTERM (exit code 143), SIGHUP (129) and on Windows Ctrl-Break (149, which has no name in the table),
+deletes its unfinished and private files and then ends (`clean_stop.py`). Started with SIGHUP ignored,
+as `nohup` does, it goes on after a hangup. SIGKILL and Windows' TerminateProcess end it with the files
+left behind. No other command handles these signals, so the partial file of a `snap`, `diff` or `export`
+stopped that way stays.
 
 The snapshot commands `snap`, `diff`, `show` and `export` use four of these:
 
@@ -751,7 +753,7 @@ terminal and not with `--json`; the log gets it in any case.
 `processes_total` and `rows` (`PROCMON_COLUMNS`). The totals per program, here and in the report, leave out reads and
 failed attempts: a program that did nothing else is not among them.
 
-**Exit codes:** 0, 1, 2, 143, 149
+**Exit codes:** 0, 1, 2, 129, 143, 149
 
 ### show
 

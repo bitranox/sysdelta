@@ -105,8 +105,9 @@ sysdelta export who.sdproc --format csv -o who.csv
 
 Without `-o` the result lies in a private file while sysdelta runs and is deleted at the end. Its
 folder is `%LOCALAPPDATA%\sysdelta` on Windows, `~/Library/Caches/sysdelta` on macOS and
-`~/.cache/sysdelta` on Linux (or `sysdelta` in `$XDG_CACHE_HOME`). A run that is killed cannot delete
-its file. The next run without `-o` removes such files once they are more than a day old.
+`~/.cache/sysdelta` on Linux (or `sysdelta` in `$XDG_CACHE_HOME`). On Linux and macOS, closing the
+terminal ends the run, and it still deletes its file. A run that is killed cannot. The next run
+without `-o` removes such files once they are more than a day old.
 
 What a log cannot tell:
 
