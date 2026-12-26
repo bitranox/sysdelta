@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
-from contextlib import closing, nullcontext
+from contextlib import closing, nullcontext, suppress
 from functools import partial
 from itertools import islice
 from typing import TYPE_CHECKING, Final
@@ -65,8 +65,13 @@ class _Reporting:
     begun: bool = False
 
 
-def _log_progress(events_read: int) -> None:
+def _tell_progress(events_read: int, *, show: bool) -> None:
+    """Log how many events were read, and with *show* write it to stderr as well."""
     logger.info("Reading the logs", extra={"events_read": events_read})
+    if show:
+        # The terminal can be closed while the logs are read; that must not end the run.
+        with suppress(OSError):
+            safe_console.echo(f"Reading the logs: {events_read} events read", err=True)
 
 
 def _head(view: ProcmonView, result: ProcmonResult, reporting: _Reporting) -> dict[str, object]:
@@ -105,8 +110,10 @@ def _explain(
     services: AppServices, request: partial[ProcmonRequest], output: Path | None, reporting: _Reporting
 ) -> None:
     """Write the result to *output*, or to a private file that is gone afterwards, and report it."""
+    # A log of millions of events takes minutes; a script that reads stderr wants no such lines.
+    progress = partial(_tell_progress, show=not reporting.as_json and safe_console.err_is_terminal())
     with clean_stop(), services.scratch_output() if output is None else nullcontext(output) as path:
-        result = services.explain_changes(request(output=path), progress=_log_progress)
+        result = services.explain_changes(request(output=path), progress=progress)
         # Closed before the private file is deleted: Windows deletes no open file.
         with closing(services.open_procmon_result(result.output)) as view:
             _report(view, result, reporting)

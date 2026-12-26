@@ -743,6 +743,9 @@ every folder or key around its name by the full path, so a path may have at most
 event beyond that is left out and counts as damaged, and a change beyond it is `no`. Registry keys lie at most 512
 deep, and a path of 260 characters holds at most 130 names.
 
+While the logs are read, a line on stderr says every five seconds how many events were read, only when stderr is a
+terminal and not with `--json`; the log gets it in any case.
+
 `--json` data: `kind`, `output` (null without `-o`), `summary` (per category the count of `yes`,
 `possible` and `no`), `hidden`, `events` (what was read and left out), `user_sid`, `processes`,
 `processes_total` and `rows` (`PROCMON_COLUMNS`). The totals per program, here and in the report, leave out reads and

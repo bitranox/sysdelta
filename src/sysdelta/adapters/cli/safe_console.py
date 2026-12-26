@@ -25,6 +25,7 @@ Contents
 * :func:`ascii_fallback` - transliterate text for a target encoding
 * :func:`encode_safe` - degrade text only when the encoding rejects it
 * :func:`echo` - the :func:`click.echo` replacement every module uses
+* :func:`err_is_terminal` - whether someone can watch stderr
 * :func:`safe_stream` - the same protection for a writer this module does not
   own, such as the one a :class:`rich.console.Console` writes through
 """
@@ -241,6 +242,12 @@ def echo(message: object = "", *, file: IO[Any] | None = None, err: bool = False
     click.echo(encode_safe(text, _stream_encoding(file, err=err), errors), file=file, err=err, nl=nl)
 
 
+def err_is_terminal() -> bool:
+    """Tell whether stderr is a terminal; Python has no stderr at all when the program was started without one."""
+    isatty = getattr(sys.stderr, "isatty", None)
+    return isatty is not None and bool(isatty())
+
+
 class _SafeWriter:
     """A text stream that degrades what the wrapped stream cannot encode.
 
@@ -311,5 +318,6 @@ __all__ = [
     "ascii_fallback",
     "echo",
     "encode_safe",
+    "err_is_terminal",
     "safe_stream",
 ]

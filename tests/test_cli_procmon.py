@@ -8,8 +8,12 @@ from __future__ import annotations
 
 import csv
 import dataclasses
+import errno
+import io
+import itertools
 import json
 import shutil
+from contextlib import redirect_stderr
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
@@ -80,11 +84,19 @@ class Command:
         return self.invoke("procmon", *args, **services)
 
     def invoke(self, *args: str | Path, **services: Any) -> Result:
-        def factory() -> AppServices:
-            scratch = partial(scratch_output, environ=cache_environ(self.home))
-            return dataclasses.replace(build_testing(), **{"scratch_output": scratch, **services})
+        return CliRunner().invoke(cli_mod.cli, [str(arg) for arg in args], obj=partial(self._services, services))
 
-        return CliRunner().invoke(cli_mod.cli, [str(arg) for arg in args], obj=factory)
+    def errors_at(self, stderr: io.StringIO, *args: str | Path, **services: Any) -> list[str]:
+        """The lines a successful run writes to *stderr*, whatever kind of stream that is."""
+        words = ["procmon", *(str(arg) for arg in args)]
+        with redirect_stderr(stderr):
+            code = cli_mod.cli.main(words, obj=partial(self._services, services), standalone_mode=False)
+        assert not code, stderr.getvalue()
+        return stderr.getvalue().splitlines()
+
+    def _services(self, instead: Mapping[str, Any]) -> AppServices:
+        scratch = partial(scratch_output, environ=cache_environ(self.home))
+        return dataclasses.replace(build_testing(), **{"scratch_output": scratch, **instead})
 
     @property
     def left_behind(self) -> list[Path]:
@@ -752,3 +764,52 @@ def test_the_progress_goes_to_the_log(command: Command, diff: Path, caplog: pyte
         command.run(diff, command.bench.log([]), explain_changes=_instead())
 
     assert [record.__dict__["events_read"] for record in caplog.records if "events_read" in record.__dict__] == [12]
+
+
+class _Terminal(io.StringIO):
+    """A stream that says it is a terminal."""
+
+    def isatty(self) -> bool:
+        return True
+
+
+def _in_a_slow_run() -> ExplainChanges:
+    """The real use case by a clock that is two seconds later each time it is asked."""
+    real: Any = build_testing().explain_changes
+    seconds = itertools.count(step=2)
+    slow = dataclasses.replace(real.keywords["ports"], clock=lambda: float(next(seconds)))
+    return partial(real, ports=slow)
+
+
+@pytest.mark.os_agnostic
+def test_a_terminal_is_told_every_five_seconds_how_many_events_were_read(command: Command, diff: Path) -> None:
+    """Asked after each event, the clock says 2, 4, 6 and so on: the first line is due at 5, the next at 11."""
+    log = command.bench.log([write("C:\\work\\a.txt")] * 7)
+
+    lines = command.errors_at(_Terminal(), diff, log, explain_changes=_in_a_slow_run())
+
+    assert lines == ["Reading the logs: 3 events read", "Reading the logs: 6 events read"]
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(("stream", "options"), [(io.StringIO, []), (_Terminal, ["--json"]), (io.StringIO, ["--json"])])
+def test_the_progress_is_shown_on_a_terminal_only_and_not_beside_json(
+    command: Command, diff: Path, stream: type[io.StringIO], options: list[str]
+) -> None:
+    log = command.bench.log([write("C:\\work\\a.txt")] * 7)
+
+    assert command.errors_at(stream(), diff, log, *options, explain_changes=_in_a_slow_run()) == []
+
+
+class _GoneTerminal(_Terminal):
+    """A terminal that was closed after the start: writing to it fails."""
+
+    def write(self, text: str) -> int:
+        raise OSError(errno.EIO, "Input/output error")
+
+
+@pytest.mark.os_agnostic
+def test_a_run_goes_on_when_its_terminal_is_gone(command: Command, diff: Path) -> None:
+    log = command.bench.log([write("C:\\work\\a.txt")] * 7)
+
+    assert command.errors_at(_GoneTerminal(), diff, log, explain_changes=_in_a_slow_run()) == []
