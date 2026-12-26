@@ -699,11 +699,11 @@ def test_a_configuration_that_cannot_be_loaded_stops_no_run(command: Command, di
 
 
 @pytest.mark.os_agnostic
-def test_the_help_says_that_a_result_can_hold_passwords(command: Command) -> None:
+def test_the_help_says_that_the_report_and_the_result_can_hold_passwords(command: Command) -> None:
     text = flat(command.invoke("procmon", "--help").stdout)
 
-    assert "command lines" in text
-    assert "passwords" in text
+    assert "The report and the result hold command lines, which can hold passwords" in text
+    assert "a file the report is redirected to" in text
     for option in ("--force", "--all-events", "--user", "--include", "--json", "--output"):
         assert option in text
 

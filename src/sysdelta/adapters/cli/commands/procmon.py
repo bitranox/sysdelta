@@ -159,10 +159,11 @@ def cli_procmon(
     recording, all in the same format. DIFF is not changed. The report lists each change with the
     programs that made it, then the changes the logs do not explain, the programs and the counts.
 
-    The result holds command lines, which can hold passwords. Without -o it is kept in a private
-    file of the user's cache folder and deleted at the end; with -o it stays in FILE, which show
-    and export read. Noise, volatile and self are left out of the report unless --include names
-    them. Exit codes: 0 reported, 1 a file cannot be read or written, 2 a usage error.
+    The report and the result hold command lines, which can hold passwords; mind who can read a
+    file the report is redirected to. Without -o the result is kept in a private file of the
+    user's cache folder and deleted at the end; with -o it stays in FILE, which show and export
+    read. Noise, volatile and self are left out of the report unless --include names them. Exit
+    codes: 0 reported, 1 a file cannot be read or written, 2 a usage error.
 
     \f
     Example:
