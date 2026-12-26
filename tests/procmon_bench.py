@@ -172,6 +172,11 @@ def delete(path: str) -> EventSpec:
     return event("SetDispositionInformationFile", path, delete=True)
 
 
+def open_to_delete(path: str) -> EventSpec:
+    """Open the file so that it goes when it is closed."""
+    return event("CreateFile", path, open_result="Opened", delete_on_close=True)
+
+
 def take_back(path: str, *, by: int = BY_APP) -> EventSpec:
     """Say that the file, marked for deletion before, stays."""
     return event("SetDispositionInformationFile", path, by=by, delete=False)
@@ -302,6 +307,7 @@ __all__ = [
     "event",
     "folder",
     "map_for_writing",
+    "open_to_delete",
     "read_result",
     "rename",
     "set_times",

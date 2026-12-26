@@ -154,6 +154,34 @@ def test_only_the_deletion_taken_back_leaves_the_folder(log: TraceLog) -> None:
 
 
 @pytest.mark.os_agnostic
+def test_a_deletion_on_close_is_not_taken_back(log: TraceLog) -> None:
+    a = file("p\\a")
+    log.write(1, a)
+    log.open_to_delete(2, a)
+    log.delete(3, a)
+    log.take_back(a)
+    log.create(4, a)
+
+    assert log.found(a) == [
+        Found(1, "write", earlier=True),
+        Found(2, "delete", earlier=True),
+        Found(4, "create"),
+    ]
+    assert log.found(file("p")) == [Found(2, "child"), Found(4, "child")]
+
+
+@pytest.mark.os_agnostic
+def test_a_file_deleted_on_close_does_not_move_with_its_folder(log: TraceLog) -> None:
+    log.write(1, file("p\\a"))
+    log.open_to_delete(2, file("p\\a"))
+    log.delete(3, file("p\\a"))
+    log.take_back(file("p\\a"))
+    log.rename(4, file("p"), file("q"))
+
+    assert [(one.process, one.effect) for one in log.found(file("q\\a"))] == [(4, "rename")]
+
+
+@pytest.mark.os_agnostic
 def test_deletions_before_and_after_a_question_are_one_act_of_the_folder(log: TraceLog) -> None:
     log.delete(1, file("p\\a"))
     log.delete(1, file("p\\b"))

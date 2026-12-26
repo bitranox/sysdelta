@@ -398,8 +398,9 @@ class Trace(Protocol):
     a call for another change ends the iteration before it: going on with it raises ``RuntimeError``. Both raise
     ``StoreAccessError`` when the working file cannot be written or read.
 
-    ``take_back_deletion`` takes an event too: the file, marked for deletion before, stays, so its deletions were
-    none. It does nothing for a name that is not deleted or was made again since.
+    ``take_back_deletion`` takes an event too: the marks that would delete the file are off, so they were no
+    deletions. One by ``OPENING`` (Delete On Close) stays. It does nothing for a name that is not deleted or was
+    made again since.
     """
 
     def record(self, event: TracedEvent) -> None: ...

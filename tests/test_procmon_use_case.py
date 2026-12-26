@@ -36,6 +36,7 @@ from procmon_bench import (
     event,
     folder,
     map_for_writing,
+    open_to_delete,
     rename,
     set_times,
     take_back,
@@ -213,15 +214,11 @@ CREATE = "app.exe CreateFile create"
         ([create(f"{WORK}\\t.tmp"), delete(f"{WORK}\\t.tmp")], take_back(f"{WORK}\\t.tmp")),
         ([create(f"{WORK}\\t.tmp"), delete(f"{WORK}\\t.tmp")], take_back(f"{WORK}\\t.tmp", by=BY_INDEXER)),
         (
-            [event("CreateFile", f"{WORK}\\t.tmp", open_result="Created", delete_on_close=True)],
-            take_back(f"{WORK}\\t.tmp"),
-        ),
-        (
             [create(f"{WORK}\\t.tmp"), event("SetDispositionInformationEx", f"{WORK}\\t.tmp", delete=True)],
             event("SetDispositionInformationEx", f"{WORK}\\t.tmp", delete=False),
         ),
     ],
-    ids=["by the same program", "by another program", "delete on close", "the newer call"],
+    ids=["by the same program", "by another program", "the newer call"],
 )
 @pytest.mark.parametrize("name", ["log.pml", "log.csv"])
 def test_a_file_whose_deletion_was_taken_back_keeps_its_writer(
@@ -274,6 +271,39 @@ def test_a_taken_back_deletion_does_not_explain_the_folder(bench: Bench) -> None
         f"metadata {WORK}": Row("yes", ["app.exe SetDispositionInformationFile child"]),
         f"deleted {WORK}\\b.txt": Row("yes", [DELETE]),
     }
+
+
+@pytest.mark.parametrize(
+    "events",
+    [
+        [open_to_delete(FILE), take_back(FILE)],
+        [open_to_delete(FILE), take_back(FILE, by=BY_INDEXER)],
+        [open_to_delete(FILE), event("SetDispositionInformationEx", FILE, delete=False)],
+        [open_to_delete(FILE), delete(FILE), take_back(FILE)],
+        [delete(FILE), open_to_delete(FILE), take_back(FILE)],
+    ],
+    ids=["by the same program", "by another program", "the newer call", "a mark after it", "a mark before it"],
+)
+@pytest.mark.parametrize("name", ["log.pml", "log.csv"])
+def test_a_file_opened_to_be_deleted_on_close_is_deleted_whatever_takes_a_mark_back(
+    bench: Bench, events: list[EventSpec], name: str
+) -> None:
+    diff = bench.diff(
+        Side(files=[folder("."), entry("a.txt"), entry("b.txt")]),
+        Side(files=[folder(".", changed_at=2), entry("b.txt")]),
+    )
+    log = bench.log(events) if name == "log.pml" else _csv(bench, events, name)
+
+    assert bench.explain(diff, log).rows == {
+        f"metadata {WORK}": Row("yes", ["app.exe CreateFile child"]),
+        f"deleted {FILE}": Row("yes", ["app.exe CreateFile delete"]),
+    }
+
+
+def test_a_file_made_anew_after_it_was_deleted_on_close_is_another_one(bench: Bench) -> None:
+    row = bench.one_file(open_to_delete(FILE), take_back(FILE), create(FILE), write(FILE, by=BY_INDEXER))
+
+    assert row == Row("yes", ["app.exe CreateFile delete earlier", CREATE, "indexer.exe WriteFile write"])
 
 
 # --- a network share ---

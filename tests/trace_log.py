@@ -94,6 +94,10 @@ class TraceLog:
     def delete(self, process: int, name: Name) -> None:
         self.add(process, ChangeEffect.DELETE, name)
 
+    def open_to_delete(self, process: int, name: Name) -> None:
+        """Record that a file was opened so that it goes when it is closed."""
+        self.add(process, ChangeEffect.DELETE, name, operation="CreateFile")
+
     def take_back(self, name: Name) -> None:
         """Record that a file marked for deletion stays."""
         self.events += 1

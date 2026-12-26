@@ -247,7 +247,7 @@ class _Reading:
         self._place(event, kind, number, effects)
 
     def _keep(self, path: str) -> None:
-        """Let the file *path* stay; that a stream of it stays says nothing about the file."""
+        """Take the marks off the file *path*; that a stream of it stays says nothing about the file."""
         subject, stream = event_subject(SubjectKind.FILE, path)
         if not stream:
             self._trace.take_back_deletion(subject)

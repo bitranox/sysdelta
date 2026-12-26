@@ -487,6 +487,10 @@ _CONTROL_EFFECTS: Final[Mapping[str | None, ChangeEffect]] = MappingProxyType(
 )
 
 
+#: The operation that opens or makes a file. A deletion it brings, Delete On Close, cannot be taken back.
+OPENING: Final = "CreateFile"
+
+
 def _opened(detail: EventDetail) -> tuple[ChangeEffect, ...]:
     effect = _OPEN_EFFECTS.get(detail.open_result)
     deleted = (ChangeEffect.DELETE,) if detail.delete_on_close else ()
@@ -517,7 +521,7 @@ def _key_opened(detail: EventDetail) -> tuple[ChangeEffect, ...]:
 #: Operations whose effect their details decide.
 _DETAIL_RULES: Final[Mapping[str, Callable[[EventDetail], tuple[ChangeEffect, ...]]]] = MappingProxyType(
     {
-        "CreateFile": _opened,
+        OPENING: _opened,
         "SetDispositionInformationFile": _marked,
         "SetDispositionInformationEx": _marked,
         "SetRenameInformationFile": _renamed,
@@ -619,16 +623,17 @@ def effects_of(event: LogEvent, *, by_system: bool) -> tuple[ChangeEffect, ...]:
 
 
 def takes_back_deletion(event: LogEvent) -> bool:
-    r"""Tell whether *event* says that a file marked for deletion before stays.
+    r"""Tell whether *event* takes back a mark that would delete its file.
 
     A mark takes effect when the file is closed, and until then a program can take it back. An event that says so
-    changes nothing by itself: a file without a mark stays as it is.
+    changes nothing by itself: a file without a mark stays as it is, and one opened with Delete On Close (a deletion
+    by :data:`OPENING`) goes all the same.
 
     Args:
         event: An event of a log.
 
     Returns:
-        Whether it succeeded and sets the deletion of the file to off.
+        Whether it succeeded and sets the mark of the file to off.
 
     Example:
         >>> event = LogEvent(
@@ -638,6 +643,8 @@ def takes_back_deletion(event: LogEvent) -> bool:
         >>> takes_back_deletion(event), effects_of(event, by_system=False)
         (True, ())
     """
+    # Not handled: SetDispositionInformationEx with FILE_DISPOSITION_ON_CLOSE and without FILE_DISPOSITION_DELETE is
+    # the one call that takes Delete On Close back. Such a file still counts as deleted.
     return event.result == SUCCESS and event.detail.delete is False
 
 
@@ -899,6 +906,7 @@ def _explained(kept: set[ChangeEffect], category: DiffCategory) -> Explained:
 __all__ = [
     "FILE_OPERATIONS",
     "FILE_SUB_OPERATIONS",
+    "OPENING",
     "PASSIVE_EFFECTS",
     "REGISTRY_OPERATIONS",
     "SUCCESS",

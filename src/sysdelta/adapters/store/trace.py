@@ -9,7 +9,8 @@ What an event does to the names:
 - CREATE gives the name a new life of a new node. DELETE ends the life; what follows without a CREATE still
   belongs to it, but a value, for which no create event exists, starts anew with its next WRITE.
 - The DELETE of a file only marks it: it goes when it is closed. A mark that is taken back before the name began
-  another life was no deletion, whoever set it and whoever took it back: the life goes on without its DELETEs.
+  another life was no deletion, whoever set it and whoever took it back: the life goes on without it. The DELETE of
+  an open with Delete On Close is not taken back: it stays, and with it the end of the life.
 - RENAME gives everything at or below the old name a life of the same node under the new one and ends what was
   there. LINK gives the new name a life of the node of the existing one.
 - A log can go on calling a thing by its old name, for example through a handle opened before the rename. An
@@ -76,6 +77,7 @@ from typing import TYPE_CHECKING, Final, NamedTuple, Self
 
 from ...application.models import Act
 from ...domain.enums import ChangeEffect, SubjectKind
+from ...domain.procmon import OPENING
 from ...domain.procmon_paths import (
     MAX_KEY_LENGTH,
     MAX_KEY_NAMES,
@@ -183,7 +185,11 @@ INSERT INTO names (space, name, life, live) VALUES (:space, :name, :life, 1)
 ON CONFLICT (space, name) DO UPDATE SET life = excluded.life, live = 1
 """
 _END_NAME: Final = "UPDATE names SET live = 0 WHERE space = :space AND name = :name"
-_REVIVE_NAME: Final = "UPDATE names SET live = 1 WHERE space = :space AND name = :name"
+# A deletion that is left ended the life all the same.
+_REVIVE_NAME: Final = """
+UPDATE names SET live = 1 WHERE space = :space AND name = :name
+AND NOT EXISTS (SELECT 1 FROM acts WHERE acts.life = names.life AND acts.effect = 'delete')
+"""
 
 # Below x is the range between x || char(1) and x || char(2), since no name holds a character below char(2). At
 # or below x needs both bounds as plain terms: with x itself joined to the range by OR, SQLite reads the space.
@@ -275,7 +281,7 @@ ON CONFLICT (life, process, operation, effect) DO UPDATE SET
 events = events + excluded.events, last_time = excluded.last_time, last_position = excluded.last_position
 """
 
-_TAKE_BACK_DELETIONS: Final = "DELETE FROM acts WHERE life = :life AND effect = 'delete'"
+_TAKE_BACK_DELETIONS: Final = "DELETE FROM acts WHERE life = :life AND effect = 'delete' AND operation <> :lasting"
 _ADD_MARK: Final = """
 INSERT INTO marks
 (life, parent_life, process, operation, events, first_time, last_time, first_position, last_position)
@@ -283,7 +289,7 @@ VALUES (:life, :parent_life, :process, :operation, 1, :time, :time, :position, :
 ON CONFLICT (life, parent_life, process, operation) DO UPDATE SET
 events = events + 1, last_time = excluded.last_time, last_position = excluded.last_position
 """
-_DROP_MARKS: Final = "DELETE FROM marks WHERE life = :life"
+_DROP_MARKS: Final = "DELETE FROM marks WHERE life = :life AND operation <> :lasting"
 # These two read all marks, but each mark once: a question leaves none behind.
 _SETTLE_MARKS: Final = (
     """
@@ -588,9 +594,9 @@ class TraceStore:
             raise store_error(exc, self._path) from exc
 
     def take_back_deletion(self, subject: Subject) -> None:
-        """Take the next event of the log, which says that the file *subject*, marked for deletion before, stays.
+        """Take the next event of the log, which takes back the marks that would delete the file *subject*.
 
-        It changes nothing when the last life of the name goes on or did not end by a deletion.
+        It changes nothing when the last life of the name goes on or did not end by such a mark.
 
         Raises:
             StoreAccessError: The file cannot be written.
@@ -696,7 +702,7 @@ class TraceStore:
         )
 
     def _take_back(self, subject: Subject) -> None:
-        """Let the last life of the file *subject* go on when only a deletion ended it."""
+        """Let the last life of the file *subject* go on when only marks that can be taken back ended it."""
         last = self._find(subject)
         # A life that goes on has no deletion to undo; most logs say so for every file they close.
         if last is None or last.live:
@@ -704,8 +710,8 @@ class TraceStore:
         if self._replaced_at(last, _FILE, _holders(subject), before=self._position) is not None:
             return
         self._names_change()
-        if self._run(_TAKE_BACK_DELETIONS, life=last.life).rowcount:
-            self._run(_DROP_MARKS, life=last.life)
+        if self._run(_TAKE_BACK_DELETIONS, life=last.life, lasting=OPENING).rowcount:
+            self._run(_DROP_MARKS, life=last.life, lasting=OPENING)
             self._run(_REVIVE_NAME, space=subject.kind, name=subject.key)
 
     def _rename(self, event: TracedEvent) -> None:

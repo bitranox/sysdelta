@@ -47,9 +47,11 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   A file renamed or linked on a network share is found under its new name too, which Windows words
   `\??\UNC\server\share\...`, and a snapshot of `\\?\UNC\server\share` meets the log's `\\server\share`.
   A file that was marked for deletion and then kept counts as never deleted, so the program that wrote
-  it is still named after another one renamed it. A program that several files of one recording name
-  is listed once, with its events added up. When no event of the logs lies in a root that changed, a
-  warning names the root: the log may name the place differently, or was filtered.
+  it is still named after another one renamed it. A file opened with Delete On Close counts as deleted
+  even if a later event takes a mark back, because Windows deletes it all the same. A program that
+  several files of one recording name is listed once, with its events added up. When no event of the
+  logs lies in a root that changed, a warning names the root: the log may name the place differently,
+  or was filtered.
 - `sysdelta show` lists a result of `procmon` too, filtered also by `--process NAME` and
   `--unexplained`, repeats the warnings of the run that wrote it and says which user the log's `HKCU` was
   taken for (`user_sid` with `--json`), and `sysdelta export` writes one, with a row for each change and each thing a
