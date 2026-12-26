@@ -6,6 +6,7 @@ Contents:
     * :func:`program_name` - a program with its process id.
     * :func:`seen_act` - what a program did, in the few words of one line.
     * :func:`how_it_led_there` - the rest of such a line: how the act concerns the change.
+    * :func:`user_line` - the user a result takes for the log's ``HKCU``.
     * :data:`NOT_EXPLAINED` - what stands behind a change no program is known to have made.
 """
 
@@ -61,4 +62,14 @@ def seen_act(row: Mapping[str, object]) -> str:
     return f"{program_name(row['process'], row['pid'])} {did}{how_it_led_there(row)}"
 
 
-__all__ = ["NOT_EXPLAINED", "cell_text", "how_it_led_there", "place", "program_name", "seen_act"]
+def user_line(user_sid: str | None) -> str:
+    """Return the line that says which user the log's ``HKCU`` was taken for.
+
+    Example:
+        >>> user_line("S-1-5-21-1-2-3-1001"), user_line(None)
+        ('user: S-1-5-21-1-2-3-1001', 'user: not known')
+    """
+    return f"user: {'not known' if user_sid is None else cell_text(user_sid)}"
+
+
+__all__ = ["NOT_EXPLAINED", "cell_text", "how_it_led_there", "place", "program_name", "seen_act", "user_line"]

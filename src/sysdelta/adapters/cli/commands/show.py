@@ -12,6 +12,7 @@ configuration is read.
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, NoReturn, assert_never, cast
@@ -25,10 +26,10 @@ from sysdelta.domain.enums import DiffCategory, Explained, StoreKind
 from sysdelta.domain.errors import SysdeltaError
 
 from .. import safe_console
-from ..change_text import NOT_EXPLAINED, cell_text, place, seen_act
+from ..change_text import NOT_EXPLAINED, cell_text, place, seen_act, user_line
 from ..constants import CLICK_CONTEXT_SETTINGS
 from ..context import get_cli_context
-from ..envelope import emit_failure, emit_rows
+from ..envelope import emit_failure, emit_rows, emit_success
 from ..exit_codes import ExitCode
 from ..typed_click import argument, option
 from .diff import INCLUDE_CHOICES, include_groups
@@ -36,6 +37,7 @@ from .diff import INCLUDE_CHOICES, include_groups
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
 
+    from sysdelta.application.models import Notice, ResultFacts
     from sysdelta.application.ports import StoreView
     from sysdelta.composition import AppServices
 
@@ -113,10 +115,35 @@ def _count(view: StoreView, query: RowQuery) -> int:
     return sum(1 for _ in view.rows(query))
 
 
-def _echo_human(kind: StoreKind, rows: Iterator[Mapping[str, object]], *, shown: int, total: int) -> None:
-    for row in rows:
-        safe_console.echo(_line(kind, row))
-    safe_console.echo(f"{shown} of {total} rows")
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _Listing:
+    """The rows to print and what is said about them; ``facts`` only for a result of ``procmon``."""
+
+    kind: StoreKind
+    rows: Iterator[Mapping[str, object]]
+    shown: int
+    total: int
+    facts: ResultFacts | None
+
+    @property
+    def notices(self) -> tuple[Notice, ...]:
+        return () if self.facts is None else self.facts.notices
+
+
+def _echo_human(listing: _Listing) -> None:
+    for row in listing.rows:
+        safe_console.echo(_line(listing.kind, row))
+    if listing.facts is not None:
+        safe_console.echo(user_line(listing.facts.user_sid))
+    safe_console.echo(f"{listing.shown} of {listing.total} rows")
+    emit_success(_COMMAND, {}, listing.notices, as_json=False)
+
+
+def _emit_json(listing: _Listing) -> None:
+    head: dict[str, object] = {"kind": listing.kind.value, "total": listing.total, "shown": listing.shown}
+    if listing.facts is not None:
+        head["user_sid"] = listing.facts.user_sid
+    emit_rows(_COMMAND, head, listing.rows, listing.notices)
 
 
 def _fail(ctx: click.Context, error: Exception, *, as_json: bool) -> NoReturn:
@@ -130,17 +157,18 @@ def _fail(ctx: click.Context, error: Exception, *, as_json: bool) -> NoReturn:
 def _list(ctx: click.Context, view: StoreView, query: RowQuery, *, limit: int | None, as_json: bool) -> None:
     """Count the rows *query* keeps, then print up to *limit* of them."""
     try:
+        facts = view.result_facts()
         total = _count(view, query)
     except (SysdeltaError, OSError) as exc:
         _fail(ctx, exc, as_json=as_json)
     shown = total if limit is None else min(total, limit)
     rows = islice(view.rows(query), shown)
+    listing = _Listing(kind=view.kind, rows=rows, shown=shown, total=total, facts=facts)
     try:
         if as_json:
-            head = {"kind": view.kind.value, "total": total, "shown": shown}
-            emit_rows(_COMMAND, head, rows, ())
+            _emit_json(listing)
         else:
-            _echo_human(view.kind, rows, shown=shown, total=total)
+            _echo_human(listing)
     except (SysdeltaError, OSError) as exc:
         # Output has begun, so the failure goes to stderr whatever --json says.
         _fail(ctx, exc, as_json=False)
@@ -195,7 +223,8 @@ def cli_show(
 ) -> None:
     """List the rows of FILE, a snapshot, a diff or a result of procmon, one line per row.
 
-    A result of procmon has one line per change and program that made it. A diff and a result
+    A result of procmon has one line per change and program that made it, then the user whose
+    registry the log calls HKCU, and the warnings of the run that wrote it. A diff and a result
     hide noise (only an access time, or only the last write of a registry key), volatile (cache
     and temp areas) and self (sysdelta's own files and the last run time Windows keeps of the
     program that ran it) unless --include shows them. --category and --include apply to a diff

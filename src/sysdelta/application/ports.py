@@ -40,6 +40,7 @@ if TYPE_CHECKING:
         ProcmonResult,
         ProgramTotals,
         RegistryRequest,
+        ResultFacts,
         RootCounts,
         RowQuery,
         SnapshotRequest,
@@ -227,11 +228,14 @@ class StoreView(Protocol):
     ``kind`` is read from the file itself, never from its name. ``rows`` streams the rows
     ``query`` keeps as mappings keyed by the pinned column list of the kind
     (``SNAPSHOT_COLUMNS``, ``DIFF_COLUMNS`` or ``PROCMON_COLUMNS``), in the store's own order; nothing is collected.
+    ``result_facts`` gives what a result of ``procmon`` says about its run, None for the other kinds.
     ``close`` also ends every row stream still open.
     """
 
     @property
     def kind(self) -> StoreKind: ...
+
+    def result_facts(self) -> ResultFacts | None: ...
 
     def rows(self, query: RowQuery) -> Iterator[Mapping[str, object]]: ...
 

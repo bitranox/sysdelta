@@ -796,8 +796,10 @@ it was renamed so, or another one took its place. A line of a result is
 ` (<process id>)` when the log does not give it, with ` earlier` when it was done to something that
 had the name before, and with ` via <old> -> <new>` or ` via <key>` when a move or a key led to the
 entry; or `<category> <path> <- not explained`, followed by `; seen: ` and the same words about the
-program when the log shows only acts that cannot have made the change. The last line counts the rows
-shown and the rows that pass the filters:
+program when the log shows only acts that cannot have made the change. After the lines of a result comes
+`user: <SID>`, the user taken for the log's `HKCU`, or `user: not known`; the warnings the run stored in the
+result go to stderr, whatever the filters. The last line counts the rows shown and the rows that pass the
+filters:
 
 ```text
 modified /tmp/demo/data/a.txt [content_hash,ctime_ns,mtime_ns,size]
@@ -805,7 +807,8 @@ modified /tmp/demo/data/a.txt [content_hash,ctime_ns,mtime_ns,size]
 ```
 
 `--json` data: `kind` (`snapshot`, `diff` or `procmon`), `total`, `shown`, `rows` (objects with the columns
-of the file format below, for a result `PROCMON_COLUMNS`; `changed` is a list).
+of the file format below, for a result `PROCMON_COLUMNS`; `changed` is a list), and for a result `user_sid` (null when not known). The
+warnings of a result are in the envelope's `warnings`.
 
 **Exit codes:** 0, 1, 2
 
@@ -826,7 +829,8 @@ CSV uses the column names as its header, an empty field for a missing value, `;`
 `changed` field names, and puts a `'` before a text value that starts with `=`, `+`, `-`, `@`, a
 tab or a carriage return, so a spreadsheet does not run it as a formula. JSON Lines has one
 object per line, keys in column order. Human output: `Exported <N> rows to <OUT>`. `--json`
-data: `output`, `format`, `kind`, `rows` (the count).
+data: `output`, `format`, `kind`, `rows` (the count). The warnings of a result are not repeated; `show`
+lists them.
 
 **Exit codes:** 0, 1, 2
 
@@ -934,7 +938,9 @@ listed later. `entries` and `errors` count the rows, and `snap` prints these cou
 `application_id` 1396985905 (ASCII `SDP1`), `user_version` 1.
 
 - `meta`, keys: `format`, `schema_version`, `tool_version`, `created_utc`, `diff`, `logs` (JSON list),
-  `user_sid` (only when the user behind `HKCU` is known), `events` and `notices` (JSON).
+  `user_sid` (only when the user behind `HKCU` is known), `events` and `notices` (JSON). `show` refuses a
+  result whose `notices` or `user_sid` it cannot read (`invalid result metadata: ...`), an unknown code
+  included, so a new code needs a new `user_version`.
 - `roots`: `label`, `case_insensitive`.
 - `processes`: `process_id`, `name`, `pid`, `parent_pid`, `image_path`, `user`, `command_line`,
   `started`; only the processes a cause names.

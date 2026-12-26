@@ -50,7 +50,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   it is still named after another one renamed it. A program that several files of one recording name
   is listed once, with its events added up.
 - `sysdelta show` lists a result of `procmon` too, filtered also by `--process NAME` and
-  `--unexplained`, and `sysdelta export` writes one, with a row for each change and each thing a
+  `--unexplained`, repeats the warnings of the run that wrote it and says which user the log's `HKCU` was
+  taken for (`user_sid` with `--json`), and `sysdelta export` writes one, with a row for each change and each thing a
   program did to it.
 - On Windows a snapshot, diff, result of `procmon` or export can be read only by the user who
   made it, administrators and the system, whatever the folder it is written to allows. On Linux and macOS its mode is 0600.

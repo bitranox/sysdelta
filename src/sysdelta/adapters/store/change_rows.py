@@ -25,7 +25,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
     from pathlib import Path
 
-    from ...application.models import RowQuery
+    from ...application.models import ResultFacts, RowQuery
     from ...domain.enums import IncludeGroup, StoreKind
 
 Row = dict[str, object]
@@ -124,6 +124,9 @@ class ChangeView:
     @property
     def kind(self) -> StoreKind:
         return self._kind
+
+    def result_facts(self) -> ResultFacts | None:
+        return None
 
     def rows(self, query: RowQuery) -> Iterator[Mapping[str, object]]:
         stream = self._read(query)

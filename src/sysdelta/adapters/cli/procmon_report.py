@@ -20,7 +20,7 @@ from sysdelta.domain.enums import DiffCategory, Explained, IncludeGroup
 from sysdelta.domain.procmon import PASSIVE_EFFECTS
 
 from . import safe_console
-from .change_text import NOT_EXPLAINED, cell_text, how_it_led_there, place, program_name, seen_act
+from .change_text import NOT_EXPLAINED, cell_text, how_it_led_there, place, program_name, seen_act, user_line
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -188,7 +188,7 @@ def echo_report(
     _echo_programs(view, include)
     safe_console.echo("\nChanges:")
     _echo_counts(count_changes(result, include), result.events)
-    safe_console.echo(f"user: {'not known' if result.user_sid is None else cell_text(result.user_sid)}")
+    safe_console.echo(user_line(result.user_sid))
 
 
 __all__ = ["ChangeCounts", "count_changes", "echo_report"]

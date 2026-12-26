@@ -19,9 +19,9 @@ from snapshot_factory import root_info, write_snapshot
 from sysdelta.adapters import cli as cli_mod
 from sysdelta.adapters.cli.envelope import emit_rows
 from sysdelta.adapters.store.diff import diff_snapshots
-from sysdelta.application.models import DIFF_COLUMNS, PROCMON_COLUMNS, SNAPSHOT_COLUMNS, DiffRequest
+from sysdelta.application.models import DIFF_COLUMNS, PROCMON_COLUMNS, SNAPSHOT_COLUMNS, DiffRequest, Notice
 from sysdelta.composition import build_testing
-from sysdelta.domain.enums import EntryKind
+from sysdelta.domain.enums import EntryKind, NoticeCode
 from sysdelta.domain.errors import StoreAccessError
 from sysdelta.domain.procmon import LogProcess
 from sysdelta.domain.records import FileRecord
@@ -417,7 +417,7 @@ def test_show_lists_who_made_each_change(
     result = _show(cli_runner, str(result_file), *options)
 
     assert result.exit_code == 0, result.output
-    assert result.stdout.splitlines() == [*lines, f"{len(lines)} of {len(lines)} rows"]
+    assert result.stdout.splitlines() == [*lines, "user: not known", f"{len(lines)} of {len(lines)} rows"]
 
 
 @pytest.mark.os_agnostic
@@ -453,7 +453,8 @@ def test_no_text_of_a_result_reaches_the_terminal_raw(cli_runner: CliRunner, tmp
     hostile = LogProcess(name=f"p{bad}", pid=7, user=bad, command_line=bad, image_path=bad)
     done = dataclasses.replace(written_by(1, via=f"v{bad}"), operation=f"o{bad}")
     change = Change(number=1, path=f"C:\\work\\f{bad}", value_name=f"n{bad}", acts=[done])
-    path = write_result(tmp_path / "r.sdproc", [change], {1: hostile})
+    warning = Notice(code=NoticeCode.LOG_OTHER_HOST, message=bad)
+    path = write_result(tmp_path / "r.sdproc", [change], {1: hostile}, user_sid=bad, notices=(warning,))
 
     human = _show(cli_runner, str(path))
     as_json = _show(cli_runner, str(path), "--json")
@@ -462,9 +463,82 @@ def test_no_text_of_a_result_reaches_the_terminal_raw(cli_runner: CliRunner, tmp
     shown = r"\x1b[2J\x0a"
     assert human.stdout.splitlines() == [
         rf"modified C:\work\f{shown} n{shown} <- p{shown} (7) o{shown} x1 [write] via v{shown}",
+        f"user: {shown}",
         "1 of 1 rows",
     ]
+    assert human.stderr == f"Warning: {shown}\n"
     assert _envelope(as_json)["data"]["rows"][0]["process"] == f"p{bad}"
+
+
+@pytest.fixture
+def limited(tmp_path: Path) -> Path:
+    """A result whose run warned twice and knew the user."""
+    notices = (
+        Notice(code=NoticeCode.LOG_OTHER_HOST, message="the log is of another computer"),
+        Notice(code=NoticeCode.LOG_WITHOUT_DATES, message="the log has no dates"),
+    )
+    return write_result(tmp_path / "limited.sdproc", user_sid="S-1-5-21-1-2-3-1001", notices=notices)
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("options", [[], ["--unexplained"], ["--process", "nobody.exe"]], ids=["all", "some", "none"])
+def test_what_limits_a_result_is_told_with_any_filter(cli_runner: CliRunner, limited: Path, options: list[str]) -> None:
+    human = _show(cli_runner, str(limited), *options)
+    as_json = _envelope(_show(cli_runner, str(limited), *options, "--json"))
+
+    assert human.stderr == "Warning: the log is of another computer\nWarning: the log has no dates\n"
+    assert human.stdout.splitlines()[-2] == "user: S-1-5-21-1-2-3-1001"
+    assert [warning["code"] for warning in as_json["warnings"]] == ["log_other_host", "log_without_dates"]
+    assert as_json["data"]["user_sid"] == "S-1-5-21-1-2-3-1001"
+
+
+@pytest.mark.os_agnostic
+def test_a_result_without_limits_warns_of_nothing(cli_runner: CliRunner, result_file: Path) -> None:
+    envelope = _envelope(_show(cli_runner, str(result_file), "--json"))
+
+    assert (envelope["warnings"], envelope["data"]["user_sid"]) == ([], None)
+    assert _show(cli_runner, str(result_file)).stderr == ""
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("fixture", ["snapshot", "diff"])
+def test_the_other_files_name_no_user(cli_runner: CliRunner, request: pytest.FixtureRequest, fixture: str) -> None:
+    path: Path = request.getfixturevalue(fixture)
+
+    human, as_json = _show(cli_runner, str(path)), _envelope(_show(cli_runner, str(path), "--json"))
+
+    assert "user:" not in human.stdout
+    assert (human.stderr, as_json["warnings"]) == ("", [])
+    assert list(as_json["data"]) == ["kind", "total", "shown", "rows"]
+
+
+_NOTICES = "UPDATE meta SET value = {} WHERE key = 'notices'"
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("statement", "key"),
+    [
+        ("DELETE FROM meta WHERE key = 'notices'", "notices"),
+        (_NOTICES.format("'['"), "notices"),
+        (_NOTICES.format("'{}'"), "notices"),
+        (_NOTICES.format("'[1]'"), "notices"),
+        (_NOTICES.format("""'[{"code": "log_other_host"}]'"""), "notices"),
+        (_NOTICES.format("""'[{"code": "no_such_code", "message": "m"}]'"""), "notices"),
+        (_NOTICES.format("""'[{"code": [], "message": "m"}]'"""), "notices"),
+        ("UPDATE meta SET value = x'01' WHERE key = 'user_sid'", "user_sid"),
+    ],
+    ids=["gone", "no json", "no list", "no object", "no message", "unknown code", "code no text", "user no text"],
+)
+def test_a_result_with_damaged_limits_is_refused(
+    cli_runner: CliRunner, limited: Path, statement: str, key: str
+) -> None:
+    damage(limited, statement)
+
+    result = _show(cli_runner, str(limited))
+
+    assert (result.exit_code, result.stdout) == (1, "")
+    assert f"invalid result metadata: {key} is not readable" in result.stderr
 
 
 @pytest.mark.os_agnostic

@@ -103,6 +103,9 @@ sysdelta show who.sdproc --unexplained
 sysdelta export who.sdproc --format csv -o who.csv
 ```
 
+`show` repeats the warnings of the run and names the user whose registry the log calls `HKCU`; `export`
+writes the rows only.
+
 Without `-o` the result lies in a private file while sysdelta runs and is deleted at the end. Its
 folder is `%LOCALAPPDATA%\sysdelta` on Windows, `~/Library/Caches/sysdelta` on macOS and
 `~/.cache/sysdelta` on Linux (or `sysdelta` in `$XDG_CACHE_HOME`). On Linux and macOS, closing the

@@ -10,13 +10,14 @@ wrong answer. Causes that belong to no change are noticed when the last row was 
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from contextlib import closing
 from functools import partial
 from typing import TYPE_CHECKING, Final, cast
 
-from ...application.models import PROCMON_COLUMNS, CauseRow, ProgramTotals
-from ...domain.enums import ChangeEffect, Explained, StoreKind
+from ...application.models import PROCMON_COLUMNS, CauseRow, Notice, ProgramTotals, ResultFacts
+from ...domain.enums import ChangeEffect, Explained, NoticeCode, StoreKind
 from ...domain.errors import StoreFormatError
 from ...domain.procmon import PASSIVE_EFFECTS
 from .change_cells import (
@@ -65,6 +66,7 @@ _SELECT_PROGRAMS: Final = (
     "AND causes.effect NOT IN ({passive}) "
     "GROUP BY causes.process_id ORDER BY changes DESC, events DESC, causes.process_id"
 )
+_SELECT_META: Final = "SELECT value FROM meta WHERE key = ?"
 _SELECT_PROGRAM: Final = "SELECT name, pid FROM processes WHERE process_id = ?"
 
 
@@ -197,12 +199,52 @@ def _program(connection: sqlite3.Connection, path: Path, number: int) -> tuple[s
     return text_cell(program["name"], "name", path), optional_int_cell(program["pid"], "pid", path)
 
 
+def _meta_text(connection: sqlite3.Connection, path: Path, key: str) -> str | None:
+    """The ``meta`` text *key*, or None when the result has none."""
+    with closing(selected_rows(connection, _SELECT_META, path, (key,))) as found:
+        stored = next(found, None)
+    if stored is None:
+        return None
+    if not isinstance(stored["value"], str):
+        raise _bad_meta(path, key)
+    return stored["value"]
+
+
+def _bad_meta(path: Path, key: str) -> StoreFormatError:
+    return StoreFormatError(f"{path}: invalid result metadata: {key} is not readable")
+
+
+def _notice(stored: object) -> Notice:
+    """One stored warning; ``ValueError`` when it is none."""
+    fields = cast("dict[str, object]", stored) if isinstance(stored, dict) else {}
+    message = fields.get("message")
+    if not isinstance(message, str):
+        raise ValueError("no message")
+    return Notice(code=NoticeCode(fields.get("code")), message=message)
+
+
+def _notices(connection: sqlite3.Connection, path: Path) -> tuple[Notice, ...]:
+    """The warnings of the run. A result that lost them is refused: silence would read as "no limits"."""
+    text = _meta_text(connection, path, "notices")
+    try:
+        stored: object = None if text is None else json.loads(text)
+        if not isinstance(stored, list):
+            raise ValueError("no list")
+        return tuple(_notice(item) for item in cast("list[object]", stored))
+    except (ValueError, RecursionError) as exc:
+        raise _bad_meta(path, "notices") from exc
+
+
 class _ResultView(ChangeView):
     """The :class:`~sysdelta.application.ports.ProcmonView` of an open result file."""
 
     def __init__(self, connection: sqlite3.Connection, path: Path) -> None:
         super().__init__(StoreKind.PROCMON, connection, partial(_result_rows, connection, path))
         self._path = path
+
+    def result_facts(self) -> ResultFacts:
+        user_sid = _meta_text(self._connection, self._path, "user_sid")
+        return ResultFacts(user_sid=user_sid, notices=_notices(self._connection, self._path))
 
     def causes(self, query: RowQuery) -> Iterator[CauseRow]:
         stream = _result_causes(self._connection, self._path, query)

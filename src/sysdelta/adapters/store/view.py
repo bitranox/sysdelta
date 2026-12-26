@@ -147,6 +147,9 @@ class _SnapshotView:
     def kind(self) -> StoreKind:
         return StoreKind.SNAPSHOT
 
+    def result_facts(self) -> None:
+        return None
+
     def rows(self, query: RowQuery) -> Iterator[Mapping[str, object]]:
         stream = self._stream(query)
         self._streams.append(stream)

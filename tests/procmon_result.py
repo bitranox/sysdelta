@@ -18,6 +18,7 @@ from sysdelta.application.models import (
     Act,
     DiffRootPaths,
     EventCounts,
+    Notice,
     ProcmonHead,
     ProcmonRequest,
     ProcmonResult,
@@ -142,9 +143,14 @@ SAMPLE: Final = (
 
 
 def write_result(
-    output: Path, changes: Iterable[Change] = SAMPLE, processes: Mapping[int, LogProcess] = PROCESSES
+    output: Path,
+    changes: Iterable[Change] = SAMPLE,
+    processes: Mapping[int, LogProcess] = PROCESSES,
+    *,
+    user_sid: str | None = None,
+    notices: tuple[Notice, ...] = (),
 ) -> Path:
-    """Write *changes* and the *processes* their acts name to the result file *output*."""
+    """Write *changes*, the *processes* their acts name and what the run said to the result file *output*."""
     inputs = [output.with_name("changes.sddiff"), output.with_name("log.pml")]
     for path in inputs:
         path.touch()
@@ -157,7 +163,7 @@ def write_result(
             sink.add_change(change.row, change.explained)
             for done in change.acts:
                 sink.add_cause(change.number, done)
-        sink.finish(ProcmonHead(roots=_ROOTS, user_sid=None, events=_NO_EVENTS, notices=()))
+        sink.finish(ProcmonHead(roots=_ROOTS, user_sid=user_sid, events=_NO_EVENTS, notices=notices))
         return ProcmonResult(output=output, changes=0, causes=0, user_sid=None, events=_NO_EVENTS, tally={}, notices=())
 
     write_procmon(request, fill)

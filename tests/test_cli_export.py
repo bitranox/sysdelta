@@ -23,9 +23,9 @@ from sysdelta.adapters.store.diff import diff_snapshots
 from sysdelta.adapters.store.export import export_store
 from sysdelta.adapters.store.snapshot import PARTIAL_SUFFIX
 from sysdelta.adapters.store.view import open_store
-from sysdelta.application.models import DIFF_COLUMNS, PROCMON_COLUMNS, SNAPSHOT_COLUMNS, DiffRequest, RowQuery
+from sysdelta.application.models import DIFF_COLUMNS, PROCMON_COLUMNS, SNAPSHOT_COLUMNS, DiffRequest, Notice, RowQuery
 from sysdelta.composition import build_testing
-from sysdelta.domain.enums import EntryKind, ExportFormat, StoreKind
+from sysdelta.domain.enums import EntryKind, ExportFormat, NoticeCode, StoreKind
 from sysdelta.domain.errors import OutputExistsError, StoreAccessError
 from sysdelta.domain.procmon import LogProcess
 from sysdelta.domain.records import FileRecord
@@ -636,6 +636,18 @@ def test_a_damaged_result_is_not_exported(cli_runner: CliRunner, tmp_path: Path)
     assert "invalid change row: via is not text" in result.stderr
     assert not output.exists()
     assert list(output.parent.glob(output.name + ".*" + PARTIAL_SUFFIX)) == []
+
+
+@pytest.mark.os_agnostic
+def test_an_export_leaves_the_warnings_of_a_result_to_show(cli_runner: CliRunner, tmp_path: Path) -> None:
+    warning = Notice(code=NoticeCode.LOG_OTHER_HOST, message="the log is of another computer")
+    source, output = write_result(tmp_path / "r.sdproc", notices=(warning,)), tmp_path / "out.csv"
+
+    human = _export(cli_runner, str(source), "--format", "csv", "-o", str(output))
+    as_json = _export(cli_runner, str(source), "--format", "csv", "-o", str(output), "--force", "--json")
+
+    assert (human.stdout, human.stderr) == (f"Exported 8 rows to {output}\n", "")
+    assert json.loads(as_json.stdout)["warnings"] == []
 
 
 @pytest.mark.os_agnostic

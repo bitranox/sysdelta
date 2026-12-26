@@ -679,6 +679,19 @@ class CauseRow:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class ResultFacts:
+    """What a result of ``procmon`` keeps about the run that wrote it, and what limits its answers.
+
+    Attributes:
+        user_sid: The user taken for the log's ``HKCU``; None when it was not known.
+        notices: The warnings about the logs and the diff.
+    """
+
+    user_sid: str | None
+    notices: tuple[Notice, ...]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ProgramTotals:
     """What one program did to the visible changes that it explains, or possibly explains.
 
@@ -717,6 +730,7 @@ __all__ = [
     "ProcmonResult",
     "ProgramTotals",
     "RegistryRequest",
+    "ResultFacts",
     "RootCounts",
     "RootRequest",
     "RootSummary",
