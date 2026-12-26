@@ -22,6 +22,7 @@ from sysdelta.domain.errors import LogSelectionError, SysdeltaError
 from sysdelta.domain.paths import safe_text
 
 from .. import safe_console
+from ..clean_stop import clean_stop
 from ..constants import CLICK_CONTEXT_SETTINGS
 from ..context import get_cli_context
 from ..envelope import display_text, emit_failure, emit_rows, emit_success
@@ -104,7 +105,7 @@ def _explain(
     services: AppServices, request: partial[ProcmonRequest], output: Path | None, reporting: _Reporting
 ) -> None:
     """Write the result to *output*, or to a private file that is gone afterwards, and report it."""
-    with services.scratch_output() if output is None else nullcontext(output) as path:
+    with clean_stop(), services.scratch_output() if output is None else nullcontext(output) as path:
         result = services.explain_changes(request(output=path), progress=_log_progress)
         # Closed before the private file is deleted: Windows deletes no open file.
         with closing(services.open_procmon_result(result.output)) as view:
