@@ -4,8 +4,8 @@ The logs are read once. Every event that changes something goes into a working s
 :class:`~sysdelta.application.ports.Trace`), wherever it happened, because a file written elsewhere can be moved
 into a root later. Then every change of the diff is looked up there, judged by
 :class:`~sysdelta.domain.procmon.Verdict` and written to the result with its causes. Memory holds one event, one
-change, the number of each process of the log being read and the few names a warning lists, whatever the size of
-the logs and the diff.
+change, the names of the roots, a number for each process and the few names a warning lists, whatever the number of
+events and changes.
 
 A log calls the hive of the user it was recorded by ``HKCU`` and does not say who that was. A user whose hive the
 log names by the SID is somebody else, so the user is settled after the last event; every event counts for this,
@@ -50,9 +50,10 @@ from ..domain.procmon_paths import (
 )
 from .leftovers import leftover_notice, search_leftovers
 from .models import EventCounts, Notice, ProcmonHead, ProcmonResult, TracedEvent
+from .sightings import RootSightings, unseen_notice
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Sequence
+    from collections.abc import Callable, Iterable, Iterator, Sequence
 
     from ..domain.enums import DiffCategory, Explained
     from ..domain.procmon import LogEvent
@@ -170,12 +171,11 @@ class _Deed(NamedTuple):
     new_path: str | None
 
 
-def _is_too_deep(event: LogEvent, kind: SubjectKind) -> bool:
-    """Tell whether a path of *event* has more names or characters than the trace takes."""
-    if is_beyond_bounds(event_subject(kind, event.path).subject.key):
-        return True
+def _named_keys(event: LogEvent, kind: SubjectKind) -> tuple[str, ...]:
+    """Return the key of the path of *event*, and that of the new path when it has one."""
+    key = event_subject(kind, event.path).subject.key
     new = event.detail.new_path
-    return new is not None and is_beyond_bounds(event_subject(kind, moved_path(kind, event.path, new)).subject.key)
+    return (key,) if new is None else (key, event_subject(kind, moved_path(kind, event.path, new)).subject.key)
 
 
 def _deed(event: LogEvent, kind: SubjectKind, effects: tuple[ChangeEffect, ...]) -> _Deed:
@@ -195,6 +195,7 @@ class _Reading:
 
     def __init__(self, diff: DiffReading, trace: Trace, sink: ProcmonSink, *, all_events: bool) -> None:
         self.seen = _Seen()
+        self.sightings = RootSightings(diff.roots)
         self._window = diff.window_ns
         self._places = _Places.of(diff.roots)
         self._users = frozenset(user_sids(root.label for root in diff.roots))
@@ -221,7 +222,10 @@ class _Reading:
 
     def take_event(self, event: LogEvent) -> None:
         kind = kind_of_operation(event.operation)
-        if _is_too_deep(event, kind):
+        keys = _named_keys(event, kind)
+        # Before anything is left out: an event at any time and of any kind shows how the log names a place.
+        self.sightings.note(kind, keys)
+        if any(is_beyond_bounds(key) for key in keys):
             self.seen.damaged += 1
             return
         if kind != SubjectKind.FILE:
@@ -360,8 +364,12 @@ def _event_notices(seen: _Seen) -> Iterator[Notice]:
         yield Notice(code=NoticeCode.LOG_UNKNOWN_OPERATIONS, message=message)
 
 
-def _user_notice(users: Sequence[str], seen: _Seen) -> Notice:
-    left = [sid for sid in users if sid not in seen.other_users] or users
+def _possible_users(users: Sequence[str], seen: _Seen) -> Sequence[str]:
+    """Return the users the log's ``HKCU`` can still be."""
+    return [sid for sid in users if sid not in seen.other_users] or users
+
+
+def _user_notice(left: Sequence[str], seen: _Seen) -> Notice:
     message = (
         f"the log does not say which user its HKCU is, so {seen.below_hkcu} events there match nothing; "
         f"name the user with --user, one of {', '.join(left)}"
@@ -377,6 +385,31 @@ def _root_notices(roots: Sequence[DiffRootPaths]) -> Iterator[Notice]:
         yield Notice(code=NoticeCode.LOG_NO_WINDOWS_ROOT, message=message)
 
 
+def _unseen_notices(
+    unseen: Iterable[DiffRootPaths], told: Sequence[Notice], *, changed: set[str], left: Sequence[str]
+) -> Iterator[Notice]:
+    """Warn of the roots of *unseen* with changes, unless a warning of *told* says more exactly why.
+
+    Args:
+        unseen: The roots no event lies in.
+        told: The other warnings.
+        changed: The labels of the roots with changes.
+        left: The users the log's ``HKCU`` can be.
+    """
+    codes = {notice.code for notice in told}
+    if codes & {NoticeCode.LOG_NO_OVERLAP, NoticeCode.LOG_NO_EVENTS}:
+        return
+    asked = left if NoticeCode.LOG_USER_UNKNOWN in codes else ()
+    no_folders = NoticeCode.LOG_NO_WINDOWS_ROOT in codes
+    notice = unseen_notice(
+        root
+        for root in unseen
+        if root.label in changed and not (shown_sid(root.label) in asked if root.is_registry else no_folders)
+    )
+    if notice is not None:
+        yield notice
+
+
 # --- the run ---
 
 
@@ -388,12 +421,15 @@ class _Judged:
         default_factory=Counter["tuple[DiffCategory, bool, bool, Explained]"]
     )
     causes: int = 0
+    #: The labels of the roots with changes.
+    changed: set[str] = field(default_factory=set[str])
 
     def judge(self, change: ChangeRow, trace: Trace, sink: ProcmonSink, *, user_sid: str | None) -> None:
         """Write *change* and its causes. What was done to it is read twice, so that no list of it is held."""
         subjects = row_subjects(change, user_sid=user_sid)
         verdict = Verdict.of(trace.acts_on(subjects), change)
         sink.add_change(change, verdict.explained)
+        self.changed.add(change.root)
         self.tally[change.category, change.noise, change.volatile, verdict.explained] += 1
         for act in trace.acts_on(subjects):
             if verdict.keeps(act):
@@ -416,8 +452,11 @@ def _fill(
             for change in diff.changes():
                 judged.judge(change, trace, sink, user_sid=user_sid)
             notices = [*_host_notices(logs, diff.hosts), *_event_notices(seen), *_root_notices(diff.roots)]
+        left = _possible_users(users, seen)
         if user_sid is None and seen.below_hkcu:
-            notices.append(_user_notice(users, seen))
+            notices.append(_user_notice(left, seen))
+        unseen = reading.sightings.unseen(user_sid=user_sid)
+        notices.extend(_unseen_notices(unseen, tuple(notices), changed=judged.changed, left=left))
         head = ProcmonHead(
             roots=diff.roots,
             user_sid=user_sid,

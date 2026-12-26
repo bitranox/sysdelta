@@ -86,6 +86,7 @@ PINNED_ENUM_VALUES: tuple[tuple[type[StrEnum], tuple[str, ...]], ...] = (
             "log_damaged_events",
             "log_unknown_operations",
             "log_no_windows_root",
+            "log_root_unseen",
         ),
     ),
 )

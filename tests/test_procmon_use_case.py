@@ -6,6 +6,7 @@ Every expected cause was written down from the rules, not from a run.
 from __future__ import annotations
 
 import functools
+import json
 import os
 import sqlite3
 import sys
@@ -658,7 +659,8 @@ def test_the_user_given_is_taken(bench: Bench, sid: str) -> None:
     result = bench.explain(_two_users(bench), bench.log([HKCU_WRITE, shown]), user_sid=sid)
 
     assert {path: row.explained for path, row in result.rows.items()} == {MINE: "no", THEIRS: "yes"}
-    assert (result.result.user_sid, result.codes) == (OTHER_USER, [])
+    # The first user's hive changed as well, and this log holds no event in it.
+    assert (result.result.user_sid, result.codes) == (OTHER_USER, ["log_root_unseen"])
 
 
 def test_a_user_the_diff_does_not_hold_is_refused_before_the_logs_are_read(bench: Bench) -> None:
@@ -984,6 +986,165 @@ def test_a_share_and_a_drive_are_windows_paths(bench: Bench, os_path: str) -> No
     result = bench.explain(diff, bench.log([write(path)]))
 
     assert (result.codes, [row.explained for row in result.rows.values()]) == ([], ["yes"])
+
+
+# --- a root the log names differently ---
+
+
+def _changed_files(bench: Bench, os_path: str) -> Path:
+    return bench.diff(Side(files=[entry("a.txt")]), Side(files=[entry("a.txt", "b")]), DiffFacts(os_path=os_path))
+
+
+def _hives(labels: Sequence[str], data: bytes) -> dict[str, Any]:
+    return {label: [key(1, "App"), value(1, "v", data)] for label in labels}
+
+
+def _changed_hives(bench: Bench, *labels: str) -> Path:
+    return bench.diff(Side(registry=_hives(labels, b"1")), Side(registry=_hives(labels, b"2")))
+
+
+@pytest.mark.parametrize(
+    ("os_path", "logged"),
+    [
+        ("C:\\Users\\ALEXAN~1\\AppData\\Local\\Temp", "C:\\Users\\alexandra\\AppData\\Local\\Temp\\a.txt"),
+        ("Z:\\", "\\\\srv\\share\\a.txt"),
+        ("C:\\work", "C:\\work2\\a.txt"),
+    ],
+    ids=["short name", "mapped drive", "a longer name"],
+)
+def test_a_folder_the_log_never_names_is_told(bench: Bench, os_path: str, logged: str) -> None:
+    result = bench.explain(_changed_files(bench, os_path), bench.log([write(logged)]))
+
+    assert [row.explained for row in result.rows.values()] == ["no"]
+    assert result.codes == ["log_root_unseen"]
+    message = result.notice("log_root_unseen")
+    assert f"lies in {os_path} where the diff has changes; " in message
+    assert all(part in message for part in ("short name", "mapped drive", "hive file", "filtered"))
+    assert json.loads(result.meta["notices"]) == [{"code": "log_root_unseen", "message": message}]
+
+
+@pytest.mark.parametrize(
+    ("label", "logged"),
+    [
+        ("SOFTWARE", "HKLM\\SOFTWARE\\App\\v"),
+        ("HKU\\alice", "HKCU\\App\\v"),
+        (f"HKU\\{USER}_Classes", "HKCU\\Software\\Classes\\App\\v"),
+    ],
+    ids=["hive file", "name for a SID", "only the classes"],
+)
+def test_a_hive_the_log_never_names_is_told(bench: Bench, label: str, logged: str) -> None:
+    result = bench.explain(_changed_hives(bench, label), bench.log([event("RegSetValue", logged)]))
+
+    assert [row.explained for row in result.rows.values()] == ["no"]
+    assert result.codes == ["log_root_unseen"]
+    assert f"lies in {label} where" in result.notice("log_root_unseen")
+
+
+def test_of_many_unseen_roots_the_first_are_named(bench: Bench) -> None:
+    labels = [f"HIVE{number}" for number in range(5)]
+
+    result = bench.explain(_changed_hives(bench, *labels), bench.log([write(A)]))
+
+    message = result.notice("log_root_unseen")
+    assert "lies in 5 places where the diff has changes: HIVE0, HIVE1, HIVE2 and 2 more; " in message
+
+
+ELSEWHERE = write("C:\\other\\b.txt")
+
+
+@pytest.mark.parametrize(
+    "seen",
+    [
+        event("ReadFile", A),
+        event("CreateFile", "c:\\WORK", result="ACCESS DENIED"),
+        rename("C:\\other\\x", "C:\\work\\x"),
+        event("ReadFile", "C:\\work" + "\\d" * 600),
+    ],
+    ids=["read", "failed at the root", "new name", "too deep"],
+)
+def test_an_event_of_any_kind_shows_that_the_log_names_the_root(bench: Bench, seen: EventSpec) -> None:
+    result = bench.explain(_changed_files(bench, "C:\\work"), bench.log([ELSEWHERE, seen]))
+
+    assert "log_root_unseen" not in result.codes
+
+
+def test_an_unknown_operation_shows_that_the_log_names_the_root(bench: Bench) -> None:
+    log = _csv(bench, [ELSEWHERE, event("NoSuchOperation", A)], "log.csv")
+
+    result = bench.explain(_changed_files(bench, "C:\\work"), log)
+
+    assert result.codes == ["log_without_dates", "log_unknown_operations"]
+
+
+def test_an_event_at_another_time_shows_that_the_log_names_the_root(bench: Bench) -> None:
+    result = bench.explain(_changed_files(bench, "C:\\work"), bench.log([_at(write(A), 9000), ELSEWHERE]))
+
+    assert (result.codes, result.result.events.outside_time) == ([], 1)
+
+
+def test_a_root_without_changes_is_not_missed(bench: Bench) -> None:
+    registry = _hives(["HKLM\\SOFTWARE"], b"1")
+    diff = bench.diff(
+        Side(files=[entry("a.txt")], registry=registry), Side(files=[entry("a.txt", "b")], registry=registry)
+    )
+
+    assert bench.explain(diff, bench.log([write(A)])).codes == []
+
+
+@pytest.mark.parametrize(
+    ("label", "logged"),
+    [
+        ("HKLM\\SYSTEM\\ControlSet001", "HKLM\\System\\CurrentControlSet\\App\\v"),
+        ("HKU\\.DEFAULT", "HKU\\S-1-5-18\\App\\v"),
+        (f"HKU\\{USER}", "HKCU\\App\\v"),
+    ],
+)
+def test_a_hive_the_log_calls_by_another_known_name_is_not_missed(bench: Bench, label: str, logged: str) -> None:
+    result = bench.explain(_changed_hives(bench, label), bench.log([event("RegSetValue", logged)]))
+
+    assert ([row.explained for row in result.rows.values()], result.codes) == (["yes"], [])
+
+
+def test_the_hive_of_the_only_user_is_told_when_the_log_never_names_hkcu(bench: Bench) -> None:
+    result = bench.explain(_changed_hives(bench, f"HKU\\{USER}"), bench.log([write(A)]))
+
+    assert (result.result.user_sid, result.codes) == (USER, ["log_root_unseen"])
+
+
+def test_the_classes_of_the_user_are_not_missed(bench: Bench) -> None:
+    diff = _changed_hives(bench, f"HKU\\{USER}", f"HKU\\{USER}_Classes")
+
+    assert bench.explain(diff, bench.log([event("RegSetValue", "HKCU\\Software\\Classes\\App\\v")])).codes == []
+
+
+def test_the_question_who_hkcu_is_stands_for_the_hives_of_those_users(bench: Bench) -> None:
+    diff = _changed_hives(bench, f"HKU\\{USER}", f"HKU\\{USER}_Classes", f"HKU\\{OTHER_USER}", "SOFTWARE")
+
+    result = bench.explain(diff, bench.log([HKCU_WRITE]))
+
+    assert result.codes == ["log_user_unknown", "log_root_unseen"]
+    assert "lies in SOFTWARE where" in result.notice("log_root_unseen")
+
+
+@pytest.mark.parametrize(
+    ("events", "code"),
+    [([_at(write("C:\\b"), 9000)], "log_no_overlap"), ([event("ReadFile", "C:\\b")], "log_no_events")],
+)
+def test_a_log_that_holds_nothing_of_use_is_told_once(bench: Bench, events: list[EventSpec], code: str) -> None:
+    assert bench.explain(_changed_files(bench, "Z:\\"), bench.log(events)).codes == [code]
+
+
+def test_folders_without_a_windows_path_are_told_once_and_hives_apart(bench: Bench) -> None:
+    diff = bench.diff(
+        Side(files=[entry("a.txt")], registry=_hives(["SOFTWARE"], b"1")),
+        Side(files=[entry("a.txt", "b")], registry=_hives(["SOFTWARE"], b"2")),
+        DiffFacts(os_path="/mnt/disk"),
+    )
+
+    result = bench.explain(diff, bench.log([write(A)]))
+
+    assert result.codes == ["log_no_windows_root", "log_root_unseen"]
+    assert "lies in SOFTWARE where" in result.notice("log_root_unseen")
 
 
 # --- what is left behind ---

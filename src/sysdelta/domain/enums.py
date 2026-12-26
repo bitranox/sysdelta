@@ -365,6 +365,7 @@ class NoticeCode(StrEnum):
         LOG_DAMAGED_EVENTS: Events of the logs could not be read and were left out.
         LOG_UNKNOWN_OPERATIONS: The logs hold operations sysdelta does not know.
         LOG_NO_WINDOWS_ROOT: No folder of the diff has a Windows path, so no event of a log can be about its files.
+        LOG_ROOT_UNSEEN: A root has changes and no event of the logs lies in it, so the logs may name it differently.
 
     Example:
         >>> NoticeCode.ENTRY_ERRORS.value
@@ -391,6 +392,7 @@ class NoticeCode(StrEnum):
     LOG_DAMAGED_EVENTS = "log_damaged_events"
     LOG_UNKNOWN_OPERATIONS = "log_unknown_operations"
     LOG_NO_WINDOWS_ROOT = "log_no_windows_root"
+    LOG_ROOT_UNSEEN = "log_root_unseen"
 
 
 class OwnRole(StrEnum):

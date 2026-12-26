@@ -35,6 +35,7 @@ moves or removes a module, a CLI option or a public name.
 - `src/sysdelta/application/registry.py`  -  The registry part of `take_snapshot`: batches bounded by rows and by bytes, and the count of keys that could not be read
 - `src/sysdelta/application/procmon.py`  -  The `explain_changes` use case: takes the events of Process Monitor logs into a `Trace`, judges every change of a diff by what it holds, and writes both; the warnings about logs that do not fit the diff
 - `src/sysdelta/application/leftovers.py`  -  `search_leftovers`, `leftover_notice`: the warning of `snap` and `procmon` about partial files that other runs left beside the output
+- `src/sysdelta/application/sightings.py`  -  `RootSightings`, `unseen_notice`: which roots of the diff no event of the logs lies in, and the warning about those with changes
 - `src/sysdelta/application/tally.py`  -  `PathTally`: counts the paths a warning reports and keeps the first three
 
 ### Adapters Layer
@@ -753,7 +754,15 @@ docstring, and `Verdict` (`domain/procmon.py`) says which effect explains which 
 path and start time (`process_identity`); it has one row in `processes` for all files of a recording. A CSV has no
 start times: there the name, process id and whatever other texts it holds decide.
 
-**Memory.** Held are one event, one change, a digest and a number for each process of the logs, and SQLite's page
+**Roots the log never names.** A snapshot keeps the spelling of its root, so a root with a short name
+(`C:\Users\ALEXAN~1\...`), on a mapped drive or read from a hive file with a name of its own matches nothing in a log.
+`application/sightings.py` notes whether any event lies at or below each root: reads, failed attempts and events outside
+the time between the snapshots count too, because they show how the log names the place. A root with changes and no
+event gives one `log_root_unseen` warning, which names the first three. It is left out when another warning says more
+exactly why: no event between the snapshots, no event that changes anything, no folder with a Windows path, or an
+unknown `HKCU` for the hives of the users it can be.
+
+**Memory.** Held are one event, one change, the names of the roots, a digest and a number for each process of the logs, and SQLite's page
 cache, at most 64 MiB for the working store. Names, acts and changes are on disk. For one event the store looks up
 every folder or key around its name by the full path, so a path may have at most 520 names and 32,767 characters: an
 event beyond that is left out and counts as damaged, and a change beyond it is `no`. Registry keys lie at most 512

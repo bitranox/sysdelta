@@ -121,6 +121,10 @@ the right one with `--user SID`. If Process Monitor ran as a user whose registry
 such as a separate administrator account, `--user` does not help, and what that user changed can be
 credited to a user who is.
 
+A log can also name a folder or hive differently than the snapshot: the snapshot was taken of a short name such as
+`C:\Users\ALEXAN~1`, of a mapped drive or of a hive file with a name of its own. No event matches then, and a warning
+names the place. Take the snapshots with the path as Process Monitor shows it.
+
 What a log cannot tell:
 
 - Changes made while Process Monitor was not recording are listed as not explained.

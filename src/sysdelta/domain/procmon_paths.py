@@ -289,6 +289,23 @@ def _registry_names(key: str, user_sid: str | None) -> Iterator[str]:
             yield moved
 
 
+def hive_keys(label: str, *, user_sid: str | None) -> tuple[str, ...]:
+    r"""Return every key a log can hold the registry root *label* under, its own first.
+
+    Args:
+        label: The label of a registry root, as the snapshot holds it.
+        user_sid: The SID of the user a log calls ``HKCU``; None when that is not known.
+
+    Returns:
+        The keys.
+
+    Example:
+        >>> hive_keys("HKU\\S-1-5-21-1-2-3-1001_Classes", user_sid="S-1-5-21-1-2-3-1001")
+        ('HKU\x01S-1-5-21-1-2-3-1001_CLASSES', 'HKCU\x01SOFTWARE\x01CLASSES')
+    """
+    return tuple(_registry_names(_registry_key(label), user_sid))
+
+
 def _value_subject(key: str, value_name: str) -> RowSubject:
     name = registry_match_key(value_name or _DEFAULT_VALUE)
     return RowSubject(Subject(SubjectKind.VALUE, key + SEPARATOR + name), Subject(SubjectKind.KEY, key))
@@ -389,6 +406,7 @@ __all__ = [
     "Subject",
     "ancestors",
     "event_subject",
+    "hive_keys",
     "is_at_or_below",
     "is_beyond_bounds",
     "kind_of_operation",
