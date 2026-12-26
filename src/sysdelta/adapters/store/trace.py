@@ -704,7 +704,7 @@ class TraceStore:
     def _take_back(self, subject: Subject) -> None:
         """Let the last life of the file *subject* go on when only marks that can be taken back ended it."""
         last = self._find(subject)
-        # A life that goes on has no deletion to undo; most logs say so for every file they close.
+        # A life that goes on has no deletion to undo.
         if last is None or last.live:
             return
         if self._replaced_at(last, _FILE, _holders(subject), before=self._position) is not None:
