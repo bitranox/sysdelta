@@ -125,6 +125,8 @@ _DRIVE_RE: Final = re.compile(r"[A-Za-z]:")
 _ROOT_NAME_RE: Final = re.compile(r"HK(?:LM|CU|CR|CC|U)(?=\\|\Z)")
 _COMPLETE_FILE_RE: Final = re.compile(r"[A-Za-z]:\\|\\\?\?\\|\\\\")
 _DEVICE_PREFIXES: Final = ("\\??\\", "\\\\?\\")
+#: Below a device prefix this name stands for the two backslashes of a network path.
+_UNC: Final = "UNC\\"
 
 _CURRENT_CONTROL_SET: Final = registry_match_key("HKLM\\SYSTEM\\CurrentControlSet")
 #: Other names of a part of the registry, each with the name the rest of the registry has it under.
@@ -160,10 +162,19 @@ def _registry_key(text: str) -> str:
     return key
 
 
+def _without_device_prefix(path: str) -> str:
+    r"""Return *path* as a log writes it: ``\??\C:\a`` is ``C:\a``, ``\??\UNC\server\share`` is ``\\server\share``."""
+    bare = path
+    for prefix in _DEVICE_PREFIXES:
+        bare = bare.removeprefix(prefix)
+    # Without a prefix it is a file or folder that is really called UNC.
+    is_network = bare != path and bare[: len(_UNC)].upper() == _UNC
+    return "\\\\" + bare[len(_UNC) :] if is_network else bare
+
+
 def _split_stream(path: str) -> tuple[str, str]:
     """Return the path of the file without its device prefix, and the stream with its colon, ``""`` without one."""
-    for prefix in _DEVICE_PREFIXES:
-        path = path.removeprefix(prefix)
+    path = _without_device_prefix(path)
     drive = _DRIVE_RE.match(path)
     colon = path.find(":", drive.end() if drive else 0)
     return (path, "") if colon < 0 else (path[:colon], path[colon:])
@@ -192,6 +203,8 @@ def event_subject(kind: SubjectKind, path: str) -> EventSubject:
         'HKLM\x01SOFTWARE\x01CLASSES\x01.TXT'
         >>> event_subject(SubjectKind.FILE, "C:\\work\\a.txt:note").subject.key
         'c:\x01work\x01a.txt'
+        >>> event_subject(SubjectKind.FILE, "\\??\\UNC\\srv\\share\\a.txt").subject.key
+        '\x01\x01srv\x01share\x01a.txt'
     """
     if kind == SubjectKind.FILE:
         return _file_subject(path)

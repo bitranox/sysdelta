@@ -721,6 +721,10 @@ Without `-o` the result is written to a private file in the user's cache folder
 puts every event that changes something into the working store, wherever it happened: a file written
 elsewhere can be moved into a root later.
 
+**Names of files.** A log writes a new name with a device prefix (`\??\C:\...`), and one on a network share as
+`\??\UNC\server\share\...`. `domain/procmon_paths.py` reads that as `\\server\share\...`, for an event as for a change, so
+a snapshot of `\\?\UNC\server\share` meets the log too.
+
 **Lives and nodes.** The working store (`adapters/store/trace.py`) follows names while the events
 arrive. A *life* is one stretch of the log in which a name belonged to one file; a *node* is the file
 itself, which has one name after the other (rename) or several at once (hard link). What a program did

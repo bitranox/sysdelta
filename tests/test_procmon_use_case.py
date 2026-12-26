@@ -195,6 +195,57 @@ def test_a_link_over_a_file_explains_the_new_content_of_its_name(bench: Bench) -
     assert rows == {f"modified {BAK}": Row("yes", [LINK])}
 
 
+# --- a network share ---
+
+SHARE = "\\\\srv\\share"
+#: How Windows words the new name of a file on a share.
+SHARE_IN_NEW_NAMES = "\\??\\UNC\\srv\\share"
+
+
+def _on_the_share(bench: Bench, old: list[FileRecord], new: list[FileRecord], root: str = SHARE) -> Path:
+    return bench.diff(Side(files=old), Side(files=new), DiffFacts(os_path=root))
+
+
+def test_a_file_renamed_on_a_share_is_found_under_both_names(bench: Bench) -> None:
+    diff = _on_the_share(bench, [entry("z.txt")], [entry("a.txt", "b")])
+    log = bench.log([write(f"{SHARE}\\z.txt"), rename(f"{SHARE}\\z.txt", f"{SHARE_IN_NEW_NAMES}\\a.txt")])
+
+    assert bench.explain(diff, log).rows == {
+        f"added {SHARE}\\a.txt": Row("yes", [WRITE, RENAME]),
+        f"deleted {SHARE}\\z.txt": Row("yes", [WRITE, RENAME]),
+    }
+
+
+def test_a_link_made_on_a_share_explains_both_names(bench: Bench) -> None:
+    diff = _on_the_share(bench, [entry("z.txt", nlink=1)], [entry("z.txt", nlink=2), entry("a.txt", nlink=2)])
+    log = bench.log([link(f"{SHARE}\\z.txt", "UNC\\srv\\share\\a.txt")])
+
+    assert bench.explain(diff, log).rows == {
+        f"added {SHARE}\\a.txt": Row("yes", [LINK]),
+        f"metadata {SHARE}\\z.txt": Row("yes", [LINK]),
+    }
+
+
+def test_a_long_path_root_on_a_share_meets_the_log(bench: Bench) -> None:
+    root = "\\\\?\\UNC\\srv\\share"
+    diff = _on_the_share(bench, [entry("a.txt")], [entry("a.txt", "b", changed_at=2)], root)
+
+    result = bench.explain(diff, bench.log([write(f"{SHARE}\\a.txt")]))
+
+    assert result.rows == {f"modified {root}\\a.txt": Row("yes", [WRITE])}
+    assert (result.result.events.outside_roots, result.codes) == (0, [])
+
+
+def test_a_local_folder_called_unc_keeps_its_name(bench: Bench) -> None:
+    diff = bench.diff(Side(files=[entry("UNC/z.txt")]), Side(files=[entry("UNC/a.txt", "b")]))
+    log = bench.log([rename("C:\\work\\UNC\\z.txt", "\\??\\C:\\work\\UNC\\a.txt")])
+
+    assert bench.explain(diff, log).rows == {
+        "added C:\\work\\UNC\\a.txt": Row("yes", [RENAME]),
+        "deleted C:\\work\\UNC\\z.txt": Row("yes", [RENAME]),
+    }
+
+
 # --- a new name that is a stream ---
 
 #: The trick by which a running program deletes itself: its content moves into a stream, then its file goes.

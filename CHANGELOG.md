@@ -44,6 +44,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   failed attempts too, marked `[read]` and `[failed]` and left out of the totals), `--user SID`
   (whose registry the log calls `HKCU`), `--include`, `--force`, `--json`. On a terminal a line
   every five seconds says how many events were read. A log can be read on Linux, macOS and Windows.
+  A file renamed or linked on a network share is found under its new name too, which Windows words
+  `\??\UNC\server\share\...`, and a snapshot of `\\?\UNC\server\share` meets the log's `\\server\share`.
 - `sysdelta show` lists a result of `procmon` too, filtered also by `--process NAME` and
   `--unexplained`, and `sysdelta export` writes one, with a row for each change and each thing a
   program did to it.

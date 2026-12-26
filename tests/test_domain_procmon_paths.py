@@ -81,6 +81,14 @@ def row_keys(row: ChangeRow, *, user_sid: str | None = None) -> list[str]:
         ("C:", "c:"),
         ("C:\\w\\", "c:\x01w"),
         ("\\\\server\\share\\a", "\x01\x01server\x01share\x01a"),
+        ("\\??\\UNC\\server\\share\\a", "\x01\x01server\x01share\x01a"),
+        ("\\\\?\\UNC\\server\\share\\a", "\x01\x01server\x01share\x01a"),
+        ("\\??\\unc\\Server\\share", "\x01\x01server\x01share"),
+        ("C:\\UNC\\a", "c:\x01unc\x01a"),
+        ("\\??\\C:\\UNC\\a", "c:\x01unc\x01a"),
+        ("\\\\UNC\\share\\a", "\x01\x01unc\x01share\x01a"),
+        ("UNC\\a", "unc\x01a"),
+        ("\\??\\UNCLE\\a", "uncle\x01a"),
         ("", ""),
     ],
 )
@@ -96,6 +104,7 @@ def test_a_file_has_one_key_however_it_is_written(path: str, key: str) -> None:
         ("\\??\\C:\\w\\a.txt:s", "c:\x01w\x01a.txt"),
         ("C:\\w:s", "c:\x01w"),
         ("\\\\server\\share\\a:s", "\x01\x01server\x01share\x01a"),
+        ("\\??\\UNC\\server\\share\\a:s", "\x01\x01server\x01share\x01a"),
     ],
 )
 def test_a_stream_belongs_to_its_file(path: str, key: str) -> None:
