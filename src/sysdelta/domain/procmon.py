@@ -590,6 +590,9 @@ def effects_of(event: LogEvent, *, by_system: bool) -> tuple[ChangeEffect, ...]:
     return () if effect is None else (effect,)
 
 
+_INTO_STREAM: Final[Mapping[ChangeEffect, ChangeEffect]] = MappingProxyType(
+    {ChangeEffect.RENAME: ChangeEffect.WRITE, ChangeEffect.LINK: ChangeEffect.METADATA}
+)
 _STREAM_METADATA: Final = frozenset({ChangeEffect.CREATE, ChangeEffect.WRITE, ChangeEffect.DELETE, ChangeEffect.RENAME})
 
 
@@ -609,6 +612,25 @@ def stream_effects(effects: Iterable[ChangeEffect]) -> tuple[ChangeEffect, ...]:
         ['metadata']
     """
     return tuple(dict.fromkeys(ChangeEffect.METADATA if effect in _STREAM_METADATA else effect for effect in effects))
+
+
+def into_stream_effects(effects: Iterable[ChangeEffect]) -> tuple[ChangeEffect, ...]:
+    """Return what *effects* of an event mean for the file they name when the new name is a stream.
+
+    The content of a renamed file goes into the stream and the file stays, empty, under its own name: this is how a
+    running program deletes itself. A stream can have no link, so one in a log says nothing about names.
+
+    Args:
+        effects: The effects of the event on the file its path names.
+
+    Returns:
+        The effects on that file, each once; none of them gives a new name.
+
+    Example:
+        >>> [effect.value for effect in into_stream_effects((ChangeEffect.RENAME,))]
+        ['write']
+    """
+    return tuple(dict.fromkeys(_INTO_STREAM.get(effect, effect) for effect in effects))
 
 
 def passive_effect(event: LogEvent) -> ChangeEffect:
@@ -823,6 +845,7 @@ __all__ = [
     "concerns_no_change",
     "control_name",
     "effects_of",
+    "into_stream_effects",
     "is_advanced_output",
     "is_known_operation",
     "is_system",

@@ -21,7 +21,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, NamedTuple
 
 from ..domain.enums import ChangeEffect, NoticeCode, SubjectKind
 from ..domain.errors import LogSelectionError
@@ -30,6 +30,7 @@ from ..domain.procmon import (
     ProcessSeen,
     Verdict,
     effects_of,
+    into_stream_effects,
     is_known_operation,
     is_system,
     passive_effect,
@@ -156,6 +157,27 @@ class _Seen:
         )
 
 
+class _Deed(NamedTuple):
+    """What an event did to the thing its path names; the last two only when it gave a new name."""
+
+    subject: Subject
+    effects: tuple[ChangeEffect, ...]
+    target: Subject | None
+    new_path: str | None
+
+
+def _deed(event: LogEvent, kind: SubjectKind, effects: tuple[ChangeEffect, ...]) -> _Deed:
+    subject, stream = event_subject(kind, event.path)
+    done = stream_effects(effects) if stream else effects
+    if event.detail.new_path is None or _NAMING.isdisjoint(done):
+        return _Deed(subject, done, None, None)
+    new_path = moved_path(kind, event.path, event.detail.new_path)
+    target, into_stream = event_subject(kind, new_path)
+    if into_stream:
+        return _Deed(subject, into_stream_effects(done), None, None)
+    return _Deed(subject, done, target, new_path)
+
+
 class _Reading:
     """Takes the events of the logs into the trace, one at a time."""
 
@@ -213,12 +235,7 @@ class _Reading:
 
     def _place(self, event: LogEvent, kind: SubjectKind, number: int, effects: tuple[ChangeEffect, ...]) -> None:
         """Record *event* when it changed something, and otherwise only when it is about a root of the diff."""
-        subject, stream = event_subject(kind, event.path)
-        done = stream_effects(effects) if stream else effects
-        new_path = None
-        if event.detail.new_path is not None and not _NAMING.isdisjoint(done):
-            new_path = moved_path(kind, event.path, event.detail.new_path)
-        target = None if new_path is None else event_subject(kind, new_path).subject
+        subject, done, target, new_path = _deed(event, kind, effects)
         if effects and is_at_or_below(subject.key, _HKCU.key) and self._users:
             self.seen.below_hkcu += 1
         if not (self._places.hold(subject) or self._places.hold(target)):

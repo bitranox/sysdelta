@@ -15,6 +15,7 @@ from sysdelta.domain.procmon import (
     concerns_no_change,
     control_name,
     effects_of,
+    into_stream_effects,
     is_advanced_output,
     is_known_operation,
     is_system,
@@ -206,6 +207,16 @@ def test_a_change_of_a_stream_is_metadata_of_its_file(
     effects: tuple[ChangeEffect, ...], expected: tuple[ChangeEffect, ...]
 ) -> None:
     assert stream_effects(effects) == expected
+
+
+@pytest.mark.parametrize(
+    ("effects", "expected"),
+    [((RENAME,), (WRITE,)), ((ChangeEffect.LINK,), (METADATA,)), ((WRITE, RENAME), (WRITE,)), ((), ())],
+)
+def test_a_file_that_becomes_a_stream_of_itself_keeps_its_name_and_loses_its_content(
+    effects: tuple[ChangeEffect, ...], expected: tuple[ChangeEffect, ...]
+) -> None:
+    assert into_stream_effects(effects) == expected
 
 
 @pytest.mark.parametrize(

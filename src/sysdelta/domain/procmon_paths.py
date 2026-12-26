@@ -152,12 +152,17 @@ def _registry_key(text: str) -> str:
     return key
 
 
-def _file_subject(path: str) -> EventSubject:
+def _split_stream(path: str) -> tuple[str, str]:
+    """Return the path of the file without its device prefix, and the stream with its colon, ``""`` without one."""
     for prefix in _DEVICE_PREFIXES:
         path = path.removeprefix(prefix)
     drive = _DRIVE_RE.match(path)
     colon = path.find(":", drive.end() if drive else 0)
-    name, stream = (path, "") if colon < 0 else (path[:colon], path[colon:])
+    return (path, "") if colon < 0 else (path[:colon], path[colon:])
+
+
+def _file_subject(path: str) -> EventSubject:
+    name, stream = _split_stream(path)
     key = safe_text(name).replace("\\", SEPARATOR).replace("/", SEPARATOR)
     subject = Subject(SubjectKind.FILE, key.rstrip(SEPARATOR).casefold())
     # "::$DATA" spells out the unnamed stream, which is the content of the file itself.
@@ -191,7 +196,8 @@ def moved_path(kind: SubjectKind, old: str, new: str) -> str:
     Args:
         kind: What is renamed.
         old: The path of the event.
-        new: The new name as the log holds it: a full path, or a name beside *old*.
+        new: The new name as the log holds it: a full path, a name beside *old*, or a stream of the file *old*
+            (``:name``).
 
     Returns:
         The full new path.
@@ -201,7 +207,11 @@ def moved_path(kind: SubjectKind, old: str, new: str) -> str:
         'HKCU\\Software\\New'
         >>> moved_path(SubjectKind.FILE, "C:\\work\\a.txt", "C:\\b.txt")
         'C:\\b.txt'
+        >>> moved_path(SubjectKind.FILE, "C:\\work\\a.txt", ":note")
+        'C:\\work\\a.txt:note'
     """
+    if kind == SubjectKind.FILE and new.startswith(":"):
+        return _split_stream(old)[0] + new
     complete = (
         _COMPLETE_FILE_RE.match(new) is not None if kind == SubjectKind.FILE else _ROOT_NAME_RE.match(new) is not None
     )

@@ -124,6 +124,86 @@ def test_a_mapping_stays_listed_when_only_the_case_of_the_folder_changes(bench: 
     assert MAP in [cause.partition(" via ")[0] for cause in row.causes]
 
 
+# --- a new name that is a stream ---
+
+#: The trick by which a running program deletes itself: its content moves into a stream, then its file goes.
+TOOL = "C:\\work\\tool.exe"
+INTO_STREAM = "indexer.exe SetRenameInformationFile write"
+
+
+@pytest.mark.parametrize("stream", [":x", ":x:$DATA", f"{TOOL}:x", f"\\??\\{TOOL}:x", "tool.exe:x"])
+def test_a_program_that_deletes_itself_through_a_stream_changed_only_its_own_file(bench: Bench, stream: str) -> None:
+    old = [entry("tool.exe"), entry("b.txt"), entry("sub/c.txt")]
+    new = [entry("b.txt", "b", changed_at=2), entry("sub/c.txt", "b", changed_at=2)]
+    itself = [replace(one, process=BY_INDEXER) for one in (rename(TOOL, stream), delete(TOOL))]
+
+    result = bench.explain(bench.diff(Side(files=old), Side(files=new)), bench.log([write("C:\\work\\b.txt"), *itself]))
+
+    assert result.rows == {
+        "modified C:\\work\\b.txt": Row("yes", [WRITE]),
+        "modified C:\\work\\sub\\c.txt": Row("no", []),
+        f"deleted {TOOL}": Row("yes", [INTO_STREAM, "indexer.exe SetDispositionInformationFile delete"]),
+    }
+
+
+def test_a_file_whose_content_moved_into_a_stream_was_changed_by_it(bench: Bench) -> None:
+    assert bench.one_file(map_for_writing(A), rename(A, ":x"), new="") == Row(
+        "yes", ["app.exe SetRenameInformationFile write"]
+    )
+
+
+@pytest.mark.parametrize("old", [f"{A}:x", f"{A}:x:$DATA"])
+@pytest.mark.parametrize("new", [":y", f"{A}:y", "::$DATA"])
+def test_a_stream_that_gets_another_name_is_metadata_of_its_file(bench: Bench, old: str, new: str) -> None:
+    assert bench.one_file(rename(old, new)) == Row("no", ["app.exe SetRenameInformationFile metadata"])
+
+
+@pytest.mark.parametrize("same", ["::$DATA", f"{A}::$DATA", f"\\??\\{A}::$DATA"])
+def test_the_unnamed_stream_as_the_new_name_is_the_file_itself(bench: Bench, same: str) -> None:
+    diff = bench.diff(
+        Side(files=[entry("a.txt"), entry("b.txt")]),
+        Side(files=[entry("a.txt", "b", changed_at=2), entry("b.txt", "b", changed_at=2)]),
+    )
+
+    result = bench.explain(diff, bench.log([rename(A, same), write("C:\\work\\b.txt")]))
+
+    assert result.rows == {
+        f"modified {A}": Row("no", ["app.exe SetRenameInformationFile metadata"]),
+        "modified C:\\work\\b.txt": Row("yes", [WRITE]),
+    }
+
+
+def test_the_unnamed_stream_of_another_file_is_a_new_name(bench: Bench) -> None:
+    diff = bench.diff(Side(files=[entry("a.txt")]), Side(files=[entry("b.txt")]))
+
+    rows = bench.explain(diff, bench.log([rename(A, "C:\\work\\b.txt::$DATA")])).rows
+
+    assert rows == {f"deleted {A}": Row("yes", [RENAME]), "added C:\\work\\b.txt": Row("yes", [RENAME])}
+
+
+def test_a_link_to_a_stream_gives_nothing_a_new_name(bench: Bench) -> None:
+    diff = bench.diff(
+        Side(files=[entry("a.txt", nlink=1), entry("sub/c.txt")]),
+        Side(files=[entry("a.txt", nlink=2), entry("sub/c.txt", "b", changed_at=2)]),
+    )
+    link = event("SetLinkInformationFile", A, new_path=":x")
+
+    assert bench.explain(diff, bench.log([link])).rows == {
+        f"metadata {A}": Row("yes", ["app.exe SetLinkInformationFile metadata"]),
+        "modified C:\\work\\sub\\c.txt": Row("no", []),
+    }
+
+
+def test_a_registry_key_may_be_called_like_a_stream(bench: Bench) -> None:
+    old, new = (Side(registry=_hive(key(1, ""), key(2, name))) for name in ("Old", ":x"))
+    log = bench.log([event("RegRenameKey", "HKCU\\Old", new_path=":x")])
+
+    assert bench.explain(bench.diff(old, new), log).rows == {
+        f"added HKU\\{USER}\\:x": Row("yes", ["app.exe RegRenameKey rename"]),
+        f"deleted HKU\\{USER}\\Old": Row("yes", ["app.exe RegRenameKey rename"]),
+    }
+
+
 # --- a whole recording ---
 
 
