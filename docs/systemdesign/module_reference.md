@@ -705,16 +705,16 @@ hidden: self 0, noise 0, volatile 0
 Name the programs behind each change of DIFF, from Process Monitor logs of the time between its two
 snapshots.
 
-| Option                                   | Description                                                                  |
-|------------------------------------------|------------------------------------------------------------------------------|
-| `DIFF`                                   | A `.sddiff` file  -  required; it is not changed                             |
-| `LOG...`                                 | One or more logs of one recording, all PML or all CSV  -  required           |
-| `-o, --output FILE`                      | Keep the result in FILE, a `.sdproc` file                                    |
-| `--force`                                | Replace an existing result file; needs `-o`                                  |
-| `--all-events`                           | Also list reads and failed attempts, marked; they never explain a change     |
-| `--user SID`                             | The user whose registry the log calls `HKCU`                                 |
-| `--include [noise\|volatile\|self\|all]` | Also report a hidden group of changes; repeatable                            |
-| `--json`                                 | Print one JSON document instead of text                                      |
+| Option                                   | Description                                                                      |
+|------------------------------------------|----------------------------------------------------------------------------------|
+| `DIFF`                                   | A `.sddiff` file  -  required; it is not changed                                 |
+| `LOG...`                                 | Logs of one recording, all PML or all CSV (read in the order given)  -  required |
+| `-o, --output FILE`                      | Keep the result in FILE, a `.sdproc` file                                        |
+| `--force`                                | Replace an existing result file; needs `-o`                                      |
+| `--all-events`                           | Also list reads and failed attempts, marked; they never explain a change         |
+| `--user SID`                             | The user whose registry the log calls `HKCU`                                     |
+| `--include [noise\|volatile\|self\|all]` | Also report a hidden group of changes; repeatable                                |
+| `--json`                                 | Print one JSON document instead of text                                          |
 
 Every change of the diff is judged, the hidden groups too: `yes` (an event made it), `possible` (a
 program mapped the file for writing, or `System` wrote it without naming a program) or `no`.

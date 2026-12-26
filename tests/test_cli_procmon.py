@@ -759,6 +759,12 @@ def test_a_configuration_that_cannot_be_loaded_stops_no_run(command: Command, di
 
 
 @pytest.mark.os_agnostic
+def test_the_help_says_in_which_order_csv_logs_are_read(command: Command) -> None:
+    text = flat(command.invoke("procmon", "--help").stdout)
+
+    assert "Several CSV logs are read in the order given, so give them in the order they were recorded" in text
+
+
 def test_the_help_says_that_the_report_and_the_result_can_hold_passwords(command: Command) -> None:
     text = flat(command.invoke("procmon", "--help").stdout)
 

@@ -163,8 +163,10 @@ def cli_procmon(
     """Name the program behind each change of DIFF, from Process Monitor logs of the time between.
 
     Each LOG is a file that Process Monitor saved as PML or CSV; several are parts of one
-    recording, all in the same format. DIFF is not changed. The report lists each change with the
-    programs that made it, then the changes the logs do not explain, the programs and the counts.
+    recording, all in the same format. Several CSV logs are read in the order given, so give them
+    in the order they were recorded; PML logs are put in order by their times. DIFF is not
+    changed. The report lists each change with the programs that made it, then the changes the
+    logs do not explain, the programs and the counts.
 
     The report and the result hold command lines, which can hold passwords; mind who can read a
     file the report is redirected to. Without -o the result is kept in a private file of the

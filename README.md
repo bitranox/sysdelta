@@ -91,6 +91,10 @@ times have no date, so sysdelta cannot leave out what happened before the first 
 second. Times from a PML are printed in UTC and say so. Times from a CSV are printed as the log words
 them, without a time zone.
 
+A recording can be in several files; give them all, such as `log.csv log-1.csv log-2.csv`. Several CSV logs are read
+in the order you give them, so give them in the order they were recorded. Mind a pattern such as
+`log*.csv`: sorted by ASCII, `log-1.csv` comes before `log.csv`. PML logs are put in order by their times.
+
 **The report and the result hold command lines, and a command line can hold a password**, like the one
 of `indexer.exe` above. Mind who can read a file you redirect the report to.
 
