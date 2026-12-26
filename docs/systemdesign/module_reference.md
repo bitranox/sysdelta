@@ -319,7 +319,7 @@ closed output pipe; both cases are open questions waiting for a fix in the CLI t
 
 ### The `--json` envelope
 
-With `--json`, `snap`, `diff`, `show` and `export` write one JSON document followed by a newline
+With `--json`, `snap`, `diff`, `procmon`, `show` and `export` write one JSON document followed by a newline
 to stdout, and nothing else:
 
 ```json
@@ -328,12 +328,14 @@ to stdout, and nothing else:
 ```
 
 `error.type` is the exception's class name. Warning codes are `output_inside_root`,
-`leftover_partials`, `signatures_unavailable`, `mounts_skipped`, `entry_errors` (from `snap`, in that order) and `options_differ`,
+`leftover_partials`, `signatures_unavailable`, `mounts_skipped`, `entry_errors` (from `snap`, in that order), `options_differ`,
 `unpaired_root`, `entry_errors` (from `diff`, in that order: one `options_differ` per option that changes the
 entry set and differs between the snapshots, `one_file_system` before `excludes`, then one per hash setting that
 keeps files from a content compare, `hash_algorithm` before `max_hash_size`, then one `unpaired_root` per
 root label present in one snapshot only, in ascending label order, then one `entry_errors` per snapshot that
-recorded entries it could not read, the old one before the new one). Without
+recorded entries it could not read, the old one before the new one), and `log_other_host`, `log_no_overlap` or
+`log_no_events`, `log_without_dates`, `log_damaged_events`, `log_unknown_operations`, `log_no_windows_root`,
+`log_user_unknown`, `log_root_unseen` and last `leftover_partials` (from `procmon`, in that order). Without
 `--json`, each warning is one `Warning: <message>` line on stderr and a failure is one
 `Error: <message>` line on stderr; at the bundled console log level (WARNING) nothing else
 reaches stderr, except after Ctrl+C or a stdout reader that went away (see "Exit Codes").
@@ -441,7 +443,7 @@ an earlier output stays as it was. When only the final rename fails or is refuse
 partial file is kept and the error names its path (in the `safe_text` form), so the finished
 work can be renamed onto the output by hand; the exit code is the one the error has anyway
 (1). The kept file is a partial file like a crashed run's: nothing removes it, and the next
-`snap` of that output names it in its `leftover_partials` warning. Two runs on one
+run that writes that output (`snap` or `procmon`) names it in its `leftover_partials` warning. Two runs on one
 output each write their own partial file. With `--force` the last rename wins, and a rename
 that fails (on Windows, an old output open in another program; a directory that appeared at
 the output) ends with `StoreAccessError`. Without `--force` the
