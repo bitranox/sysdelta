@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Final
 from sysdelta.application.models import RowQuery
 from sysdelta.domain.classify import summarise
 from sysdelta.domain.enums import DiffCategory, Explained, IncludeGroup
+from sysdelta.domain.procmon import PASSIVE_EFFECTS
 
 from . import safe_console
 from .change_text import NOT_EXPLAINED, cell_text, how_it_led_there, place, program_name, seen_act
@@ -92,7 +93,9 @@ class _Described:
 
 
 def _echo_cause(row: Mapping[str, object], *, describe: bool) -> None:
-    did = f"{cell_text(row['operation'])} x{row['events']} {_span(row['first_time'], row['last_time'])}"
+    """One line for what a program did, marked when it changed nothing, and lines about the program."""
+    mark = f" [{cell_text(row['effect'])}]" if row["effect"] in PASSIVE_EFFECTS else ""
+    did = f"{cell_text(row['operation'])} x{row['events']}{mark} {_span(row['first_time'], row['last_time'])}"
     safe_console.echo(f"  {program_name(row['process'], row['pid'])} {did}{how_it_led_there(row)}")
     if describe:
         for label, column in (("image path", "image_path"), ("user", "user"), ("command line", "command_line")):

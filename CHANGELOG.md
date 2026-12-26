@@ -39,8 +39,9 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   the result lies in a private file of the user's cache folder and is deleted at the end, also when
   the run is stopped by Ctrl-C, SIGTERM (exit 143) or Ctrl-Break (exit 149). Report and result hold
   the command lines of the programs, which can hold passwords. Options: `--all-events` (reads and
-  failed attempts too), `--user SID` (whose registry the log calls `HKCU`), `--include`, `--force`,
-  `--json`. A log can be read on Linux, macOS and Windows.
+  failed attempts too, marked `[read]` and `[failed]` and left out of the totals), `--user SID`
+  (whose registry the log calls `HKCU`), `--include`, `--force`, `--json`. A log can be read
+  on Linux, macOS and Windows.
 - `sysdelta show` lists a result of `procmon` too, filtered also by `--process NAME` and
   `--unexplained`, and `sysdelta export` writes one, with a row for each change and each thing a
   program did to it.

@@ -11,13 +11,13 @@ import pytest
 from open_files import is_open_here
 from pml_writer import APP
 from procmon_bench import Bench, Side, entry, write
-from procmon_result import FIRST, INDEXER, LAST, Change, damage, write_result, written_by
+from procmon_result import FIRST, INDEXER, LAST, Change, act, damage, write_result, written_by
 from rss_probe import run_and_measure
 
 from sysdelta.adapters.store.procmon_view import SELECT_CAUSES
 from sysdelta.adapters.store.view import open_procmon_result, open_store
 from sysdelta.application.models import PROCMON_COLUMNS, ProgramTotals, RowQuery
-from sysdelta.domain.enums import DiffCategory, Explained, IncludeGroup, StoreKind
+from sysdelta.domain.enums import ChangeEffect, DiffCategory, Explained, IncludeGroup, StoreKind
 from sysdelta.domain.errors import SchemaVersionError, StoreFormatError, SysdeltaError
 from sysdelta.domain.procmon import LogProcess
 
@@ -146,6 +146,22 @@ def test_the_programs_count_what_they_did_to_the_visible_changes(
         assert list(view.programs(include)) == [
             ProgramTotals(name=name, pid=pid, changes=changes, events=events) for name, pid, changes, events in expected
         ]
+
+
+@pytest.mark.os_agnostic
+def test_the_programs_do_not_count_what_changed_nothing(tmp_path: Path) -> None:
+    """Every effect but a read and a failed attempt counts, those that only could have made the change too."""
+    effects = tuple(ChangeEffect)
+    acts = [act(number, "x", effect) for number, effect in enumerate(effects, 1)]
+    acts.append(act(1, "x", ChangeEffect.READ, events=5))
+    programs = {number: LogProcess(name="p", pid=number) for number in range(1, len(effects) + 1)}
+    path = write_result(tmp_path / "r.sdproc", [Change(number=1, path="C:\\work\\a", acts=acts)], programs)
+
+    with closing(open_procmon_result(path)) as view:
+        listed = [(program.pid, program.events) for program in view.programs(frozenset())]
+
+    passive = {ChangeEffect.READ, ChangeEffect.FAILED}
+    assert listed == [(number, 1) for number, effect in enumerate(effects, 1) if effect not in passive]
 
 
 @pytest.mark.os_agnostic

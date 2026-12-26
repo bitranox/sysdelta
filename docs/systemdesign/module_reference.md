@@ -706,7 +706,7 @@ snapshots.
 | `LOG...`                                 | One or more logs of one recording, all PML or all CSV  -  required           |
 | `-o, --output FILE`                      | Keep the result in FILE, a `.sdproc` file                                    |
 | `--force`                                | Replace an existing result file; needs `-o`                                  |
-| `--all-events`                           | Also list reads and failed attempts; they never explain a change             |
+| `--all-events`                           | Also list reads and failed attempts, marked; they never explain a change     |
 | `--user SID`                             | The user whose registry the log calls `HKCU`                                 |
 | `--include [noise\|volatile\|self\|all]` | Also report a hidden group of changes; repeatable                            |
 | `--json`                                 | Print one JSON document instead of text                                      |
@@ -745,7 +745,8 @@ deep, and a path of 260 characters holds at most 130 names.
 
 `--json` data: `kind`, `output` (null without `-o`), `summary` (per category the count of `yes`,
 `possible` and `no`), `hidden`, `events` (what was read and left out), `user_sid`, `processes`,
-`processes_total` and `rows` (`PROCMON_COLUMNS`).
+`processes_total` and `rows` (`PROCMON_COLUMNS`). The totals per program, here and in the report, leave out reads and
+failed attempts: a program that did nothing else is not among them.
 
 **Exit codes:** 0, 1, 2, 143, 149
 

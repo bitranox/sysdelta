@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Final, cast
 from ...application.models import PROCMON_COLUMNS, CauseRow, ProgramTotals
 from ...domain.enums import ChangeEffect, Explained, StoreKind
 from ...domain.errors import StoreFormatError
+from ...domain.procmon import PASSIVE_EFFECTS
 from .change_cells import (
     category_cell,
     enum_cell,
@@ -54,12 +55,14 @@ SELECT_CAUSES: Final = (
     "ORDER BY changes.change_id, causes.cause_id"
 )
 _COUNT_CAUSES: Final = "SELECT COUNT(*) AS causes FROM causes"
-#: ``{keys}`` stands for one ``(?, ?, ?)`` per category, noise and volatile that is visible.
+#: ``{keys}`` stands for one ``(?, ?, ?)`` per category, noise and volatile that is visible, ``{passive}`` for
+#: one ``?`` per effect that changes nothing: a program that only read or failed made no change.
 _SELECT_PROGRAMS: Final = (
     "SELECT causes.process_id, COUNT(DISTINCT causes.change_id) AS changes, SUM(causes.events) AS events, "
     "MAX(typeof(causes.events) <> 'integer') AS not_counted "
     "FROM causes JOIN changes ON changes.change_id = causes.change_id "
     "WHERE changes.explained <> 'no' AND (changes.category, changes.noise, changes.volatile) IN (VALUES {keys}) "
+    "AND causes.effect NOT IN ({passive}) "
     "GROUP BY causes.process_id ORDER BY changes DESC, events DESC, causes.process_id"
 )
 _SELECT_PROGRAM: Final = "SELECT name, pid FROM processes WHERE process_id = ?"
@@ -173,8 +176,10 @@ def _program_totals(
     SQLite may sort in a file of the temp folder, so the sorted rows hold numbers only; a name is read after.
     """
     visible = sorted(visible_keys(include))
-    sql = _SELECT_PROGRAMS.format(keys=", ".join(["(?, ?, ?)"] * len(visible)))
+    passive = sorted(PASSIVE_EFFECTS)
+    sql = _SELECT_PROGRAMS.format(keys=", ".join(["(?, ?, ?)"] * len(visible)), passive=", ".join(["?"] * len(passive)))
     parameters = [cell for category, noise, volatile in visible for cell in (category.value, noise, volatile)]
+    parameters += [effect.value for effect in passive]
     with closing(selected_rows(connection, sql, path, parameters)) as programs:
         for stored in programs:
             if stored["not_counted"]:

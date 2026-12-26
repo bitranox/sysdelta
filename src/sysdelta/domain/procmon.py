@@ -703,10 +703,10 @@ _METADATA_FIELDS: Final = frozenset(
     {*ALWAYS_METADATA_FIELDS, NAME_FIELD, *(name for names in CAPABILITY_FIELDS.values() for name in names)}
 )
 
+#: What :func:`passive_effect` answers: the event changed nothing, so its program has no part in a change.
+PASSIVE_EFFECTS: Final = frozenset({ChangeEffect.READ, ChangeEffect.FAILED})
 #: Effects that change nothing for certain: they never explain a change alone.
-_PROVE_NOTHING: Final = frozenset(
-    {ChangeEffect.WRITE_BACK, ChangeEffect.POSSIBLE, ChangeEffect.READ, ChangeEffect.FAILED}
-)
+_PROVE_NOTHING: Final = PASSIVE_EFFECTS | {ChangeEffect.WRITE_BACK, ChangeEffect.POSSIBLE}
 _WRITING: Final = frozenset(
     {
         ChangeEffect.CREATE,
@@ -833,6 +833,7 @@ def _explained(kept: set[ChangeEffect], category: DiffCategory) -> Explained:
 __all__ = [
     "FILE_OPERATIONS",
     "FILE_SUB_OPERATIONS",
+    "PASSIVE_EFFECTS",
     "REGISTRY_OPERATIONS",
     "SUCCESS",
     "SYSTEM_PID",

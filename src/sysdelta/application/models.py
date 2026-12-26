@@ -683,7 +683,7 @@ class ProgramTotals:
         name: The name of the program.
         pid: Its process id; None when the log does not hold it.
         changes: How many of the changes it had a part in.
-        events: How many of its events were listed with them.
+        events: How many of its events had a part in them. Reads and failed attempts have none.
     """
 
     name: str

@@ -297,6 +297,44 @@ def test_a_read_is_never_shown_as_what_made_the_change(command: Command, diff: P
 
 
 @pytest.mark.os_agnostic
+def test_reads_and_failed_attempts_at_an_explained_change_are_marked_and_not_counted(
+    command: Command, diff: Path
+) -> None:
+    """``indexer.exe`` only read and failed, so no report may list it as a program that changed something."""
+    path = "C:\\work\\a.txt"
+    log = command.bench.log(
+        [
+            write(path),
+            event("ReadFile", path),
+            event("ReadFile", path, by=BY_INDEXER),
+            event("WriteFile", path, by=BY_INDEXER, result="ACCESS DENIED"),
+        ]
+    )
+    output = command.bench.output
+
+    report = command.run(diff, log, "--all-events", "-o", output).stdout.splitlines()
+    data = _data(command.run(diff, log, "--all-events", "--json"))
+    shown = command.invoke("show", output).stdout
+
+    span = "00:15:00 .. 00:15:00 UTC"
+    causes = [line for line in report[: report.index("Not explained:")] if line.startswith("  ") and span in line]
+    assert causes == [
+        f"  app.exe (100) WriteFile x1 {span}",
+        f"  app.exe (100) ReadFile x1 [read] {span}",
+        f"  indexer.exe (200) ReadFile x1 [read] {span}",
+        f"  indexer.exe (200) WriteFile x1 [failed] {span}",
+    ]
+    programs = report[report.index("Programs:") + 1 : report.index("Changes:") - 1]
+    assert programs == ["  app.exe (100) changes 1, events 1"]
+    assert data["processes"] == [{"name": "app.exe", "pid": 100, "changes": 1, "events": 1}]
+    assert data["processes_total"] == 1
+    effects = [row["effect"] for row in data["rows"] if row["explained"] == "yes"]
+    assert effects == ["write", "read", "read", "failed"]
+    for marked in ("ReadFile x1 [read]", "WriteFile x1 [failed]"):
+        assert f"indexer.exe (200) {marked}" in shown
+
+
+@pytest.mark.os_agnostic
 def test_everything_seen_at_a_change_stands_on_its_one_line(command: Command, diff: Path) -> None:
     read = [act(number, "ReadFile", ChangeEffect.READ) for number in (1, 2)]
     change = Change(number=1, path="C:\\work\\x", explained=Explained.NO, acts=read)
