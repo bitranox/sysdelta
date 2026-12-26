@@ -65,7 +65,7 @@ INDEXER_IS = [
     r"    user: NT AUTHORITY\SYSTEM",
     "    command line: indexer.exe --key hunter2",
 ]
-TIMES = "00:15:00 .. 00:16:40"
+TIMES = "00:15:00 .. 00:16:40 UTC"
 
 
 class Command:
@@ -170,12 +170,12 @@ def test_the_report(command: Command, diff: Path) -> None:
     assert result.exit_code == 0, result.output
     assert result.stdout.splitlines() == [
         r"modified C:\work\a.txt",
-        "  app.exe (100) WriteFile x2 00:15:00 .. 00:15:00",
+        "  app.exe (100) WriteFile x2 00:15:00 .. 00:15:00 UTC",
         *APP_IS,
         r"deleted C:\work\gone.txt",
-        "  app.exe (100) SetDispositionInformationFile x1 00:15:00 .. 00:15:00",
+        "  app.exe (100) SetDispositionInformationFile x1 00:15:00 .. 00:15:00 UTC",
         r"added C:\work\new.txt",
-        "  app.exe (100) CreateFile x1 00:15:00 .. 00:15:00",
+        "  app.exe (100) CreateFile x1 00:15:00 .. 00:15:00 UTC",
         "",
         "Not explained:",
         r"modified C:\work\b.txt <- not explained",
@@ -360,20 +360,31 @@ def test_a_program_is_described_again_when_too_many_were_named(
 @pytest.mark.parametrize(
     ("stored", "shown"),
     [
-        ("2026-01-01T10:03:01.1234567Z", "10:03:01"),
-        ("10:03:01,1234567", "10:03:01,1234567"),
-        ("1/1/2026 10:03:01 AM", "1/1/2026 10:03:01 AM"),
-        ("2026-01-01T10:03:01 \x1b[2J", r"2026-01-01T10:03:01 \x1b[2J"),
-        ("", "?"),
+        ("2026-01-01T10:03:01.1234567Z", "10:03:01 .. 10:03:01 UTC"),
+        ("10:03:01,1234567", "10:03:01,1234567 .. 10:03:01,1234567"),
+        ("1/1/2026 10:03:01 AM", "1/1/2026 10:03:01 AM .. 1/1/2026 10:03:01 AM"),
+        ("2026-01-01T10:03:01 \x1b[2J", r"2026-01-01T10:03:01 \x1b[2J .. 2026-01-01T10:03:01 \x1b[2J"),
+        ("", "? .. ?"),
     ],
 )
 def test_the_time_of_a_cause(command: Command, diff: Path, stored: str, shown: str) -> None:
-    """A PML log has times the program made, in UTC; a CSV has text in the form of its PC."""
+    """A PML log has times in UTC, which the report says; a CSV has text in the form of its PC, and no zone."""
     change = Change(number=1, path="C:\\work\\x", acts=[written_by(1, first_time=stored, last_time=stored)])
 
     result = command.run(diff, command.bench.log([]), explain_changes=_instead([change]))
 
-    assert result.stdout.splitlines()[1] == f"  app.exe (100) WriteFile x1 {shown} .. {shown}"
+    assert result.stdout.splitlines()[1] == f"  app.exe (100) WriteFile x1 {shown}"
+
+
+@pytest.mark.os_agnostic
+def test_the_report_of_a_csv_log_has_its_times_as_the_log_words_them(command: Command, diff: Path) -> None:
+    columns = "Time of Day", "Process Name", "PID", "Operation", "Path", "Result", "Detail"
+    folder = command.bench.folder
+    log = write_csv_log(folder / "log.csv", processes=PROCESSES, events=_events()[:1], columns=columns)
+
+    result = command.run(diff, log)
+
+    assert result.stdout.splitlines()[1] == "  app.exe (100) WriteFile x1 12:15:00.0000000 AM .. 12:15:00.0000000 AM"
 
 
 @pytest.mark.os_agnostic

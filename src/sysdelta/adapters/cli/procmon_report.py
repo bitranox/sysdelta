@@ -65,11 +65,13 @@ def count_changes(result: ProcmonResult, include: frozenset[IncludeGroup]) -> Ch
     return ChangeCounts(visible=visible, hidden=hidden)
 
 
-def _time(stored: object) -> str:
-    """The time of an event as short as it can be told: the time of day, or the text of a CSV log."""
-    text = cell_text(stored)
-    day_time = _UTC_TIME.fullmatch(text)
-    return day_time[1] if day_time else text or "?"
+def _span(first: object, last: object) -> str:
+    """From when to when: the times of day in UTC and the zone, or the two texts of a CSV log, which names no zone."""
+    texts = [cell_text(stored) for stored in (first, last)]
+    day_times = [found[1] for found in map(_UTC_TIME.fullmatch, texts) if found]
+    if len(day_times) == len(texts):
+        return f"{' .. '.join(day_times)} UTC"
+    return " .. ".join(text or "?" for text in texts)
 
 
 class _Described:
@@ -90,7 +92,7 @@ class _Described:
 
 
 def _echo_cause(row: Mapping[str, object], *, describe: bool) -> None:
-    did = f"{cell_text(row['operation'])} x{row['events']} {_time(row['first_time'])} .. {_time(row['last_time'])}"
+    did = f"{cell_text(row['operation'])} x{row['events']} {_span(row['first_time'], row['last_time'])}"
     safe_console.echo(f"  {program_name(row['process'], row['pid'])} {did}{how_it_led_there(row)}")
     if describe:
         for label, column in (("image path", "image_path"), ("user", "user"), ("command line", "command_line")):
