@@ -100,7 +100,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   a regular file (or the error row of one that vanished while it was walked) can be a partial
   file: a directory, a symbolic link, a FIFO, a socket or a device with such a name, and a row
   whose kind changed between the two snapshots (a directory replaced by a file of that name), is
-  recorded, descended and diffed like any other entry and shown by `show`. `snap` names the partial files beside its output in a
+  recorded, descended and diffed like any other entry and shown by `show`. `snap` and `procmon -o`
+  name the partial files beside their output in a
   `leftover_partials` warning (the count of all of them and the first three paths) and never
   deletes them, because a partial file another run is still writing looks exactly like a
   leftover. A directory that cannot be searched for them is named in the same warning. The

@@ -29,6 +29,7 @@ from .connection import (
     create_partial,
     create_store,
     discard_partial,
+    other_partials,
     prepare_output,
     refuse_output_among,
     store_error,
@@ -136,6 +137,9 @@ class _ResultSink:
             self._connection.execute(sql, tuple(bindable(value) for value in values))
         except sqlite3.Error as exc:
             raise store_error(exc, self._partial) from exc
+
+    def leftover_partials(self) -> Iterator[Path]:
+        return other_partials(self._request.output, own=self._partial)
 
     def add_process(self, process_id: int, process: LogProcess) -> None:
         texts = (process.image_path, process.user, process.command_line, process.started)

@@ -34,6 +34,7 @@ moves or removes a module, a CLI option or a public name.
 - `src/sysdelta/application/snapshot.py`  -  The `take_snapshot` use case: describe the roots, walk them, read content on a thread pool, write in bounded batches
 - `src/sysdelta/application/registry.py`  -  The registry part of `take_snapshot`: batches bounded by rows and by bytes, and the count of keys that could not be read
 - `src/sysdelta/application/procmon.py`  -  The `explain_changes` use case: takes the events of Process Monitor logs into a `Trace`, judges every change of a diff by what it holds, and writes both; the warnings about logs that do not fit the diff
+- `src/sysdelta/application/leftovers.py`  -  `search_leftovers`, `leftover_notice`: the warning of `snap` and `procmon` about partial files that other runs left beside the output
 - `src/sysdelta/application/tally.py`  -  `PathTally`: counts the paths a warning reports and keeps the first three
 
 ### Adapters Layer
@@ -454,8 +455,9 @@ rename, a window of a few system calls, is still replaced. A partial file left b
 crashed run is never removed by another run: it cannot be told from the partial file of a run
 that is writing the same output right now. Every name of the form `<output>.<16 lowercase
 hex>.partial` in the output's directory is such a file (`domain.paths.partial_owner`), and it
-is sysdelta's own: `diff` reports one as `self`, and `snap` names the ones beside its output in
-a `leftover_partials` warning. `snap` still records one inside a scanned root as a normal row,
+is sysdelta's own: `diff` reports one as `self`, and `snap` and `procmon -o` name the ones beside
+their output in a `leftover_partials` warning. A result of `procmon` does not keep that warning, which is about the
+folder and not about the result. `snap` still records one inside a scanned root as a normal row,
 unless it is the run's own current partial file. Only a regular file can be a partial file
 (for `diff`, also the error row of one that vanished while it was walked): a directory, a
 symbolic link, a FIFO, a socket or a device with such a name is none, and neither is a `diff`

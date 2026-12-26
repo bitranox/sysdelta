@@ -40,8 +40,8 @@ from typing import TYPE_CHECKING, Final, Generic, TypeVar
 
 from ..domain.enums import Capability, NoticeCode
 from ..domain.errors import DuplicateRootLabelError
-from ..domain.paths import safe_text
 from ..domain.records import SnapshotMeta, SnapshotOptions
+from .leftovers import leftover_notice, search_leftovers
 from .models import ContentPlan, Notice, RootSummary, SnapshotResult, WalkPlan
 from .ports import WALK_REPORT_KEYWORDS
 from .registry import store_registry
@@ -54,6 +54,7 @@ if TYPE_CHECKING:
 
     from ..domain.records import FileRecord, OwnEntry, RootInfo
     from ..domain.registry import RegistryItem
+    from .leftovers import LeftoverSearch
     from .models import RootCounts, SnapshotRequest, WalkedEntry
     from .ports import (
         CreateSnapshot,
@@ -265,61 +266,6 @@ def _boundary_notice(tally: PathTally, *, windows: bool) -> Notice:
     return Notice(code=NoticeCode.MOUNTS_SKIPPED, message=message)
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
-class _LeftoverSearch:
-    """What a look for leftover partial files of the output found.
-
-    Attributes:
-        found: The partial files of other runs, counted, the first few by path.
-        error: The class name of the ``OSError`` that ended the look early, or None.
-    """
-
-    found: PathTally
-    error: str | None = None
-
-
-def _search_leftovers(sink: SnapshotSink) -> _LeftoverSearch:
-    """Count the other partial files of the output; an ``OSError`` ends the look, not the run.
-
-    The snapshot is complete at this point, so a directory that cannot be listed (one the user
-    may write to but not read) costs only the notice its error is named in.
-    """
-    found = PathTally()
-    try:
-        for path in sink.leftover_partials():
-            found.add(str(path))
-    except OSError as exc:
-        return _LeftoverSearch(found=found, error=type(exc).__name__)
-    return _LeftoverSearch(found=found)
-
-
-def _leftover_notice(output: str, search: _LeftoverSearch) -> Notice | None:
-    """The ``LEFTOVER_PARTIALS`` notice, or None when nothing was found and nothing failed."""
-    found = search.found
-    stopped = f"({search.error})" if search.error is not None else ""
-    if not found.count:
-        if not stopped:
-            return None
-        message = (
-            f"the directory of output {safe_text(output)} could not be searched for partial files that "
-            f"earlier runs left {stopped}"
-        )
-        return Notice(code=NoticeCode.LEFTOVER_PARTIALS, message=message)
-    named = ", ".join(found.examples)
-    rest = found.count - len(found.examples)
-    more = f" and {rest} more" if rest else ""
-    if found.count == 1:
-        head = "1 partial file of this output lies beside it, left by a run that stopped"
-        tail = "sysdelta never deletes it, remove it if no run is writing it"
-    else:
-        head = f"{found.count} partial files of this output lie beside it, left by runs that stopped"
-        tail = "sysdelta never deletes them, remove each one no run is writing"
-    message = f"{head} or written by a run still in progress: {named}{more}; {tail}"
-    if stopped:
-        message += f"; the directory could not be searched to the end {stopped}"
-    return Notice(code=NoticeCode.LEFTOVER_PARTIALS, message=message)
-
-
 def _utc_now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
@@ -526,7 +472,7 @@ def _notices(
     *,
     registry: Sequence[Notice],
     boundaries: PathTally,
-    leftovers: _LeftoverSearch,
+    leftovers: LeftoverSearch,
     container: RootInfo | None,
 ) -> tuple[Notice, ...]:
     """The run's warnings: those of the *registry*, then the pinned order of the files.
@@ -546,7 +492,7 @@ def _notices(
                 ),
             )
         )
-    leftover = _leftover_notice(output, leftovers)
+    leftover = leftover_notice(output, leftovers)
     if leftover is not None:
         notices.append(leftover)
     if request.signatures:
@@ -689,7 +635,7 @@ def take_snapshot(request: SnapshotRequest, *, ports: SnapshotPorts) -> Snapshot
         walker = _RootWalker(request, ports, sink=sink)
         root_ids = _walk_all(walker, infos, workers=request.hash_workers)
         container = next((info for info in infos if ports.is_inside_root(str(request.output), info)), None)
-        leftovers = _search_leftovers(sink)
+        leftovers = search_leftovers(sink.leftover_partials())
         finished_utc = _utc_now()
         meta = _meta(request, facts, sink=sink, spellings=walker.output_spellings.paths, finished_utc=finished_utc)
         counts = sink.finish(meta)

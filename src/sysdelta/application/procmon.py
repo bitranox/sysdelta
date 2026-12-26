@@ -48,6 +48,7 @@ from ..domain.procmon_paths import (
     shown_sid,
     user_sids,
 )
+from .leftovers import leftover_notice, search_leftovers
 from .models import EventCounts, Notice, ProcmonHead, ProcmonResult, TracedEvent
 
 if TYPE_CHECKING:
@@ -424,6 +425,9 @@ def _fill(
             notices=tuple(notices),
         )
         sink.finish(head)
+    # After the trace is deleted, so that what lies there now is not this run's. The result does not keep the
+    # notice: it is about the folder on this day.
+    leftover = leftover_notice(str(request.output), search_leftovers(sink.leftover_partials()))
     return ProcmonResult(
         output=request.output,
         changes=judged.tally.total(),
@@ -431,7 +435,7 @@ def _fill(
         user_sid=user_sid,
         events=head.events,
         tally=dict(judged.tally),
-        notices=head.notices,
+        notices=head.notices if leftover is None else (*head.notices, leftover),
     )
 
 

@@ -6,6 +6,7 @@ Every expected cause was written down from the rules, not from a run.
 from __future__ import annotations
 
 import functools
+import os
 import sqlite3
 import sys
 import time
@@ -1042,6 +1043,51 @@ def test_a_run_that_ends_early_leaves_nothing_new(bench: Bench, error: BaseExcep
     assert len(during) == len(before) + 2
     assert sorted(bench.folder.iterdir()) == before
     assert kept is None or bench.output.read_bytes() == kept
+
+
+def _leftover(bench: Bench, digit: str) -> Path:
+    partial = bench.output.with_name(f"{bench.output.name}.{digit * 16}.partial")
+    partial.write_bytes(b"half a result")
+    return partial
+
+
+def test_files_of_killed_runs_beside_the_output_are_named_and_kept(bench: Bench) -> None:
+    diff = bench.diff(Side(files=[entry("a.txt")]), Side(files=[entry("a.txt", "b")]))
+    left = [_leftover(bench, digit) for digit in "ab"]
+
+    result = bench.explain(diff, bench.log([write(A)]))
+
+    assert result.codes == ["leftover_partials"]
+    message = result.notice("leftover_partials")
+    assert message.startswith("2 partial files of this output lie beside it")
+    assert all(str(path) in message and path.read_bytes() == b"half a result" for path in left)
+    assert "partial" not in result.meta["notices"]
+
+
+def test_the_partial_file_of_another_output_is_no_leftover(bench: Bench) -> None:
+    diff = bench.diff(Side(files=[entry("a.txt")]), Side(files=[entry("a.txt", "b")]))
+    _leftover(bench, "a").rename(bench.folder / f"other.sdproc.{'a' * 16}.partial")
+
+    assert bench.explain(diff, bench.log([write(A)])).codes == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no mode that lets a folder be written but not listed")
+def test_a_folder_that_cannot_be_searched_for_leftovers_is_told(bench: Bench) -> None:
+    diff = bench.diff(Side(files=[entry("a.txt")]), Side(files=[entry("a.txt", "b")]))
+    log = bench.log([write(A)])
+    closed = bench.folder / "closed"
+    closed.mkdir()
+    closed.chmod(0o300)
+    if os.access(closed, os.R_OK):
+        pytest.skip("this user lists every folder")
+    try:
+        result = _use_case()(replace(bench.request(diff, log), output=closed / "result.sdproc"))
+    finally:
+        closed.chmod(0o700)
+
+    assert [notice.code for notice in result.notices] == ["leftover_partials"]
+    told = "could not be searched for partial files that earlier runs left (PermissionError)"
+    assert told in result.notices[0].message
 
 
 def test_a_run_that_ends_well_leaves_the_result_alone(bench: Bench) -> None:

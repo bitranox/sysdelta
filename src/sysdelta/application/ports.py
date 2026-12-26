@@ -450,8 +450,12 @@ class ProcmonSink(Protocol):
 
     ``add_process`` notes a process; only those that ``add_cause`` names reach the result, because a command line
     can hold a password. ``add_change`` comes before the causes of the change. ``finish`` comes last. All raise
-    ``StoreAccessError`` when the file cannot be written.
+    ``StoreAccessError`` when the file cannot be written. ``leftover_partials`` yields the partial files of the same
+    output beside it that are not this sink's, as :class:`SnapshotSink` does; it removes none and raises ``OSError``
+    when the folder cannot be listed to the end.
     """
+
+    def leftover_partials(self) -> Iterator[Path]: ...
 
     def add_process(self, process_id: int, process: LogProcess) -> None: ...
 

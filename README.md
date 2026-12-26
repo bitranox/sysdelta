@@ -107,7 +107,9 @@ Without `-o` the result lies in a private file while sysdelta runs and is delete
 folder is `%LOCALAPPDATA%\sysdelta` on Windows, `~/Library/Caches/sysdelta` on macOS and
 `~/.cache/sysdelta` on Linux (or `sysdelta` in `$XDG_CACHE_HOME`). On Linux and macOS, closing the
 terminal ends the run, and it still deletes its file. A run that is killed cannot. The next run
-without `-o` removes such files once they are more than a day old.
+without `-o` removes such files once they are more than a day old. A killed run with `-o FILE` leaves files called
+`FILE.<16 hex digits>.partial`, which can hold command lines too. The next run to the same FILE warns about them and
+does not delete them, because another run could be writing them; delete them yourself when none is.
 
 A log calls the registry of the user who ran Process Monitor `HKCU` and does not say who that was; other
 users appear with their SID. When the snapshots hold the registry of several users and the log leaves open
