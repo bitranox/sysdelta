@@ -178,7 +178,7 @@ def open_to_delete(path: str) -> EventSpec:
 
 
 def take_back(path: str, *, by: int = BY_APP) -> EventSpec:
-    """Say that the file, marked for deletion before, stays."""
+    """Set the mark that would delete the file to off."""
     return event("SetDispositionInformationFile", path, by=by, delete=False)
 
 

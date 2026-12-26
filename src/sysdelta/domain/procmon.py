@@ -487,7 +487,7 @@ _CONTROL_EFFECTS: Final[Mapping[str | None, ChangeEffect]] = MappingProxyType(
 )
 
 
-#: The operation that opens or makes a file. A deletion it brings, Delete On Close, cannot be taken back.
+#: The operation that opens or makes a file. The deletion it brings, Delete On Close, outlasts a mark set to off.
 OPENING: Final = "CreateFile"
 
 
