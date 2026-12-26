@@ -28,6 +28,7 @@ from procmon_bench import (
     PROCESSES,
     USER,
     Bench,
+    DiffFacts,
     Side,
     create,
     delete,
@@ -273,6 +274,21 @@ def test_a_warning_of_the_run_is_reported(command: Command, diff: Path) -> None:
 
     assert "Warning: the log is of PC-TWO\\x1b[2J" in text.stderr.splitlines()
     assert json.loads(as_json.stdout)["warnings"] == [{"code": notice.code.value, "message": notice.message}]
+
+
+@pytest.mark.os_agnostic
+def test_a_root_the_log_never_names_is_reported_without_raw_control_characters(command: Command) -> None:
+    old, new = (Side(files=[entry("a.txt", digest)]) for digest in ("a", "b"))
+    root = "C:\\work\x1b[2J"
+    diff = command.bench.diff(old, new, DiffFacts(os_path=root))
+    log = command.bench.log([write("C:\\work\\a.txt")])
+
+    text = command.run(diff, log)
+    [warning] = json.loads(command.run(diff, log, "--json").stdout)["warnings"]
+
+    assert "Warning: no event of the log lies in C:\\work\\x1b[2J where" in text.stderr
+    assert "\x1b" not in text.output
+    assert (warning["code"], root in warning["message"]) == ("log_root_unseen", True)
 
 
 @pytest.mark.os_agnostic

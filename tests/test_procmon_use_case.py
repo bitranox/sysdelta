@@ -1049,6 +1049,23 @@ def test_of_many_unseen_roots_the_first_are_named(bench: Bench) -> None:
     assert "lies in 5 places where the diff has changes: HIVE0, HIVE1, HIVE2 and 2 more; " in message
 
 
+@pytest.mark.parametrize("logged", ["C:\\old\\b.txt", "D:\\new\\b.txt", "E:\\b.txt"])
+def test_a_root_that_moved_is_looked_for_at_both_places(bench: Bench, logged: str) -> None:
+    diff = bench.diff(
+        Side(files=[entry("a.txt")]),
+        Side(files=[entry("a.txt", "b")]),
+        DiffFacts(os_path="D:\\new"),
+        old_facts=DiffFacts(os_path="C:\\old"),
+    )
+
+    result = bench.explain(diff, bench.log([write(logged)]))
+
+    if logged.startswith("E:"):
+        assert "lies in D:\\new where" in result.notice("log_root_unseen")
+    else:
+        assert result.codes == []
+
+
 ELSEWHERE = write("C:\\other\\b.txt")
 
 
