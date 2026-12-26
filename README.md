@@ -9,9 +9,9 @@ Windows-only tool (fingerprint 2.0.3) is kept under the git tag
 `fingerprint.exe`, `fingerprint_diff.exe` and `fingerprint_filter.exe` downloads stay on the
 [releases page](https://github.com/bitranox/sysdelta/releases).
 
-> **Status: being rebuilt.** The new code is not usable yet and is not on PyPI. The sections below
-> describe what is planned, so you can see where the project is going. Watch the repository to get
-> notified about the first release.
+> **Status: being rebuilt.** The new code has no release yet and is not on PyPI. "What works now"
+> describes what the source code in this repository already does, "Coming soon" what is planned. Watch
+> the repository to get notified about the first release.
 
 ## What sysdelta does
 
@@ -26,8 +26,8 @@ Typical uses:
 - See what malware or an unknown program changed.
 - Check what a configuration tool really did to a system.
 
-With a Process Monitor log recorded at the same time, sysdelta can also tell you which process
-made each change.
+With a log that Process Monitor recorded in the meantime, sysdelta can also name the program behind
+most of the changes.
 
 sysdelta runs on Windows, Linux and macOS. The live registry can only be read on Windows, but the
 registry files of a Windows disk can be read on all three.
@@ -51,6 +51,71 @@ sysdelta keeps the ideas and starts the code from scratch:
 CSV and JSON Lines remain available as export formats, so you can still sort and filter the
 results in Excel or compare them with your own tools.
 
+## What works now
+
+`sysdelta procmon` reads a diff and a log of
+[Process Monitor](https://learn.microsoft.com/sysinternals/downloads/procmon), and names the programs
+behind the changes. Reading a log works on Linux, macOS and Windows. Recording one needs Windows
+and Process Monitor. The commands it builds on, `snap`, `diff`, `show` and `export`, work too.
+
+1. Take a snapshot: `sysdelta snap -o before.sdsnap --path C:\work`
+2. Start Process Monitor and let it record.
+3. Do the thing you want to examine: install the software, run the tool.
+4. Stop recording and save all events, as PML. CSV works too, with the default columns and with
+   "Advanced Output" in the Filter menu switched off.
+5. Take the second snapshot: `sysdelta snap -o after.sdsnap --path C:\work`
+6. Compare the two: `sysdelta diff before.sdsnap after.sdsnap -o changes.sddiff`
+7. Name the programs: `sysdelta procmon changes.sddiff capture.pml`
+
+The report begins like this (made-up files and programs):
+
+```text
+modified C:\work\data.bin (possible)
+  app.exe (100) CreateFileMapping x1 00:15:00 .. 00:15:00 UTC
+    image path: C:\work\app.exe
+    user: PC-ONE\user
+    command line: "C:\work\app.exe" --run
+added C:\work\report.txt
+  app.exe (100) CreateFile x1 00:15:00 .. 00:15:00 UTC
+  app.exe (100) WriteFile x1 00:15:00 .. 00:15:00 UTC
+modified C:\work\settings.ini
+  indexer.exe (200) WriteFile x2 00:15:00 .. 00:15:00 UTC
+    command line: indexer.exe --key hunter2
+
+Not explained:
+modified C:\work\notes.txt <- not explained
+```
+
+Prefer PML. A CSV with the default columns has no command line, no user and no program path, and its
+times have no date, so sysdelta cannot leave out what happened before the first snapshot or after the
+second. Times from a PML are printed in UTC and say so. Times from a CSV are printed as the log words
+them, without a time zone.
+
+**The report and the result hold command lines, and a command line can hold a password**, like the one
+of `indexer.exe` above. Mind who can read a file you redirect the report to.
+
+`-o FILE` keeps the result, and `show` and `export` read it:
+
+```bash
+sysdelta procmon changes.sddiff capture.pml -o who.sdproc
+sysdelta show who.sdproc --process indexer.exe
+sysdelta show who.sdproc --unexplained
+sysdelta export who.sdproc --format csv -o who.csv
+```
+
+Without `-o` the result lies in a private file while sysdelta runs and is deleted at the end. Its
+folder is `%LOCALAPPDATA%\sysdelta` on Windows, `~/Library/Caches/sysdelta` on macOS and
+`~/.cache/sysdelta` on Linux (or `sysdelta` in `$XDG_CACHE_HOME`). A run that is killed cannot delete
+its file. The next run without `-o` removes such files once they are more than a day old.
+
+What a log cannot tell:
+
+- Changes made while Process Monitor was not recording are listed as not explained.
+- A write through a memory map leaves no write event. The program that opened the file that way is
+  listed as `possible`: it could have written.
+- When a service did the work for another program, as with many installers, the service is named. The
+  log does not say who asked it.
+
 ## Coming soon
 
 **First release**
@@ -73,8 +138,6 @@ results in Excel or compare them with your own tools.
 - With `--protected-hives` a registry snapshot includes all of SAM and SECURITY, and so the
   password hashes of the accounts: keep such a snapshot private. sysdelta copies the two hives into
   a private temp folder while it reads them. If the run is killed, delete that folder yourself.
-- `sysdelta procmon`: match a Process Monitor log (PML or CSV) against a diff and list which
-  process caused which change.
 - A Windows build that needs no Python: `sysdelta.exe` and its libraries in one folder, shipped as
   a zip. It is a folder rather than a single self-extracting file so that starting it does not
   unpack copies of itself into a temp folder on the machine you are examining.
@@ -97,7 +160,6 @@ sysdelta snap -o before.sdsnap --path C:\ --registry
 sysdelta snap -o after.sdsnap --path C:\ --registry
 sysdelta diff before.sdsnap after.sdsnap -o changes.sddiff
 sysdelta show changes.sddiff --category added
-sysdelta procmon changes.sddiff capture.pml
 ```
 
 ## Acknowledgement

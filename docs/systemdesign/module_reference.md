@@ -90,6 +90,7 @@ moves or removes a module, a CLI option or a public name.
   - `main.py`  -  Entry point
   - `input_path.py`  -  `input_path`: a file `diff` or `procmon` reads, made absolute; one that is not a file is a usage error
   - `change_text.py`  -  How `show` and `procmon` write a change and what a program did to it, every text safe for a terminal
+  - `clean_stop.py`  -  `clean_stop`: turns SIGTERM and Ctrl-Break into an exception while `procmon` works, so that its private file is deleted
   - `procmon_report.py`  -  The human report of `procmon`, written while the result is read, and the counts it shares with `--json`
   - `output_path.py`  -  `output_path`: the `-o/--output` value of `snap`, `diff`, `export` and `procmon` made absolute; an empty value is a usage error
   - `running_programs.py`  -  The real paths of the Python programs this process consists of (Windows only)
@@ -135,6 +136,8 @@ moves or removes a module, a CLI option or a public name.
 - `tests/hive_builder.py`  -  Writes small registry hive files byte by byte
 - `tests/pml_writer.py`  -  Writes small Process Monitor logs, as PML and as CSV, from one description of the events
 - `tests/procmon_bench.py`  -  Matches made-up logs with a made-up diff and reads the result back in a few words per change
+- `tests/procmon_that_waits.py`  -  Runs the real `procmon` and waits in it, for a test to stop it
+- `tests/procmon_ready_result.py`  -  Runs the real `procmon` on a result that is written already, to measure the report alone
 - `tests/procmon_result.py`  -  Writes a `.sdproc` file with exactly the rows a test names
 - `tests/registry_factory.py`  -  Builds snapshots with registry roots through the production writer
 - `tests/snapshot_fakes.py`  -  Fakes behind the ports of `take_snapshot` that record what it does with them
@@ -159,6 +162,7 @@ moves or removes a module, a CLI option or a public name.
 - `tests/test_cli_main_exit.py`  -  Exit codes and stderr through the real `main()` entry point
 - `tests/test_cli_overrides.py`  -  `--set` through the CLI
 - `tests/test_cli_procmon.py`  -  `procmon` through the real CLI: the report, the JSON document, the result file, what is left behind, hostile texts, the exit codes
+- `tests/test_cli_procmon_stopped.py`  -  A real `procmon` process told to stop leaves no private file
 - `tests/test_cli_show.py`  -  `show` through the real CLI
 - `tests/test_cli_snap.py`  -  `snap` through the real CLI with the real filesystem and store adapters
 - `tests/test_cli_snap_registry.py`  -  The registry options of `snap` through the real CLI, on built hive files
@@ -191,7 +195,7 @@ moves or removes a module, a CLI option or a public name.
 - `tests/test_fs_walker.py`  -  The scandir walker: rows, metadata, errors and memory
 - `tests/test_logging.py`  -  Logging configuration model
 - `tests/test_logging_dotenv_isolation.py`  -  Only `LOG_*` lines of a `.env` reach the environment; an invalid `[lib_log_rich]` section or `LOG_*` variable is a configuration failure that leaves logging running
-- `tests/test_memory_bounds.py`  -  Peak memory of snap, diff, show and export does not grow with the size of the tree (two tree sizes)
+- `tests/test_memory_bounds.py`  -  Peak memory of snap, diff, show and export does not grow with the size of the tree, and that of `procmon` not with the events of a log or the programs of a change
 - `tests/test_memory_logging.py`  -  Testing-composition logging runtime and the per-test logging reset
 - `tests/test_metadata.py`  -  Package metadata and PEP 561 marker tests
 - `tests/test_metadata_sync.py`  -  `__init__conf__` constants stay in sync with `pyproject.toml`
@@ -239,7 +243,7 @@ moves or removes a module, a CLI option or a public name.
 | `adapters/logging/` | Adapters    | lib_log_rich initialization                                            |
 | `adapters/fs/`      | Adapters    | Root description, directory walk, file content (hash, type, text)      |
 | `adapters/procmon/` | Adapters    | Process Monitor logs, read one event at a time                         |
-| `adapters/store/`   | Adapters    | SQLite snapshot and diff stores, the store view, CSV/JSON Lines export |
+| `adapters/store/`   | Adapters    | SQLite snapshot, diff and result stores, the store view, exports       |
 | `adapters/cli/`     | Adapters    | Click CLI framework integration                                        |
 | `adapters/memory/`  | Adapters    | In-memory implementations for testing                                  |
 | `composition/`      | Composition | Wires adapters to ports                                                |
@@ -270,6 +274,14 @@ POSIX-conventional exit codes defined in `adapters/cli/exit_codes.py`:
 | 130  | `SIGNAL_INT`        | Interrupted (SIGINT/Ctrl+C)                                                                              |
 | 141  | `BROKEN_PIPE`       | Output pipe closed                                                                                       |
 | 143  | `SIGNAL_TERM`       | Terminated (SIGTERM)                                                                                     |
+
+`procmon` ends with 0 (reported, changes without an explanation included), 1 (a file that cannot be
+read or written, a refused log) or 2 (a usage error, PML and CSV logs in one call, a log given
+twice, a `--user` the diff does not hold). While it reads the logs and writes the report it takes
+SIGTERM (exit code 143) and on Windows Ctrl-Break (149, which has no name in the table), deletes its
+unfinished and private files and then ends (`clean_stop.py`). SIGKILL and Windows' TerminateProcess
+end it with the files left behind. SIGHUP does too: it is not handled. No other command handles
+SIGTERM or Ctrl-Break, so the partial file of a `snap`, `diff` or `export` stopped that way stays.
 
 The snapshot commands `snap`, `diff`, `show` and `export` use four of these:
 
@@ -415,9 +427,9 @@ The demo runs lib_log_rich's own demo runtime: it does not read the configuratio
 
 **Exit codes:** 0, 2 (an unknown `--theme`), 78 (a `LOG_*` variable lib_log_rich refuses, with lib_log_rich's own line, as `config` writes it)
 
-### Output files of snap, diff and export
+### Output files of snap, diff, procmon and export
 
-`snap`, `diff` and `export` make every path they receive absolute (`os.path.abspath`, no symlink
+`snap`, `diff`, `procmon` (with `-o`) and `export` make every path they receive absolute (`os.path.abspath`, no symlink
 followed), write to a partial file of their own, `<output>.<random hex>.partial`, created
 exclusively in the output's directory, and rename it onto the output only when complete; on a
 failure before the content is complete (Ctrl+C included) only that partial file is removed and
@@ -470,7 +482,7 @@ own text. Before writing, the output is refused (exit 1):
   with or without `--force`;
 - when it exists, a symbolic link whose target is missing included, and `--force` is not given
   (`OutputExistsError`);
-- for `diff` and `export`, when it is one of the command's own input stores, with or without
+- for `diff`, `procmon` and `export`, when it is one of the command's own input stores, with or without
   `--force`.
 
 ### snap
@@ -683,6 +695,57 @@ hidden: self 0, noise 0, volatile 0
 
 **Exit codes:** 0, 1, 2, 78
 
+### procmon
+
+Name the programs behind each change of DIFF, from Process Monitor logs of the time between its two
+snapshots.
+
+| Option                                   | Description                                                                  |
+|------------------------------------------|------------------------------------------------------------------------------|
+| `DIFF`                                   | A `.sddiff` file  -  required; it is not changed                             |
+| `LOG...`                                 | One or more logs of one recording, all PML or all CSV  -  required           |
+| `-o, --output FILE`                      | Keep the result in FILE, a `.sdproc` file                                    |
+| `--force`                                | Replace an existing result file; needs `-o`                                  |
+| `--all-events`                           | Also list reads and failed attempts; they never explain a change             |
+| `--user SID`                             | The user whose registry the log calls `HKCU`                                 |
+| `--include [noise\|volatile\|self\|all]` | Also report a hidden group of changes; repeatable                            |
+| `--json`                                 | Print one JSON document instead of text                                      |
+
+Every change of the diff is judged, the hidden groups too: `yes` (an event made it), `possible` (a
+program mapped the file for writing, or `System` wrote it without naming a program) or `no`.
+
+Without `-o` the result is written to a private file in the user's cache folder
+(`adapters/store/scratch.py`) and deleted at the end. `application/procmon.py` reads the logs once and
+puts every event that changes something into the working store, wherever it happened: a file written
+elsewhere can be moved into a root later.
+
+**Lives and nodes.** The working store (`adapters/store/trace.py`) follows names while the events
+arrive. A *life* is one stretch of the log in which a name belonged to one file; a *node* is the file
+itself, which has one name after the other (rename) or several at once (hard link). What a program did
+is counted per life:
+
+```mermaid
+flowchart LR
+    A["life of a.tmp: written by app.exe"] -->|renamed| B["last life of a.txt"]
+    C["earlier life of a.txt: written by indexer.exe"] -->|replaced by| B
+    A --- N(("node of the new file"))
+    B --- N
+    C --- M(("node of the old file"))
+```
+
+So the changed `a.txt` names the write to `a.tmp`, and what was done to the file that had its name before
+is listed too, marked `earlier`. A rename or a deletion of a folder or key also explains what lies below it. The rules
+are in the module's docstring.
+
+**Memory.** Held are one event, one change, a number for each process of the log, and SQLite's page
+cache, at most 64 MiB for the working store. Names, acts and changes are on disk.
+
+`--json` data: `kind`, `output` (null without `-o`), `summary` (per category the count of `yes`,
+`possible` and `no`), `hidden`, `events` (what was read and left out), `user_sid`, `processes`,
+`processes_total` and `rows` (`PROCMON_COLUMNS`).
+
+**Exit codes:** 0, 1, 2, 143, 149
+
 ### show
 
 List the rows of FILE, a snapshot, a diff or a result of `procmon` (told apart by the file's
@@ -746,12 +809,12 @@ data: `output`, `format`, `kind`, `rows` (the count).
 
 ---
 
-## Snapshot and diff file format
+## Snapshot, diff and result file format
 
-Both are SQLite databases (ADR 0002), told apart by `PRAGMA application_id`. A reader refuses a
+All are SQLite databases (ADR 0002), told apart by `PRAGMA application_id`. A reader refuses a
 file whose application id is not the expected one (`StoreFormatError`) or whose
 `PRAGMA user_version` it does not know (`SchemaVersionError`, which says to take the snapshot, or
-make the comparison, again, and for a newer file to upgrade sysdelta); this release reads snapshot schema 4 and diff schema 3. Every column of every row read
+make the comparison, again, and for a newer file to upgrade sysdelta); this release reads snapshot schema 4, diff schema 3 and result schema 1. Every column of every row read
 from either kind is checked against its type and vocabulary; a row holding a value its column
 cannot hold stops `show`, `diff` or `export` with `StoreFormatError` naming the row kind and
 column (`invalid entry row: ...`, `invalid change row: <column> ...`). A change row whose
@@ -843,16 +906,34 @@ listed later. `entries` and `errors` count the rows, and `snap` prints these cou
   snapshots keep the exact value), `old_hash`, `new_hash`, and for registry rows `value_name`, `old_type`, `new_type`, `old_data`,
   `new_data`.
 
+### Result of procmon (`.sdproc`)
+
+`application_id` 1396985905 (ASCII `SDP1`), `user_version` 1.
+
+- `meta`, keys: `format`, `schema_version`, `tool_version`, `created_utc`, `diff`, `logs` (JSON list),
+  `user_sid` (only when the user behind `HKCU` is known), `events` and `notices` (JSON).
+- `roots`: `label`, `case_insensitive`.
+- `processes`: `process_id`, `name`, `pid`, `parent_pid`, `image_path`, `user`, `command_line`,
+  `started`; only the processes a cause names.
+- `changes`: one row per change of the diff, copied with `change_id`, `root`, `path`, `value_name`,
+  `category`, `noise`, `volatile` and the answer `explained`, so the file can be read without the diff.
+- `causes`: one row per change, process, operation and effect: `cause_id`, `change_id`, `process_id`,
+  `operation`, `effect`, `events` (how many), `first_time`, `last_time`, `earlier`, `via` (the move or
+  key that led to the entry).
+
 ### Exported columns
 
-`show` and `export` read the columns `SNAPSHOT_COLUMNS` and `DIFF_COLUMNS` of
+`show` and `export` read the columns `SNAPSHOT_COLUMNS`, `DIFF_COLUMNS` and `PROCMON_COLUMNS` of
 `application/models.py`. A snapshot row: `root` (the label), `path`, `rel_path`, `kind`, `size`,
 `mode`, `uid`, `gid`, `owner`, `group`, `win_attributes`, `reparse_tag`, `link_target`,
 `file_id`, `nlink`, `mtime_ns`, `ctime_ns`, `atime_ns`, `birth_ns`, `acl_hash`, `acl_text`,
 `exe_type`, `signature`, `hash_state`, `content_hash`, `error`, `value_name`, `value_type`, `data`. A diff row: `root`, `path`,
 `rel_path`, `old_rel_path`, `category`, `noise`, `volatile`, `changed`, `old_kind`, `new_kind`, `old_size`,
 `new_size`, `old_mtime_ns`, `new_mtime_ns`, `old_hash`, `new_hash`, `value_name`, `old_type`,
-`new_type`, `old_data`, `new_data`.
+`new_type`, `old_data`, `new_data`. A row of a result, one per change and cause: `root`, `path`,
+`value_name`, `category`, `noise`, `volatile`, `explained`, `process`, `pid`, `image_path`, `user`,
+`command_line`, `operation`, `effect`, `events`, `first_time`, `last_time`, `earlier`, `via`; for a change
+without a cause everything from `process` on is NULL.
 
 A registry row has the kind `key` or `value`; `path` is the full path of the key, `mtime_ns` its
 last write, `value_name` is NULL for a key. The data columns hold text for `REG_SZ`,
@@ -1294,6 +1375,11 @@ a departure.
   `changed` fields, content unchanged. No warning names the cause (owner decision,
   2026-12-22, Q13 last part: document it, no code change).
 
+- **A registry value whose name holds a backslash does not explain the last write of its key.** A log
+  joins key and value name with a backslash, so for a value `a\b` of the key `App` the event names
+  `App\a\b`, and the working store takes `App\a` for its key. The change of the value itself is
+  explained, the `metadata` row of the key `App` is not. That row is `noise` and hidden by default.
+
 ### Open questions (not decided)
 
 These are known, left as they are, and wait for the work named with each:
@@ -1398,4 +1484,4 @@ and `export`: they need no external resource, and tests run them on `tmp_path`.
 
 ---
 
-**Last Updated:** 2026-12-22 (departures from the P1 plan, behaviour kept as the plan says, known behaviour, open questions, exit codes of Ctrl+C and a closed stdout)
+**Last Updated:** 2026-12-26 (`procmon`, its result file and its exit codes; departures from the P1 plan, behaviour kept as the plan says, known behaviour, open questions, exit codes of Ctrl+C and a closed stdout)

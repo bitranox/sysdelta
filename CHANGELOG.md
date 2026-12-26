@@ -32,8 +32,20 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   that note about the Python program running sysdelta is in the category `self` when both snapshots
   read the running registry of one computer. What a snapshot could have lost with a key it could not
   read whole is not reported as added or deleted; a warning counts such keys.
-- On Windows a snapshot, diff or export can be read only by the user who made it, administrators and
-  the system, whatever the folder it is written to allows. On Linux and macOS its mode is 0600.
+- `sysdelta procmon DIFF LOG...` names the program behind each change of a diff, from logs that
+  Process Monitor saved as PML or CSV. The report lists each change with its programs, the changes no
+  event explains, the totals per program and the counts; a program that could have written through a
+  memory map is marked `possible`. `-o FILE` keeps the result in one `.sdproc` SQLite file; without it
+  the result lies in a private file of the user's cache folder and is deleted at the end, also when
+  the run is stopped by Ctrl-C, SIGTERM (exit 143) or Ctrl-Break (exit 149). Report and result hold
+  the command lines of the programs, which can hold passwords. Options: `--all-events` (reads and
+  failed attempts too), `--user SID` (whose registry the log calls `HKCU`), `--include`, `--force`,
+  `--json`. A log can be read on Linux, macOS and Windows.
+- `sysdelta show` lists a result of `procmon` too, filtered also by `--process NAME` and
+  `--unexplained`, and `sysdelta export` writes one, with a row for each change and each thing a
+  program did to it.
+- On Windows a snapshot, diff, result of `procmon` or export can be read only by the user who
+  made it, administrators and the system, whatever the folder it is written to allows. On Linux and macOS its mode is 0600.
 - Configuration section `[registry]`: `keep_data_max_bytes` (default 65536), the largest registry
   value whose data a snapshot keeps.
 - `sysdelta show FILE` lists the rows of a snapshot or a diff, filtered by `--category`,
