@@ -104,9 +104,14 @@ libraries it needs. It is built for 64-bit Windows. On Linux and macOS install s
 `sysdelta.exe` works only next to the files it came with, so move or copy the whole folder. There
 is nothing to install; to remove the program, delete the folder.
 
-The program is not signed. Windows may therefore warn about an unknown publisher when you start it,
-and a virus scanner may ask about it. The check in step 2 tells you whether you have the published
-file.
+sysdelta is a command-line program: started by a double-click, its window closes again after a
+moment. It needs no administrator rights to start; what it can read depends on yours.
+
+The program is not signed. The check in step 2 tells you whether you have the published file. If you
+unpack the zip in Explorer and double-click the program, Windows shows "Windows protected your PC"
+and names an unknown publisher; "More info" and then "Run anyway" starts it. Started from a terminal
+as in step 3, it runs without that question. A virus scanner may still ask about it. The first start
+after unpacking can take ten seconds or more, later ones are faster.
 
 ## Per-User Installation (No Virtualenv) - from local
 
