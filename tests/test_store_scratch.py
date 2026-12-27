@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import stat
 import subprocess
 import time
@@ -293,11 +294,15 @@ def test_a_file_this_user_cannot_open_stops_no_run(home: Path) -> None:
     (locked / "file").write_bytes(b"x")
     # In this order: a change of the owner turns inherited rights into the folder's own, which would then stay.
     run_tool("icacls", str(locked), "/inheritance:r", "/grant", f"*{SYSTEM}:(OI)(CI)F")
+    # Checked while this user still owns the folder: later nobody but the system may read its rights.
+    rights = _sddl(locked)
+    assert re.findall(r"\([^)]*\)", rights) == ["(A;OICI;FA;;;SY)"], rights
     set_owner(locked, SYSTEM)
 
     with without_elevation():
+        assert not is_elevated()
         with pytest.raises(PermissionError):
-            list(locked.iterdir())
+            pytest.fail(f"this user listed {[entry.name for entry in locked.iterdir()]} in a folder of {rights}")
         _enter_and_leave(home)
 
 
