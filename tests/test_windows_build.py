@@ -105,4 +105,7 @@ def test_the_committed_icon_is_what_the_script_draws() -> None:
     committed = _images(ICON_PATH.read_bytes())
 
     assert [image.size for image in committed] == list(SIZES)
-    assert committed == _images(build_icon()), "run: python assets/make_icon.py"
+    # Named by size: pytest would take minutes to show how two large pictures differ.
+    drawn = _images(build_icon())
+    outdated = [image.size for image, fresh in zip(committed, drawn, strict=True) if image != fresh]
+    assert outdated == [], "run: python assets/make_icon.py"
