@@ -82,14 +82,24 @@ The GitHub Actions workflows under `.github/workflows/` are distributed from the
   Python version listed in the `pyproject.toml` classifiers, verify the pipx and uv installs and
   run the notebooks.
 - `default_release_public.yml` -- on a `v*` tag, builds the artifacts and publishes them to
-  PyPI, with the `PYPI_API_TOKEN` secret when it is set and otherwise through a PyPI Trusted
-  Publisher (OIDC).
+  PyPI through a PyPI Trusted Publisher (OIDC). It stops when a `PYPI_API_TOKEN` secret exists.
 
 To publish a release:
 
-1. `make bump-patch` (or `bump-minor` / `bump-major`), then commit and push.
-2. `make release` tags the current version and creates the GitHub release; the tag starts
-   `default_release_public.yml`.
+1. `make bump-patch` (or `bump-minor` / `bump-major`). Set `--product-version` and
+   `--file-version` in `[tool.bmk.nuitka]` to the new version (a test compares them), then commit
+   and push.
+2. `make release` compiles the Windows program, tags the current version and creates the GitHub
+   release with the zip and its `SHA256SUMS`; the tag starts `default_release_public.yml`.
+
+## Windows program
+
+`make build-exe` compiles `sysdelta.exe` with Nuitka and writes the zip to `dist/exe`. The settings
+are in `[tool.bmk.nuitka]` in `pyproject.toml`; the build runs on a Windows host with a C compiler
+that bmk reaches over SSH.
+
+The icon `assets/sysdelta.ico` is drawn by `assets/make_icon.py`. After a change to the drawing run
+`python assets/make_icon.py` and commit both files.
 
 ## Codecov
 

@@ -35,6 +35,7 @@ ALLOWED_TOP_LEVEL = frozenset(
         "src",
         "tests",
         "docs",
+        "assets",
     }
 )
 REQUIRED_TOP_LEVEL = frozenset({"PKG-INFO", "pyproject.toml", "src", "tests"})
@@ -58,7 +59,7 @@ def _copy_tree_with_decoys(destination: Path) -> Path:
     root.mkdir()
     for name in ("pyproject.toml", "README.md", "LICENSE", "CHANGELOG.md", "CONFIG.md", ".gitignore"):
         shutil.copy2(PROJECT_ROOT / name, root / name)
-    for name in ("src", "docs", "tests"):
+    for name in ("src", "docs", "tests", "assets"):
         shutil.copytree(PROJECT_ROOT / name, root / name, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     for decoy in DECOY_FILES:
         path = root / decoy

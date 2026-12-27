@@ -141,6 +141,25 @@ include = [
     "/LICENSE",
     "/CHANGELOG.md",
     "/pyproject.toml",
+    "/assets",
+]
+
+# `make build-exe` compiles the Windows program, and `make release` attaches it to the GitHub
+# release: a folder in a zip, because a single-file program would unpack itself into a temp folder
+# of the machine under examination at every start. Paths are relative to this file.
+# tests/test_windows_build.py holds the versions here equal to [project].version.
+[tool.bmk.nuitka]
+targets = ["windows-x86_64"]
+form = "folder"
+nuitka-args = [
+    # Without it Nuitka ends the program when a user passes -m or -c, before our own usage error.
+    "--no-deployment-flag=self-execution",
+    "--windows-icon-from-ico=assets/sysdelta.ico",
+    "--product-name=sysdelta",
+    "--company-name=bitranox",
+    "--file-description=sysdelta - snapshot and compare files and the Windows registry",
+    "--product-version=0.1.0",
+    "--file-version=0.1.0",
 ]
 
 [tool.ruff]
@@ -210,13 +229,14 @@ typeCheckingMode = "strict"
 extraPaths = [
   "src",
   "tests",
+  "assets",
 ]
 executionEnvironments = [{root = "tests"}]
 
 [tool.pytest.ini_options]
 addopts = ["--doctest-modules"]
 doctest_optionflags = ["ELLIPSIS", "NORMALIZE_WHITESPACE"]
-pythonpath = ["src", "tests"]
+pythonpath = ["src", "tests", "assets"]
 markers = [
   "os_agnostic: test runs on every supported operating system",
   "os_windows: test exercises Windows-only behavior",

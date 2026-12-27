@@ -230,6 +230,7 @@ moves or removes a module, a CLI option or a public name.
 - `tests/test_store_snapshot.py`  -  The `.sdsnap` store: pinned schema, writer, reader and the output refusals
 - `tests/test_store_trace.py`  -  The working store of Process Monitor events: every rule on small made-up logs, random logs against a model, the query plans and the memory of a long log
 - `tests/test_store_view.py`  -  The store view: rows of a `.sdsnap` or `.sddiff` file as pinned mappings, filtered as asked
+- `tests/test_windows_build.py`  -  The settings and the icon of the Windows program
 
 ---
 
@@ -237,18 +238,18 @@ moves or removes a module, a CLI option or a public name.
 
 ### Layer Assignments
 
-| Directory/Module    | Layer       | Responsibility                                                         |
-|---------------------|-------------|------------------------------------------------------------------------|
-| `domain/`           | Domain      | Pure logic  -  no I/O, logging, or frameworks                          |
-| `application/`      | Application | Protocol definitions, data models and the `take_snapshot` use case     |
-| `adapters/config/`  | Adapters    | Configuration loading, deployment, display, engine settings            |
-| `adapters/logging/` | Adapters    | lib_log_rich initialization                                            |
-| `adapters/fs/`      | Adapters    | Root description, directory walk, file content (hash, type, text)      |
-| `adapters/procmon/` | Adapters    | Process Monitor logs, read one event at a time                         |
-| `adapters/store/`   | Adapters    | SQLite snapshot, diff and result stores, the store view, exports       |
-| `adapters/cli/`     | Adapters    | Click CLI framework integration                                        |
-| `adapters/memory/`  | Adapters    | In-memory implementations for testing                                  |
-| `composition/`      | Composition | Wires adapters to ports                                                |
+| Directory/Module    | Layer       | Responsibility                                                     |
+|---------------------|-------------|--------------------------------------------------------------------|
+| `domain/`           | Domain      | Pure logic  -  no I/O, logging, or frameworks                      |
+| `application/`      | Application | Protocol definitions, data models and the `take_snapshot` use case |
+| `adapters/config/`  | Adapters    | Configuration loading, deployment, display, engine settings        |
+| `adapters/logging/` | Adapters    | lib_log_rich initialization                                        |
+| `adapters/fs/`      | Adapters    | Root description, directory walk, file content (hash, type, text)  |
+| `adapters/procmon/` | Adapters    | Process Monitor logs, read one event at a time                     |
+| `adapters/store/`   | Adapters    | SQLite snapshot, diff and result stores, the store view, exports   |
+| `adapters/cli/`     | Adapters    | Click CLI framework integration                                    |
+| `adapters/memory/`  | Adapters    | In-memory implementations for testing                              |
+| `composition/`      | Composition | Wires adapters to ports                                            |
 
 ### Import Enforcement
 

@@ -76,6 +76,38 @@ pip install -e ".[dev]"
 pip install .
 ```
 
+## Windows program (no Python needed)
+
+Starting with version 1.0.0, each release on the
+[releases page](https://github.com/bitranox/sysdelta/releases) carries
+`sysdelta-<version>-windows-x86_64.zip`: the folder `sysdelta-<version>` with `sysdelta.exe` and the
+libraries it needs. It is built for 64-bit Windows. On Linux and macOS install sysdelta from PyPI.
+
+1. Download the zip and `SHA256SUMS` into the same folder.
+2. Check that the zip is the one that was published. In PowerShell, in that folder, with the
+   version you downloaded:
+
+   ```powershell
+   $zip = "sysdelta-1.0.0-windows-x86_64.zip"
+   Select-String -Path SHA256SUMS -SimpleMatch "$((Get-FileHash $zip).Hash)  $zip"
+   ```
+
+   It prints the line of your file. If it prints nothing, the file is damaged or is not the
+   published one: delete it and do not run it.
+3. Unpack the zip and start `sysdelta.exe` from a terminal in the unpacked folder:
+
+   ```powershell
+   Expand-Archive $zip .
+   .\sysdelta-1.0.0\sysdelta.exe --help
+   ```
+
+`sysdelta.exe` works only next to the files it came with, so move or copy the whole folder. There
+is nothing to install; to remove the program, delete the folder.
+
+The program is not signed. Windows may therefore warn about an unknown publisher when you start it,
+and a virus scanner may ask about it. The check in step 2 tells you whether you have the published
+file.
+
 ## Per-User Installation (No Virtualenv) - from local
 
 ```bash
