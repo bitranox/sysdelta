@@ -1,73 +1,55 @@
 # AI transparency
 
 The author and owner of this project is the human, [@bitranox](https://github.com/bitranox).
-Every design and engineering decision is theirs, and they answer for everything published here.
-An AI assistant (Claude, run through the Claude Code CLI) was used as a tool along the way,
-mostly for the typing and the legwork under that direction. This page says where, plainly, so
-you can weigh the work on its merits. The reasoning behind working this way is in
-[ai-stance.md](ai-stance.md).
+They decide what sysdelta does and how, and they answer for everything published here. An AI
+assistant (Claude, run through the Claude Code CLI) was used as a tool for much of the work under
+that direction. This page says where, so you can weigh the work on its merits. The reasoning behind
+working this way is in [ai-stance.md](ai-stance.md).
 
 ## The human's work
 
-This is a template: a scaffold other Python command-line applications are copied from. Its shape
-is the human's, start to finish. They set the problem and made every call.
-
-- The problem is theirs: every new command-line tool needs the same plumbing (configuration from
-  files and the environment, logging, error handling, exit codes, a release pipeline), and
-  rebuilding it per project means doing it in a hurry and slightly wrong each time. The good
-  defaults should be inherited once instead of retyped.
-- Every structural decision was the human's: the Python 3.10 baseline; the clean-architecture
-  layering (domain, application ports, adapters, composition), enforced in CI by import-linter
-  contracts; ports as typed protocols with in-memory adapters, so tests swap a collaborator
-  instead of patching internals; layered configuration through `lib_layered_config` (defaults,
-  app, host, user, `.env` and environment, with named profiles, `--set` overrides and the source
-  of every value shown by `config`); structured logging through `lib_log_rich` with its secret
-  scrubber; POSIX-conventional exit codes, so a script can tell a bad configuration (78) from a
-  refused write (13); console output that survives a Windows
-  codepage; and the whole lint, type, test and release pipeline driven through bmk behind a
-  single `make` command. Where there were options, the human picked.
-- The human reviewed and corrected the work at each step; what ships is what they signed off on.
-- Every commit went out under the human's name and authority, with no AI co-author line. The
-  human is responsible for what is published.
+- The problem and the first tool are theirs: `fingerprint`, published in 2018, recorded files and
+  registry on Windows and compared two recordings. Its last state is kept under the tag
+  `legacy-2.0.3`.
+- They decided to write it anew under a new name, for Windows, Linux and macOS, and what the first
+  release contains and what waits.
+- They made the design decisions, among them: snapshots in a SQLite file instead of CSV; only the
+  newest Python that the Nuitka compiler supports; a reader of their own for registry hive files, in
+  their library `lib_registry`; both PML and CSV as input from Process Monitor; a Windows program as
+  a folder in a zip rather than one self-extracting file, and unsigned for now.
+- All code is reviewed by hand.
 
 ## Where the AI was used
 
-As a tool, under the human's direction, it did the mechanical parts: typing the modules, the
-CLI commands, the tests and the docs to the human's design; carrying template changes into the
-applications built from it and auditing each merge for anything it dropped; keeping
-`pyproject.toml`, the metadata module and the docs consistent with each other; laying out options
-at each fork for the human to choose from; and checking the prose against the actual code so the
-docs describe what the code does now. None of the decisions, and none of the accountability, were
-the AI's. The human directed and approved every action and owns the result.
+Under the human's direction it wrote code, tests and documentation, laid out the options with their
+upsides and downsides where a decision was needed, reviewed the changes for defects, and ran the
+measurements on Linux and Windows that the decisions rest on.
 
-## What's been checked
+## What has been checked
 
-The template's own gate is `make test`, and CI runs the same checks: Ruff (lint and format),
-Pyright in strict mode, the import-linter layer contracts, Bandit, pip-audit, and Pytest with
-coverage, including the doctests embedded in the source modules. CI runs them on Linux, macOS and
-Windows for every Python version from 3.10 to 3.15 on every push and pull request. The badges at
-the top of the README report the live state.
+- `make test`, the gate every change passes: Ruff (lint and format), Pyright in strict mode,
+  import-linter, Bandit, pip-audit, and pytest with coverage, including the examples in the source
+  modules. It runs on Linux and then runs the test suite on a Windows machine.
+- CI runs every night and on request, not on every push, on Linux, macOS and Windows with
+  Python 3.15: the same checks, an installation of the built package with pipx and with uv, and the
+  Quickstart notebook. CodeQL scans the code once a week.
+- End-to-end tests: [tests/test_e2e_workflow.py](tests/test_e2e_workflow.py) runs snapshot, change,
+  second snapshot, diff, show and export against real files, one of its tests with every step in a
+  process of its own. The stop tests ([tests/test_cli_writer_stopped.py](tests/test_cli_writer_stopped.py),
+  [tests/test_cli_procmon_stopped.py](tests/test_cli_procmon_stopped.py)) end running commands with
+  real signals. They are part of `make test` and of CI.
+- No test records with Process Monitor itself. The log reader is tested with logs the tests build,
+  and was compared by hand with real recordings.
 
 ## Checking it yourself
 
-You do not have to take any of this on faith.
+- The source is in `src/sysdelta/`; the module map is in
+  [docs/systemdesign/module_reference.md](docs/systemdesign/module_reference.md), and the larger
+  decisions with their reasons are in [docs/adr/](docs/adr/).
+- The [changelog](CHANGELOG.md) and the git history show how it got here.
+- Run `make test` and see. If something does not line up, open an issue.
 
-- The source is available. Read `src/sysdelta/`; the module-by-module map is in
-  [docs/systemdesign/module_reference.md](docs/systemdesign/module_reference.md).
-- The history is available too. Decisions and reversals show up over time.
-- The tests live in `tests/` and the doctests live in the modules. Run `make test` and see.
+## License
 
-If something does not line up, open an issue. That is what they are for.
-
-## What this isn't
-
-It is a starting point, not a framework. The shipped domain is deliberately tiny (a greeting, an
-intentional failure, a metadata printout, plus the configuration and logging commands) and
-exists to prove that the layering, configuration, packaging and error handling work end to end.
-A project copied from this template inherits this page with its name swapped; it should describe
-its own work here instead.
-
-## License and attribution
-
-The text and code here are under the MIT License (see [LICENSE](LICENSE)). Anthropic's terms put
-ownership of model output with the user, so the human owns this and answers for it.
+The text and code here are under the MIT License, see [LICENSE](LICENSE). The Windows program also
+contains Python and the Python packages it uses, under their own licences.

@@ -64,8 +64,7 @@ These tests are skipped by `make test` and in CI, and run with `make testintegra
   `src/sysdelta/__init__conf__.py`; a version bump rewrites that file, so do not
   edit the version there by hand.
 - The console script name is the static `shell_command` constant in `__init__conf__.py`
-  (`sysdelta`); `[project.scripts]` in `pyproject.toml` registers it together
-  with `sysdelta`.
+  (`sysdelta`); `[project.scripts]` in `pyproject.toml` registers it.
 
 ## Dependency Auditing
 

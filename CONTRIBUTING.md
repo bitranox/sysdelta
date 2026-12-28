@@ -18,7 +18,7 @@ Thanks for helping improve **sysdelta**. The sections below summarise the day-to
 
 ## 3. Coding Standards
 
-- Apply the repository's Clean Architecture / SOLID rules (see `CLAUDE.md` and the system prompts listed there).
+- Keep the layers apart: domain, application, adapters, composition. import-linter checks it; [docs/systemdesign/module_reference.md](docs/systemdesign/module_reference.md) shows what belongs where.
 - Prefer small, single-purpose modules and functions; avoid mixing orthogonal concerns.
 - Free functions and modules use `snake_case`; classes are `PascalCase`.
 - Keep runtime dependencies minimal. Use the standard library where practical.
@@ -36,13 +36,13 @@ Thanks for helping improve **sysdelta**. The sections below summarise the day-to
 Before opening a PR, confirm the following:
 
 - [ ] `make test` passes locally.
-- [ ] Relevant documentation (`README.md`, `DEVELOPMENT.md`, `docs/systemdesign/*`) is updated.
+- [ ] Relevant documentation (`README.md`, `docs/usage.md`, `DEVELOPMENT.md`, `docs/systemdesign/*`) is updated.
 - [ ] No generated artefacts or virtual environments are committed.
 - [ ] Version bumps, when required, are made with `make bump-patch` / `bump-minor` / `bump-major`, which update `pyproject.toml`, `CHANGELOG.md` and `src/sysdelta/__init__conf__.py` together.
 
 ## 6. Security & Configuration
 
 - Never commit secrets. Tokens (Codecov, PyPI) belong in `.env` (ignored by git) or CI secrets.
-- Sanitise any payloads you emit via logging once richer logging features ship.
+- Never log file contents, registry data or command lines: they can hold secrets.
 
 Happy hacking!

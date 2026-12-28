@@ -1,179 +1,124 @@
-# Installation Guide
+# Installation
 
-> The CLI stack uses `rich-click`, which bundles `rich` styling on top of click-style ergonomics.
+sysdelta runs on Windows, Linux and macOS. Pick one way:
 
-This guide collects every supported method to install `sysdelta`, including
-isolated environments and system package managers. Pick the option that matches your workflow.
+- with uv, on all three systems: the next two sections;
+- on 64-bit Windows also as a [program that needs no Python](#windows-program-no-python-needed) and no
+  uv.
 
+## Install or update uv
 
-## We recommend `uv` to install the package
-
-### `uv` = Ultra-fast Python package manager
-
-> lightning-fast replacement for `pip`, `venv`, `pip-tools`, and `poetry`
-written in Rust, compatible with PEP 621 (`pyproject.toml`)
-
-### `uvx` = On-demand tool runner
-
-> runs tools temporarily in isolated environments without installing them globally
-
-
-## Install uv (if not already installed)
+Linux and macOS:
 
 ```bash
-# macOS/Linux
 curl -LsSf https://astral.sh/uv/install.sh | sh
-# Windows (PowerShell)
+```
+
+Windows (PowerShell):
+
+```powershell
 powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
 ```
 
-## One-shot run via uvx (no install needed)
+You already have uv? Update it:
 
 ```bash
-uvx sysdelta@latest --help
+uv self update
 ```
 
-## Persistent install as CLI tool
+If that answers "Self-update is only available for uv binaries installed via the standalone
+installation scripts", a package manager installed uv: update it there, for example with
+`brew upgrade uv` or `winget upgrade astral-sh.uv`.
+
+## Install sysdelta
+
+sysdelta runs on Python 3.15. You do not need to install Python yourself, uv brings it along:
 
 ```bash
-# install the CLI tool (isolated environment, added to PATH)
-uv tool install sysdelta
-
-# upgrade to latest
-uv tool upgrade sysdelta
+uv tool install --managed-python --python 3.15 --exclude-newer "7 days" --exclude-newer-package "sysdelta=false" --exclude-newer-package "lib-cli-exit-tools=false" --exclude-newer-package "lib-layered-config=false" --exclude-newer-package "lib-log-rich=false" --exclude-newer-package "lib-registry=false" --exclude-newer-package "igittigitt=false" --exclude-newer-package "fake-winreg=false" sysdelta
 ```
 
-## Install as project dependency
+- `--managed-python --python 3.15`: uv downloads its own Python 3.15. The Python of your system is
+  not used or changed.
+- `--exclude-newer "7 days"`: a cooldown. Packages released in the last seven days are skipped, so a
+  hijacked release that is pulled within that time never reaches you.
+- `--exclude-newer-package "sysdelta=false"`: the cooldown applies to the dependencies, not to
+  sysdelta itself. The other packages named this way come from the same author.
 
-```bash
-uv venv && source .venv/bin/activate   # Windows: .venv\Scripts\Activate.ps1
-uv pip install sysdelta
-```
-
-## Verify installation
-
-After any install method, confirm the CLI is available:
+If the shell does not find the command afterwards, run `uv tool update-shell` and open a new shell.
+Check it with:
 
 ```bash
 sysdelta --version
 ```
 
----
-
-## Installation via pip
+Try it without installing:
 
 ```bash
-# optional, install in a venv (recommended)
-python -m venv .venv
-source .venv/bin/activate  # Windows: .venv\Scripts\activate
-# install from PyPI
-pip install sysdelta
-# optional install from GitHub
-pip install "git+https://github.com/bitranox/sysdelta"
-# optional development install from local
-pip install -e ".[dev]"
-# optional install from local runtime only:
-pip install .
+uvx --managed-python --python 3.15 --exclude-newer "7 days" --exclude-newer-package "sysdelta=false" --exclude-newer-package "lib-cli-exit-tools=false" --exclude-newer-package "lib-layered-config=false" --exclude-newer-package "lib-log-rich=false" --exclude-newer-package "lib-registry=false" --exclude-newer-package "igittigitt=false" --exclude-newer-package "fake-winreg=false" sysdelta --help
 ```
 
 ## Windows program (no Python needed)
 
-Starting with version 1.0.0, each release on the
-[releases page](https://github.com/bitranox/sysdelta/releases) carries
-`sysdelta-<version>-windows-x86_64.zip`: the folder `sysdelta-<version>` with `sysdelta.exe` and the
-libraries it needs. It is built for 64-bit Windows. On Linux and macOS install sysdelta from PyPI.
+Each release of sysdelta on the [releases page](https://github.com/bitranox/sysdelta/releases) carries a
+zip whose name ends in `-windows-x86_64.zip`. It holds one folder with `sysdelta.exe` and the libraries
+it needs, for 64-bit Windows. (The older releases there are the former tool, `fingerprint`.)
 
-1. Download the zip and `SHA256SUMS` into the same folder.
-2. Check that the zip is the one that was published. In PowerShell, in that folder, with the
-   version you downloaded:
+This downloads the latest release into the current folder, checks it and unpacks it. Paste it into
+PowerShell:
 
-   ```powershell
-   $zip = "sysdelta-1.0.0-windows-x86_64.zip"
-   Select-String -Path SHA256SUMS -SimpleMatch "$((Get-FileHash $zip).Hash)  $zip"
-   ```
-
-   It prints the line of your file. If it prints nothing, the file is damaged or is not the
-   published one: delete it and do not run it.
-3. Unpack the zip and start `sysdelta.exe` from a terminal in the unpacked folder:
-
-   ```powershell
-   Expand-Archive $zip .
-   .\sysdelta-1.0.0\sysdelta.exe --help
-   ```
-
-`sysdelta.exe` works only next to the files it came with, so move or copy the whole folder. There
-is nothing to install; to remove the program, delete the folder.
-
-sysdelta is a command-line program: started by a double-click, its window closes again after a
-moment. It needs no administrator rights to start; what it can read depends on yours.
-
-The program is not signed. The check in step 2 tells you whether you have the published file. If you
-unpack the zip in Explorer and double-click the program, Windows shows "Windows protected your PC"
-and names an unknown publisher; "More info" and then "Run anyway" starts it. Started from a terminal
-as in step 3, it runs without that question. A virus scanner may still ask about it. The first start
-after unpacking can take ten seconds or more, later ones are faster.
-
-## Per-User Installation (No Virtualenv) - from local
-
-```bash
-# install from PyPI
-pip install --user sysdelta
-# optional install from GitHub
-pip install --user "git+https://github.com/bitranox/sysdelta"
-# optional install from local
-pip install --user .
+```powershell
+& {
+$ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"
+$release = Invoke-RestMethod "https://api.github.com/repos/bitranox/sysdelta/releases/latest"
+$zip = $release.assets | Where-Object name -Like "sysdelta-*-windows-x86_64.zip"
+$sums = $release.assets | Where-Object name -EQ "SHA256SUMS"
+Invoke-WebRequest $zip.browser_download_url -OutFile $zip.name -UseBasicParsing
+Invoke-WebRequest $sums.browser_download_url -OutFile SHA256SUMS -UseBasicParsing
+$line = Get-Content SHA256SUMS | Where-Object { ($_ -split "\s+\*?", 2)[1] -eq $zip.name }
+$expected = ($line -split "\s+")[0]
+if ((Get-FileHash $zip.name -Algorithm SHA256).Hash -ne $expected) { throw "Checksum mismatch: delete $($zip.name)" }
+Expand-Archive $zip.name .
+}
 ```
 
-> Note: This respects PEP 668. Avoid using it on system Python builds marked as
-> "externally managed". Ensure `~/.local/bin` (POSIX) is on your PATH so the CLI is available.
+It stops before unpacking when the checksum differs or the list does not hold the file. The checksum
+shows that you have the published file. It does not prove who made it: the program is not signed.
 
-## pipx (Isolated CLI-Friendly Environment)
+Then start it from the terminal, in the new folder `sysdelta-<version>`:
 
-```bash
-# install pipx via pip
-python -m pip install pipx
-# optional install pipx via apt
-sudo apt install pipx
-# install via pipx from PyPI
-pipx install sysdelta
-# optional install via pipx from GitHub
-pipx install "git+https://github.com/bitranox/sysdelta"
-# optional install from local
-pipx install .
-pipx upgrade sysdelta
-# install from Git tag
-pipx install "git+https://github.com/bitranox/sysdelta@v1.1.0"
+```powershell
+.\sysdelta.exe --help
 ```
 
-## From Build Artifacts
+`sysdelta.exe` works only next to the files it came with, so move or copy the whole folder. It needs no
+administrator rights to start; what it can read depends on yours. The first start after unpacking can
+take ten seconds or more, later ones are faster.
+
+If you unpack the zip in Explorer and double-click the program, Windows shows "Windows protected your
+PC" and names an unknown publisher; "More info" and then "Run anyway" starts it. Its window closes again
+after a moment, because sysdelta is a command-line program. Started from a terminal as above, it runs
+without that question. A virus scanner may still ask about it.
+
+## Update
 
 ```bash
-python -m build
-pip install dist/sysdelta-*.whl
-pip install dist/sysdelta-*.tar.gz   # sdist
+uv tool upgrade sysdelta
 ```
 
-## Poetry or PDM Managed Environments
+The Python version and the cooldown you installed with are kept. For the Windows program, download the
+new zip and delete the old folder.
+
+## Uninstall
 
 ```bash
-# Poetry
-poetry add sysdelta     # as dependency
-poetry install                          # for local dev
-
-# PDM
-pdm add sysdelta
-pdm install
+uv tool uninstall sysdelta
 ```
 
-## Install Directly from Git
+For the Windows program, delete its folder.
 
-```bash
-pip install "git+https://github.com/bitranox/sysdelta"
-```
-
-## System Package Managers (Optional Distribution Channels)
-
-- Use [fpm](https://fpm.readthedocs.io/) to repackage the Python wheel into `.deb` or `.rpm` for distribution via `apt` or `yum`/`dnf`.
-
-All methods register both the `sysdelta` and
-`sysdelta` commands on your PATH.
+Two things stay behind. sysdelta creates configuration files only when you run `sysdelta config-deploy`;
+[CONFIG.md](CONFIG.md#file-locations) lists where they lie. `sysdelta procmon` keeps its working files in
+a cache folder, `%LOCALAPPDATA%\sysdelta` on Windows, `~/Library/Caches/sysdelta` on macOS and
+`~/.cache/sysdelta` on Linux. Delete them if you no longer need them.

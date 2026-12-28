@@ -1,202 +1,123 @@
 # sysdelta
 
-**This project was called `fingerprint`. It is now `sysdelta`.**
+<!-- Badges -->
+[![CI](https://github.com/bitranox/sysdelta/actions/workflows/default_cicd_public.yml/badge.svg)](https://github.com/bitranox/sysdelta/actions/workflows/default_cicd_public.yml)
+[![CodeQL](https://github.com/bitranox/sysdelta/actions/workflows/codeql.yml/badge.svg)](https://github.com/bitranox/sysdelta/actions/workflows/codeql.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://github.com/bitranox/sysdelta/blob/master/LICENSE)
+[![PyPI](https://img.shields.io/pypi/v/sysdelta.svg)](https://pypi.org/project/sysdelta/)
+[![Code Style: Ruff](https://img.shields.io/badge/Code%20Style-Ruff-46A3FF?logo=ruff&labelColor=000)](https://docs.astral.sh/ruff/)
+[![codecov](https://codecov.io/gh/bitranox/sysdelta/branch/master/graph/badge.svg)](https://app.codecov.io/gh/bitranox/sysdelta/tree/master)
 
-The GitHub repository was renamed in place, so stars, forks and issues are still here, and the old
-URL `https://github.com/bitranox/fingerprint` redirects to this one. The last state of the old
-Windows-only tool (fingerprint 2.0.3) is kept under the git tag
-[`legacy-2.0.3`](https://github.com/bitranox/sysdelta/tree/legacy-2.0.3), and the old
-`fingerprint.exe`, `fingerprint_diff.exe` and `fingerprint_filter.exe` downloads stay on the
-[releases page](https://github.com/bitranox/sysdelta/releases).
+You run an installer, and it says "done". It does not say which files it put where, what it wrote
+into the registry, or what stays behind when you uninstall it. The same goes for an update, a trial
+version, or a program you do not trust.
 
-> **Status: being rebuilt.** The new code has no release yet and is not on PyPI. "What works now"
-> describes what the source code in this repository already does, "Coming soon" what is planned. Watch
-> the repository to get notified about the first release.
+sysdelta takes a snapshot of the files and the Windows registry before, another one after, and lists
+every difference between the two. Give it a Process Monitor log of the time between, and it also
+names the program behind most of the changes.
 
-## What sysdelta does
+> This project was called `fingerprint` until it was rewritten. Old links redirect here, and the last
+> state of the old tool is kept under the tag
+> [`legacy-2.0.3`](https://github.com/bitranox/sysdelta/tree/legacy-2.0.3).
 
-sysdelta records the state of a system, its files and (on Windows) its registry, as a snapshot.
-Take one snapshot before something happens and one after, and sysdelta shows exactly what changed:
-which files and registry entries were added, deleted or modified.
+## What you can use it for
 
-Typical uses:
+- See what an installer, an update or an uninstaller
+  [changed or left behind](https://github.com/bitranox/sysdelta/blob/master/docs/usage.md#examine-an-installer-step-by-step),
+  including the entries that remember a trial period.
+- Find out [which program](https://github.com/bitranox/sysdelta/blob/master/docs/usage.md#procmon)
+  touched a file or a registry value.
+- Check what a configuration tool or an unknown program really did.
+- Compare the registry of a Windows disk that is not running, mounted on
+  [Linux, macOS or another Windows](https://github.com/bitranox/sysdelta/blob/master/docs/usage.md#snap).
 
-- Find out what an installer, an update or a trial version leaves behind on a machine, including
-  the "hidden" entries that remember a trial period.
-- See what malware or an unknown program changed.
-- Check what a configuration tool really did to a system.
+## What it does
 
-With a log that Process Monitor recorded in the meantime, sysdelta can also name the program behind
-most of the changes.
+sysdelta runs on Windows, Linux and macOS. The live registry exists only on Windows; the registry
+files of a Windows disk can be read on all three.
 
-sysdelta runs on Windows, Linux and macOS. The live registry can only be read on Windows, but the
-registry files of a Windows disk can be read on all three.
+- A snapshot records the content hash, size, times, owner, rights and type of every file, in one
+  SQLite file. Memory use stays flat on large disks.
+- A diff sorts each change into a category. One of them is `silent`: the content changed, but the
+  modification time did not, a classic sign of tampering.
+- sysdelta recognises its own traces, such as the first snapshot lying on the examined disk, and
+  counts them apart.
+- Snapshots, diffs and Process Monitor results can be listed, filtered and exported as CSV or JSON
+  Lines.
 
-## What changes compared to fingerprint
+Good to know before you start:
 
-The old `fingerprint` (2018) worked only on Windows, and several of its parts never worked well.
-sysdelta keeps the ideas and starts the code from scratch:
+- It compares two moments. A file that was created and deleted in between leaves no trace in the
+  snapshots; only a Process Monitor log knows about it.
+- It reads only what your account may read. For a whole Windows system use a terminal opened as
+  administrator.
+- A snapshot can hold sensitive data, and with `--protected-hives` it holds the password hashes of
+  the accounts. Keep it as private as the machine itself.
 
-| fingerprint 2.0.3                              | sysdelta                                                     |
-|------------------------------------------------|--------------------------------------------------------------|
-| Windows only                                   | Windows, Linux and macOS                                     |
-| Python 3.6 era, `setup.py`, `requirements.txt` | Python 3.15, installed with `uv` or `pip`                    |
-| Snapshots as CSV, everything held in memory    | Snapshots in a SQLite file, memory stays flat on large disks |
-| Paths compared case-sensitively                | Case-insensitive where the filesystem is                     |
-| Hashing crashed on non-empty files             | SHA-256 by default, xxh3 or BLAKE3 as options                |
-| Hashing restored file times (changing them)    | Files are only read, their content and times left alone      |
-| Registry diff and Procmon filter unfinished    | Both are part of the core                                    |
-| `.exe` files built by hand with PyInstaller    | A Windows build made with Nuitka, no Python needed           |
+## Quick start
 
-CSV and JSON Lines remain available as export formats, so you can still sort and filter the
-results in Excel or compare them with your own tools.
+With [uv](https://docs.astral.sh/uv/) installed:
 
-## What works now
+```bash
+uv tool install --managed-python --python 3.15 --exclude-newer "7 days" --exclude-newer-package "sysdelta=false" --exclude-newer-package "lib-cli-exit-tools=false" --exclude-newer-package "lib-layered-config=false" --exclude-newer-package "lib-log-rich=false" --exclude-newer-package "lib-registry=false" --exclude-newer-package "igittigitt=false" --exclude-newer-package "fake-winreg=false" sysdelta
+```
 
-`sysdelta procmon` reads a diff and a log of
-[Process Monitor](https://learn.microsoft.com/sysinternals/downloads/procmon), and names the programs
-behind the changes. Reading a log works on Linux, macOS and Windows. Recording one needs Windows
-and Process Monitor. The commands it builds on, `snap`, `diff`, `show` and `export`, work too.
+It skips packages released in the last seven days, so that a hijacked release has time to be pulled;
+sysdelta and the libraries of the same author are exempt. On Windows there is also a
+[program that needs no Python](https://github.com/bitranox/sysdelta/blob/master/INSTALL.md#windows-program-no-python-needed).
 
-1. Take a snapshot: `sysdelta snap -o before.sdsnap --path C:\work`
-2. Start Process Monitor and let it record.
-3. Do the thing you want to examine: install the software, run the tool.
-4. Stop recording and save all events, as PML. CSV works too, with the default columns and with
-   "Advanced Output" in the Filter menu switched off.
-5. Take the second snapshot: `sysdelta snap -o after.sdsnap --path C:\work`
-6. Compare the two: `sysdelta diff before.sdsnap after.sdsnap -o changes.sddiff`
-7. Name the programs: `sysdelta procmon changes.sddiff capture.pml`
+Try it on a small folder (Linux and macOS):
 
-The report begins like this (made-up files and programs):
+```bash
+mkdir -p sysdelta-demo/data && cd sysdelta-demo
+echo one > data/a.txt; echo two > data/b.txt
+sysdelta snap --path data -o before.sdsnap
+echo changed > data/a.txt; rm data/b.txt; echo new > data/c.txt
+sysdelta snap --path data -o after.sdsnap
+sysdelta diff before.sdsnap after.sdsnap -o changes.sddiff
+sysdelta show changes.sddiff
+```
+
+The last command prints this, with the full path in place of `...`:
 
 ```text
-modified C:\work\data.bin (possible)
-  app.exe (100) CreateFileMapping x1 00:15:00 .. 00:15:00 UTC
-    image path: C:\work\app.exe
-    user: PC-ONE\user
-    command line: "C:\work\app.exe" --run
-added C:\work\report.txt
-  app.exe (100) CreateFile x1 00:15:00 .. 00:15:00 UTC
-  app.exe (100) WriteFile x1 00:15:00 .. 00:15:00 UTC
-modified C:\work\settings.ini
-  indexer.exe (200) WriteFile x2 00:15:00 .. 00:15:00 UTC
-    command line: indexer.exe --key hunter2
-
-Not explained:
-modified C:\work\notes.txt <- not explained
+metadata .../sysdelta-demo/data [ctime_ns,mtime_ns]
+modified .../sysdelta-demo/data/a.txt [content_hash,ctime_ns,mtime_ns,size]
+deleted .../sysdelta-demo/data/b.txt
+added .../sysdelta-demo/data/c.txt
+4 of 4 rows
 ```
 
-Prefer PML. A CSV with the default columns has no command line, no user and no program path, and its
-times have no date, so sysdelta cannot leave out what happened before the first snapshot or after the
-second. Times from a PML are printed in UTC and say so. Times from a CSV are printed as the log words
-them, without a time zone.
+## Documentation
 
-A recording can be in several files; give them all, such as `log.csv log-1.csv log-2.csv`. Several CSV logs are read
-in the order you give them, so give them in the order they were recorded. Mind a pattern such as
-`log*.csv`: sorted by ASCII, `log-1.csv` comes before `log.csv`. PML logs are put in order by their times.
+- [Installation](https://github.com/bitranox/sysdelta/blob/master/INSTALL.md)
+- [Command line](https://github.com/bitranox/sysdelta/blob/master/docs/usage.md), with the Process Monitor guide
+- [Configuration](https://github.com/bitranox/sysdelta/blob/master/CONFIG.md)
+- [Changelog](https://github.com/bitranox/sysdelta/blob/master/CHANGELOG.md)
+- [Security policy](https://github.com/bitranox/sysdelta/blob/master/SECURITY.md)
+- [AI stance](https://github.com/bitranox/sysdelta/blob/master/ai-stance.md)
+- [AI transparency](https://github.com/bitranox/sysdelta/blob/master/ai-transparency.md)
+- [Contributing](https://github.com/bitranox/sysdelta/blob/master/CONTRIBUTING.md) and
+  [development](https://github.com/bitranox/sysdelta/blob/master/DEVELOPMENT.md)
 
-**The report and the result hold command lines, and a command line can hold a password**, like the one
-of `indexer.exe` above. Mind who can read a file you redirect the report to.
+## Planned
 
-`-o FILE` keeps the result, and `show` and `export` read it:
+- Snapshots of stopped virtual machines on Proxmox VE, read from the VM's disk on the host.
+- A terminal user interface for browsing a diff.
+- A Claude Code skill that runs the workflow and explains the differences.
+- The signature status of programs. The option `--signatures` is there, but has no effect yet.
 
-```bash
-sysdelta procmon changes.sddiff capture.pml -o who.sdproc
-sysdelta show who.sdproc --process indexer.exe
-sysdelta show who.sdproc --unexplained
-sysdelta export who.sdproc --format csv -o who.csv
-```
+## Coming from fingerprint
 
-`show` repeats the warnings of the run and names the user whose registry the log calls `HKCU`; `export`
-writes the rows only.
+The old `fingerprint` (2018) worked only on Windows. sysdelta keeps the idea and shares no code with
+it: it cannot read the old CSV files, and its commands are different. The old `fingerprint.exe`,
+`fingerprint_diff.exe` and `fingerprint_filter.exe` stay on the
+[releases page](https://github.com/bitranox/sysdelta/releases).
 
-Without `-o` the result lies in a private file while sysdelta runs and is deleted at the end. Its
-folder is `%LOCALAPPDATA%\sysdelta` on Windows, `~/Library/Caches/sysdelta` on macOS and
-`~/.cache/sysdelta` on Linux (or `sysdelta` in `$XDG_CACHE_HOME`). On Linux and macOS, closing the
-terminal ends the run, and it still deletes its file. A run that is killed cannot. The next run
-without `-o` removes such files once they are more than a day old. A killed run with `-o FILE` leaves files called
-`FILE.<16 hex digits>.partial`, which can hold command lines too. The next run to the same FILE warns about them and
-does not delete them, because another run could be writing them; delete them yourself when none is.
-
-A log calls the registry of the user who ran Process Monitor `HKCU` and does not say who that was; other
-users appear with their SID. When the snapshots hold the registry of several users and the log leaves open
-which of them ran it, the changes below `HKCU` stay unexplained and a warning lists the possible SIDs: name
-the right one with `--user SID`. If Process Monitor ran as a user whose registry is not in the snapshots,
-such as a separate administrator account, `--user` does not help, and what that user changed can be
-credited to a user who is.
-
-A log can also name a folder or hive differently than the snapshot: the snapshot was taken of a short name such as
-`C:\Users\ALEXAN~1`, of a mapped drive or of a hive file with a name of its own. No event matches then, and a warning
-names the place. Take the snapshots with the path as Process Monitor shows it.
-
-What a log cannot tell:
-
-- Changes made while Process Monitor was not recording are listed as not explained.
-- A write through a memory map leaves no write event. The program that opened the file that way is
-  listed as `possible`: it could have written.
-- A program that made a hard link to a file did not write the file. It explains the new name; the changed content
-  of the linked file is not explained by it, though the link is listed there.
-- When a service did the work for another program, as with many installers, the service is named. The
-  log does not say who asked it.
-
-## Coming soon
-
-**First release**
-
-- `sysdelta snap`: take a snapshot of one or more directories (or the whole system with
-  `--system`), and of the registry on Windows. Besides a hash of each file's content, it records
-  the owner, the permissions and the file type, and with `--signatures` whether a program is
-  signed.
-- `sysdelta diff`: compare two snapshots. Every change gets a category: added, deleted, modified,
-  metadata only, changed kind (file became directory), and "silent" (content changed while the
-  modification time did not, a classic sign of tampering). Changes sysdelta causes itself, such
-  as the earlier snapshot file now lying on the disk, are recognised and kept out of the results.
-  A snapshot can be saved on the disk it examines; saving it to a USB stick or a network share
-  keeps the snapshot files off that disk.
-- `sysdelta show` and `sysdelta export`: browse a snapshot or a diff, or export it as CSV or
-  JSON Lines.
-- Offline registry: read the hive files of a Windows installation that is not running, for example
-  a Windows disk mounted on Linux or macOS. When Windows was not shut down cleanly, sysdelta warns
-  that the newest registry changes may be missing.
-- With `--protected-hives` a registry snapshot includes all of SAM and SECURITY, and so the
-  password hashes of the accounts: keep such a snapshot private. sysdelta copies the two hives into
-  a private temp folder while it reads them. If the run is killed, delete that folder yourself.
-- A Windows build that needs no Python: `sysdelta.exe` and its libraries in one folder, shipped as
-  a zip. It is a folder rather than a single self-extracting file so that starting it does not
-  unpack copies of itself into a temp folder on the machine you are examining.
-
-**After that**
-
-- Stopped virtual machines on Proxmox VE: snapshot a VM's disk directly on the host, without
-  starting the VM, on ZFS, LVM, NFS and Ceph storage. BitLocker-encrypted Windows disks work too
-  if you have the recovery key. Compare a VM snapshot with the VM's current state to see what
-  changed in between.
-- A terminal user interface for browsing a diff, filtering it and jumping to the Procmon events
-  behind each change.
-- A Claude Code skill that runs the snapshot and diff workflow and explains the differences.
-
-The planned command line will look like this (subject to change until the first release):
-
-```bash
-sysdelta snap -o before.sdsnap --path C:\ --registry
-# ... install the software, run the trial, let the malware run ...
-sysdelta snap -o after.sdsnap --path C:\ --registry
-sysdelta diff before.sdsnap after.sdsnap -o changes.sddiff
-sysdelta show changes.sddiff --category added
-```
-
-## Acknowledgement
-
-Inspired by Regshot, InstallWatch Pro, SpyMe Tools, RegDiff, WhatChanged, RegFromApp and
-Uninstaller Pro.
-
-## For developers
-
-The project is built on the bitranox Python CLI stack (rich-click, lib_layered_config,
-lib_log_rich, bmk). [DEVELOPMENT.md](DEVELOPMENT.md) explains the build and test workflow,
-[CONFIG.md](CONFIG.md) the layered configuration, and [CONTRIBUTING.md](CONTRIBUTING.md) how to
-contribute.
+Regshot, InstallWatch Pro, SpyMe Tools, RegDiff, WhatChanged, RegFromApp and Uninstaller Pro inspired
+it.
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+[MIT](https://github.com/bitranox/sysdelta/blob/master/LICENSE). The Windows program also contains
+Python and the Python packages it uses, under their own licences.
