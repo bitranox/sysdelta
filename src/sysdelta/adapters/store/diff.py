@@ -56,7 +56,7 @@ if TYPE_CHECKING:
 #: ``PRAGMA application_id`` of a diff store: ASCII ``SDD1``.
 DIFF_APPLICATION_ID: Final = 1396982833
 #: ``PRAGMA user_version`` of the schema this release writes.
-DIFF_SCHEMA_VERSION: Final = 3
+DIFF_SCHEMA_VERSION: Final = 4
 
 _FORMAT_NAME: Final = "sddiff"
 #: Appended last (never sorted in) to ``not_comparable`` when content hashes cannot be compared.
@@ -64,7 +64,7 @@ _CONTENT_HASH: Final = "content_hash"
 
 _SCHEMA: Final = """
 PRAGMA application_id = 1396982833;
-PRAGMA user_version = 3;
+PRAGMA user_version = 4;
 
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 
@@ -96,6 +96,7 @@ CREATE TABLE changes (
     old_hash TEXT,
     new_hash TEXT,
     value_name TEXT,
+    old_value_name TEXT,
     old_type TEXT,
     new_type TEXT,
     old_data TEXT,
@@ -113,15 +114,12 @@ _INSERT_ROOT: Final = (
 _INSERT_CHANGE: Final = (
     "INSERT INTO changes (root, match_key, rel_path, old_rel_path, path, category, noise, volatile, changed, "
     "old_kind, new_kind, old_size, new_size, old_mtime_ns, new_mtime_ns, old_hash, new_hash, "
-    "value_name, old_type, new_type, old_data, new_data) "
-    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    "value_name, old_value_name, old_type, new_type, old_data, new_data) "
+    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 )
 
 #: The registry columns of a row that describes a filesystem entry.
-_NO_VALUE_CELLS: Final = (None, None, None, None, None)
-
-#: The hive in which Windows notes which programs ran.
-_SYSTEM_HIVE: Final = "HKLM\\SYSTEM"
+_NO_VALUE_CELLS: Final = (None, None, None, None, None, None)
 
 _TallyKey = tuple[DiffCategory, bool, bool]
 
@@ -475,6 +473,7 @@ def _registry_change(pair: _RootPair, change: RegistryChange) -> _Change:
         raise ValueError(msg)
     old, new = (None if row is None else registry_cells(row) for row in (change.old, change.new))
     classification = change.classification
+    value_name = registry_cells(present).value_name
     values = (
         pair.label,
         change.match_key,
@@ -489,7 +488,8 @@ def _registry_change(pair: _RootPair, change: RegistryChange) -> _Change:
         *_side_by_side(old, new, lambda cells: cells.size),
         *_side_by_side(old, new, lambda cells: _column_int(cells.mtime_ns)),
         *_side_by_side(old, new, lambda cells: cells.data_hash),
-        registry_cells(present).value_name,
+        value_name,
+        None if old is None or old.value_name == value_name else old.value_name,
         *_side_by_side(old, new, lambda cells: cells.value_type),
         *_side_by_side(old, new, lambda cells: cells.data),
     )
@@ -517,7 +517,7 @@ def _own_programs(pair: _RootPair, old: SnapshotMeta, new: SnapshotMeta) -> froz
     A hive file, or the registry of another machine, was not written by the runs that took the snapshots.
     """
     running = all(root is not None and root.info.source_kind is SourceKind.REGISTRY for root in (pair.old, pair.new))
-    if not running or pair.label != _SYSTEM_HIVE or old.host != new.host:
+    if not running or old.host != new.host:
         return frozenset()
     return frozenset((*old.self_programs, *new.self_programs))
 
@@ -527,7 +527,7 @@ def _registry_changes(pair: _RootPair, old: SnapshotReader, new: SnapshotReader)
     old_rows, new_rows = _registry_side(old, pair.old), _registry_side(new, pair.new)
     own_programs = _own_programs(pair, old.meta, new.meta)
     try:
-        for change in registry_changes(old_rows, new_rows, own_programs=own_programs):
+        for change in registry_changes(old_rows, new_rows, root=pair.label, own_programs=own_programs):
             yield _registry_change(pair, change)
     finally:
         old_rows.close()

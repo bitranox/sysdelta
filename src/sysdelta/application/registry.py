@@ -161,7 +161,10 @@ def _unread_notice(tally: PathTally, *, live: bool) -> Notice:
         "what lies below is not recorded, see the error column"
     )
     if live:
-        message += ". An elevated command prompt can read more keys, SAM and SECURITY need --protected-hives"
+        message += (
+            ". Without administrator rights (an elevated command prompt) fewer keys can be read; "
+            "SAM and SECURITY need --protected-hives"
+        )
     return Notice(code=NoticeCode.REGISTRY_UNREAD, message=message)
 
 

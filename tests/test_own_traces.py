@@ -12,6 +12,7 @@ from sysdelta.adapters.cli.running_programs import running_programs
 from sysdelta.domain.own_traces import is_own_trace
 from sysdelta.domain.registry import RegistryValueRecord
 
+SYSTEM = "HKLM\\SYSTEM"
 KEY = "ControlSet001\\Services\\bam\\State\\UserSettings\\S-1-5-21-1-2-3-1001"
 NAME = "\\Device\\HarddiskVolume3\\Tools\\python.exe"
 PROGRAMS = ("C:\\Tools\\python.exe",)
@@ -31,7 +32,7 @@ def _value(name: str = NAME, *, reg_type: int = 3, size: int = 24) -> RegistryVa
     ],
 )
 def test_the_last_run_time_of_an_own_program_is_a_trace(name: str, key_path: str) -> None:
-    assert is_own_trace(_value(name), key_path=key_path, programs=("D:\\x.exe", *PROGRAMS))
+    assert is_own_trace(_value(name), root=SYSTEM, key_path=key_path, programs=("D:\\x.exe", *PROGRAMS))
 
 
 @pytest.mark.os_agnostic
@@ -49,18 +50,57 @@ def test_the_last_run_time_of_an_own_program_is_a_trace(name: str, key_path: str
     ],
 )
 def test_another_program_name_or_key_is_not_a_trace(name: str, key_path: str) -> None:
-    assert not is_own_trace(_value(name), key_path=key_path, programs=PROGRAMS)
+    assert not is_own_trace(_value(name), root=SYSTEM, key_path=key_path, programs=PROGRAMS)
 
 
 @pytest.mark.os_agnostic
 @pytest.mark.parametrize(("reg_type", "size"), [(1, 24), (3, 23), (3, 25), (3, 0)])
 def test_a_value_unlike_the_one_windows_writes_is_not_a_trace(reg_type: int, size: int) -> None:
-    assert not is_own_trace(_value(reg_type=reg_type, size=size), key_path=KEY, programs=PROGRAMS)
+    assert not is_own_trace(_value(reg_type=reg_type, size=size), root=SYSTEM, key_path=KEY, programs=PROGRAMS)
+
+
+USER = "HKU\\S-1-5-21-1-2-3-1001"
+STORE = "Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Compatibility Assistant\\Store"
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("root", "key_path", "name"),
+    [
+        (USER, STORE, PROGRAMS[0]),
+        (USER.lower(), STORE.upper(), PROGRAMS[0].lower()),
+        ("HKU\\.DEFAULT", STORE, PROGRAMS[0]),
+    ],
+)
+def test_the_note_of_the_compatibility_assistant_is_a_trace(root: str, key_path: str, name: str) -> None:
+    value = _value(name, size=72)
+    assert is_own_trace(value, root=root, key_path=key_path, programs=("D:\\x.exe", *PROGRAMS))
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("root", "key_path", "name", "reg_type"),
+    [
+        (USER, STORE, "D:\\Tools\\python.exe", 3),
+        (USER, STORE, NAME, 3),
+        (USER, STORE, PROGRAMS[0], 1),
+        (USER, STORE + "\\Below", PROGRAMS[0], 3),
+        (USER, "X" + STORE, PROGRAMS[0], 3),
+        ("HKLM\\SOFTWARE", STORE, PROGRAMS[0], 3),
+        ("HKU", STORE, PROGRAMS[0], 3),
+        (SYSTEM, KEY, PROGRAMS[0], 3),
+        (USER, KEY, NAME, 3),
+    ],
+)
+def test_another_program_place_or_type_is_no_note_of_the_assistant(
+    root: str, key_path: str, name: str, reg_type: int
+) -> None:
+    assert not is_own_trace(_value(name, reg_type=reg_type), root=root, key_path=key_path, programs=PROGRAMS)
 
 
 @pytest.mark.os_agnostic
 def test_a_deleted_value_is_a_change_someone_else_made() -> None:
-    assert not is_own_trace(None, key_path=KEY, programs=PROGRAMS)
+    assert not is_own_trace(None, root=SYSTEM, key_path=KEY, programs=PROGRAMS)
 
 
 @pytest.mark.os_windows

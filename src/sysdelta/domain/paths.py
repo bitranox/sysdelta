@@ -27,8 +27,10 @@ _DRIVE_ROOT_RE: Final = re.compile(r"^[A-Za-z]:[\\/]?$")
 _SIZE_FACTORS: Final = {"": 1, "K": 1024, "M": 1024**2, "G": 1024**3}
 # What safe_text writes for a lone surrogate, which a name can also hold as ordinary characters.
 _ESCAPE_RE: Final = re.compile(r"\\ud[89a-f][0-9a-f]{2}")
-# C0 controls, DEL and C1 controls: the characters that can drive a terminal.
-_CONTROL_RE: Final = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+_LAST_C1: Final = 0x9F
+# C0 controls, DEL and C1 controls, which can drive a terminal, and the Unicode characters that turn the
+# writing direction, which can show the letters of a name in another order.
+_CONTROL_RE: Final = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 
 #: Suffix of the file an output is written to before it is renamed into place.
 PARTIAL_SUFFIX: Final = ".partial"
@@ -266,10 +268,11 @@ def parse_root_argument(value: str) -> tuple[str | None, str]:
 
 
 def printable(text: str) -> str:
-    r"""Escape control characters so a file name cannot send terminal escapes.
+    r"""Escape control characters so a file name cannot send terminal escapes or show its letters in another order.
 
     Each C0 control (U+0000 to U+001F), DEL (U+007F) and C1 control (U+0080 to U+009F)
-    becomes ``\xNN`` with two lower-case hex digits; everything else is kept.
+    becomes ``\xNN`` with two lower-case hex digits, each character that turns the writing direction
+    (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) ``\uNNNN``; everything else is kept.
 
     Args:
         text: Text to show on a terminal.
@@ -282,8 +285,14 @@ def printable(text: str) -> str:
         'a\\x1b[31mb'
         >>> printable("a b")
         'a b'
+        >>> printable("a" + chr(0x202E) + "b")
+        'a\\u202eb'
     """
-    return _CONTROL_RE.sub(lambda m: f"\\x{ord(m.group()):02x}", text)
+    return _CONTROL_RE.sub(lambda found: _escape(ord(found.group())), text)
+
+
+def _escape(code: int) -> str:
+    return f"\\x{code:02x}" if code <= _LAST_C1 else f"\\u{code:04x}"
 
 
 def _is_partial_name(name: str) -> bool:

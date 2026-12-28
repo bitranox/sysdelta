@@ -366,6 +366,7 @@ DIFF_COLUMNS: Final = (
     "old_hash",
     "new_hash",
     "value_name",
+    "old_value_name",
     "old_type",
     "new_type",
     "old_data",

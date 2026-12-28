@@ -139,6 +139,27 @@ def test_a_key_in_another_spelling_keeps_its_earlier_path(tmp_path: Path) -> Non
     assert [row["old_rel_path"] for row in rows] == ["APP"]
 
 
+def test_a_value_in_another_spelling_keeps_its_earlier_name(tmp_path: Path, cli_runner: CliRunner) -> None:
+    old = [key(0, ""), key(1, "App"), value(1, "MODE"), value(1, "Same", b"1")]
+    new = [key(0, ""), key(1, "App", last_write=2), value(1, "Mode"), value(1, "Same", b"2")]
+    _, output = _compare(tmp_path, old, new)
+    rows = [row for row in _rows(output) if row["value_name"] is not None]
+    assert [_cells(row, "value_name", "old_value_name", "category", "changed", "old_rel_path") for row in rows] == [
+        ("Mode", "MODE", "metadata", ["name"], None),
+        ("Same", None, "modified", ["data"], None),
+    ]
+
+    shown = cli_runner.invoke(cli, ["show", str(output)], obj=build_testing, env={"COLUMNS": "200"})
+    assert f"metadata {SOFTWARE}\\App Mode [name] (was MODE)" in shown.output.splitlines()
+
+
+def test_show_gives_the_earlier_path_and_name_of_a_value_together(tmp_path: Path, cli_runner: CliRunner) -> None:
+    old = [key(0, ""), key(1, "APP"), value(1, "MO\x1bDE")]
+    _, output = _compare(tmp_path, old, [key(0, ""), key(1, "App", last_write=2), value(1, "Mo\x1bde")])
+    shown = cli_runner.invoke(cli, ["show", str(output)], obj=build_testing, env={"COLUMNS": "200"})
+    assert f"metadata {SOFTWARE}\\App Mo\\x1bde [name] (was APP MO\\x1bDE)" in shown.output.splitlines()
+
+
 def test_equal_registries_give_no_rows(tmp_path: Path) -> None:
     items = [key(0, ""), key(1, "App"), value(1, "n")]
     _, output = _compare(tmp_path, items, items)
@@ -188,6 +209,15 @@ def test_a_changed_registry_value_is_guarded_in_a_csv_of_a_comparison(tmp_path: 
     with (tmp_path / "d.csv").open(encoding="utf-8-sig", newline="") as handle:
         rows = [row for row in csv.DictReader(handle) if row["value_name"] == "n"]
     assert [(row["old_data"], row["new_data"]) for row in rows] == [("'=a", "'@b")]
+
+
+def test_an_export_guards_the_earlier_name_of_a_value(tmp_path: Path) -> None:
+    old = [key(0, ""), value(0, "=A")]
+    _, output = _compare(tmp_path, old, [key(0, "", last_write=2), value(0, "=a")])
+    export_store(output, tmp_path / "c.csv", fmt=ExportFormat.CSV, force=False)
+    with (tmp_path / "c.csv").open(encoding="utf-8-sig", newline="") as handle:
+        rows = [row for row in csv.DictReader(handle) if row["value_name"]]
+    assert [(row["value_name"], row["old_value_name"]) for row in rows] == [("'=a", "'=A")]
 
 
 def test_show_names_the_value_a_line_is_about(tmp_path: Path, cli_runner: CliRunner) -> None:
@@ -273,6 +303,33 @@ def test_the_first_run_of_the_program_is_self(tmp_path: Path) -> None:
     diff_snapshots(DiffRequest(old=paths[0], new=paths[1], output=output, tool_version="1"))
     rows = _rows(output, RowQuery(include=frozenset(IncludeGroup)))
     assert [row["category"] for row in rows if row["value_name"] == name] == ["self"]
+
+
+def test_the_note_of_the_compatibility_assistant_about_the_program_is_self(tmp_path: Path) -> None:
+    """Windows makes it in the hive of the user who started the program from the desktop."""
+    store = "Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Compatibility Assistant\\Store"
+    other = "C:\\Tools\\other.exe"
+    paths = [
+        write_registry_snapshot(
+            tmp_path / f"{side}.sdsnap",
+            {
+                "HKU\\S-1-5-21-1-2-3-1001": [
+                    key(0, store, last_write=side + 1),
+                    *([value(0, name, b"1" * 72) for name in (other, PYTHON)] * side),
+                ]
+            },
+            source_kind=SourceKind.REGISTRY,
+            self_programs=(PYTHON,),
+        )
+        for side in (0, 1)
+    ]
+    output = tmp_path / "out.sddiff"
+    diff_snapshots(DiffRequest(old=paths[0], new=paths[1], output=output, tool_version="1"))
+    rows = _rows(output, RowQuery(include=frozenset(IncludeGroup)))
+    assert [_cells(row, "value_name", "category") for row in rows if row["value_name"] is not None] == [
+        (other, "added"),
+        (PYTHON, "self"),
+    ]
 
 
 @pytest.mark.parametrize("kinds", [(SourceKind.HIVE, SourceKind.REGISTRY), (SourceKind.REGISTRY, SourceKind.HIVE)])

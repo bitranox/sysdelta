@@ -169,10 +169,14 @@ def test_a_failure_after_the_keys_below_names_its_own_key() -> None:
 
 
 def test_the_running_registry_gets_a_hint_on_reading_more() -> None:
+    """The hint must hold for a run that has administrator rights already, so it asks for nothing."""
     reading = FakeReading({"HKLM\\SAM": [_unread(0, "")]}, source_kind=SourceKind.REGISTRY)
     result = take_snapshot(snapshot_request(roots=(), registry=REQUEST), ports=Harness(reading=reading).ports())
     assert "HKLM\\SAM; what lies below" in _messages(result)[0]
-    assert "--protected-hives" in _messages(result)[0]
+    assert _messages(result)[0].endswith(
+        "see the error column. Without administrator rights (an elevated command prompt) fewer keys can be read; "
+        "SAM and SECURITY need --protected-hives"
+    )
 
 
 def test_batches_end_at_their_rows_and_at_their_bytes() -> None:

@@ -56,13 +56,14 @@ def _changed(value: object) -> list[str]:
 
 
 def _change(row: Mapping[str, object]) -> str:
-    """What a diff row says changed, and where an entry was before."""
+    """What a diff row says changed, and where an entry was or what a value was called before."""
     text = ""
     changed = _changed(row["changed"])
     if changed:
         text += f" [{','.join(changed)}]"
-    if row["old_rel_path"] is not None:
-        text += f" (was {cell_text(row['old_rel_path'])})"
+    earlier = [cell_text(row[column]) for column in ("old_rel_path", "old_value_name") if row[column] is not None]
+    if earlier:
+        text += f" (was {' '.join(earlier)})"
     return text
 
 

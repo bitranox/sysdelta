@@ -60,7 +60,8 @@ _SELECT_CHANGES: Final = (
     "changes.noise, changes.volatile, changes.changed, "
     "changes.old_kind, changes.new_kind, changes.old_size, changes.new_size, "
     "changes.old_mtime_ns, changes.new_mtime_ns, changes.old_hash, changes.new_hash, "
-    "changes.value_name, changes.old_type, changes.new_type, changes.old_data, changes.new_data, "
+    "changes.value_name, changes.old_value_name, changes.old_type, changes.new_type, "
+    "changes.old_data, changes.new_data, "
     "roots.label AS root_label, roots.case_insensitive AS root_case_insensitive "
     "FROM changes LEFT JOIN roots ON roots.label = changes.root "
     "ORDER BY changes.change_id"
@@ -195,6 +196,7 @@ def _decode(stored: sqlite3.Row, path: Path) -> tuple[Row, DiffCategory]:
         "old_hash": optional_text_cell(stored["old_hash"], "old_hash", path),
         "new_hash": optional_text_cell(stored["new_hash"], "new_hash", path),
         "value_name": optional_text_cell(stored["value_name"], "value_name", path),
+        "old_value_name": optional_text_cell(stored["old_value_name"], "old_value_name", path),
         "old_type": optional_text_cell(stored["old_type"], "old_type", path),
         "new_type": optional_text_cell(stored["new_type"], "new_type", path),
         "old_data": optional_text_cell(stored["old_data"], "old_data", path),

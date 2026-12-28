@@ -29,11 +29,12 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   (single hive files, repeatable) or `--windows-root DIRECTORY` (a Windows that is not running, for
   example a mounted disk; on Linux and macOS too), alone or together with files. `diff`, `show` and
   `export` treat keys and values like files, with the columns `value_name`, `value_type` and `data`
-  (`old_type`, `new_type`, `old_data`, `new_data` in a diff). `--protected-hives` includes all of
+  (`old_type`, `new_type`, `old_data`, `new_data` in a diff, and `old_value_name` for a value whose name
+  changed only in case; `show` prints the earlier name as `(was ...)`). `--protected-hives` includes all of
   SAM and SECURITY, account password hashes among them. A hive whose last write did not finish
-  gives a warning, because its newest changes may be missing. Windows notes when a program last ran;
-  that note about the Python program running sysdelta is in the category `self` when both snapshots
-  read the running registry of one computer. What a snapshot could have lost with a key it could not
+  gives a warning, because its newest changes may be missing. Windows notes when a program last ran,
+  and which programs a user started from the desktop; such a note about the program running sysdelta is
+  in the category `self` when both snapshots read the running registry of one computer. What a snapshot could have lost with a key it could not
   read whole is not reported as added or deleted; a warning counts such keys.
 - `sysdelta procmon DIFF LOG...` names the program behind each change of a diff, from logs that
   Process Monitor saved as PML or CSV. The report lists each change with its programs, the changes no
@@ -300,11 +301,15 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   whose folder differs in case, unless the same comparison shows that folder as renamed and the
   folder's own file ids do not show another folder: with `D` and `d` both present, or with `D` deleted
   and `d` made anew, an unrelated `d/x` that appears while `D/x` goes is `modified`, not `silent`.
-- Snapshots are schema 4 and diffs schema 3; no older file is read. The message says to take the
+- Snapshots and diffs are schema 4; no older file is read. The message says to take the
   snapshot, or make the comparison, again; for a file a newer sysdelta wrote it says to upgrade.
 - A name that a changing directory lists twice is one row of the snapshot, the later one unless
   only the earlier one could be read, and the entries and errors `snap` prints are the counts the
   snapshot holds.
+- A character that turns the writing direction (such as U+202E) in the name of a file, key or value is
+  printed as its code (`\u202e`), like a control character, so a name cannot show its letters in another order.
+- The warning about registry keys that could not be read holds for an administrator too: it says what a run
+  without administrator rights cannot read.
 - A command that is told to stop deletes its unfinished and private files, says so in one line and
   ends with the signal's exit code: 130 for Ctrl-C, 143 for SIGTERM, 129 for a closed terminal
   (SIGHUP), 149 for Ctrl-Break on Windows. Of further signals only Ctrl-C breaks off the clean-up. A

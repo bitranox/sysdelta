@@ -179,6 +179,21 @@ def test_printable_escapes_c0_del_and_c1(char: str, expected: str) -> None:
 
 
 @pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    "code", [0x061C, 0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069]
+)
+def test_printable_escapes_what_turns_the_writing_direction(code: int) -> None:
+    """Such a character shows ``exe.txt`` for a name that ends in ``txt.exe``."""
+    assert printable(f"a{chr(code)}b") == f"a\\u{code:04x}b"
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("char", [chr(0x0628), chr(0x05D0), chr(0x200D), chr(0x202F), chr(0x206A)])
+def test_printable_keeps_right_to_left_letters_and_the_neighbours_of_the_direction_ranges(char: str) -> None:
+    assert printable(char) == char
+
+
+@pytest.mark.os_agnostic
 @pytest.mark.parametrize("char", [" ", "~", chr(0xA0), chr(0xE9), chr(0x1F600)])
 def test_printable_keeps_characters_outside_the_control_ranges(char: str) -> None:
     assert printable(char) == char

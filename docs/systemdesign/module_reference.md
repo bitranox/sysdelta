@@ -21,7 +21,8 @@ moves or removes a module, a CLI option or a public name.
 - `src/sysdelta/domain/acl.py`  -  Readable text of a Linux POSIX ACL extended attribute value
 - `src/sysdelta/domain/registry.py`  -  Registry keys and values: their records, paths and names (`safe_name` escapes what text cannot hold), match keys, readable data and the classification of one pair
 - `src/sysdelta/domain/own_traces.py`  -  The registry values Windows writes because sysdelta ran: the last run
-  time (BAM) of a program either snapshot names in `self_programs`. `diff` gives such a value the category
+  time (BAM) of a program either snapshot names in `self_programs`, and the note of the Program Compatibility Assistant
+  about one, in the hive of the user who started it from the desktop. `diff` gives such a value the category
   `self` when both snapshots read the running registry of one host and the value is new or `modified`
 - `src/sysdelta/domain/registry_changes.py`  -  Pairs the ordered keys and values of one hive in two snapshots
 - `src/sysdelta/domain/procmon.py`  -  Process Monitor events and processes (LogEvent, EventDetail, LogProcess, ProcessSeen), the names of the operations, what each event changes (`effects_of`), and whether what was done explains a change (`Verdict`)
@@ -852,7 +853,7 @@ lists them.
 All are SQLite databases (ADR 0002), told apart by `PRAGMA application_id`. A reader refuses a
 file whose application id is not the expected one (`StoreFormatError`) or whose
 `PRAGMA user_version` it does not know (`SchemaVersionError`, which says to take the snapshot, or
-make the comparison, again, and for a newer file to upgrade sysdelta); this release reads snapshot schema 4, diff schema 3 and result schema 1. Every column of every row read
+make the comparison, again, and for a newer file to upgrade sysdelta); this release reads snapshot schema 4, diff schema 4 and result schema 1. Every column of every row read
 from either kind is checked against its type and vocabulary; a row holding a value its column
 cannot hold stops `show`, `diff` or `export` with `StoreFormatError` naming the row kind and
 column (`invalid entry row: ...`, `invalid change row: <column> ...`). A change row whose
@@ -941,7 +942,8 @@ listed later. `entries` and `errors` count the rows, and `snap` prints these cou
   differs), `old_kind`, `new_kind`,
   `old_size`, `new_size`, `old_mtime_ns`, `new_mtime_ns` (NULL for a side without the entry or
   for a time outside the signed 64-bit range: `changed` still names the field, and the
-  snapshots keep the exact value), `old_hash`, `new_hash`, and for registry rows `value_name`, `old_type`, `new_type`, `old_data`,
+  snapshots keep the exact value), `old_hash`, `new_hash`, and for registry rows `value_name`, `old_value_name` (the name of
+  the value in the old snapshot when it differs from `value_name`, else NULL), `old_type`, `new_type`, `old_data`,
   `new_data`.
 
 ### Result of procmon (`.sdproc`)
@@ -969,7 +971,7 @@ listed later. `entries` and `errors` count the rows, and `snap` prints these cou
 `file_id`, `nlink`, `mtime_ns`, `ctime_ns`, `atime_ns`, `birth_ns`, `acl_hash`, `acl_text`,
 `exe_type`, `signature`, `hash_state`, `content_hash`, `error`, `value_name`, `value_type`, `data`. A diff row: `root`, `path`,
 `rel_path`, `old_rel_path`, `category`, `noise`, `volatile`, `changed`, `old_kind`, `new_kind`, `old_size`,
-`new_size`, `old_mtime_ns`, `new_mtime_ns`, `old_hash`, `new_hash`, `value_name`, `old_type`,
+`new_size`, `old_mtime_ns`, `new_mtime_ns`, `old_hash`, `new_hash`, `value_name`, `old_value_name`, `old_type`,
 `new_type`, `old_data`, `new_data`. A row of a result, one per change and cause: `root`, `path`,
 `value_name`, `category`, `noise`, `volatile`, `explained`, `process`, `pid`, `image_path`, `user`,
 `command_line`, `operation`, `effect`, `events`, `first_time`, `last_time`, `earlier`, `via`; for a change

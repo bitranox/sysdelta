@@ -54,6 +54,7 @@ _TEXT_COLUMNS: Final = frozenset(
         "acl_text",
         "error",
         "value_name",
+        "old_value_name",
         "data",
         "old_data",
         "new_data",

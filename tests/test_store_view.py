@@ -264,7 +264,8 @@ def test_a_foreign_file_is_refused(tmp_path: Path) -> None:
     [
         (1, "compare the two snapshots again"),
         (2, "compare the two snapshots again"),
-        (4, "upgrade sysdelta to read it"),
+        (3, "compare the two snapshots again"),
+        (5, "upgrade sysdelta to read it"),
         (99, "upgrade sysdelta to read it"),
     ],
 )
@@ -278,7 +279,7 @@ def test_an_unknown_schema_version_is_refused(tmp_path: Path, version: int, advi
     with pytest.raises(SchemaVersionError) as caught:
         open_store(diff)
     assert str(caught.value) == (
-        f"{diff}: diff schema version {version} is not supported (this release reads version 3); {advice}"
+        f"{diff}: diff schema version {version} is not supported (this release reads version 4); {advice}"
     )
 
 
@@ -315,6 +316,8 @@ def test_a_corrupt_changed_value_is_a_format_error(tmp_path: Path) -> None:
         ("new_mtime_ns", "'x'"),
         ("old_hash", "x'01'"),
         ("new_hash", "x'01'"),
+        ("value_name", "x'01'"),
+        ("old_value_name", "x'01'"),
     ],
 )
 def test_every_change_column_is_validated(tmp_path: Path, column: str, damage: str) -> None:

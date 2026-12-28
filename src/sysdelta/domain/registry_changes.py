@@ -149,24 +149,25 @@ def _classified(pair: EntryPair[RegistryRow], state: _KeyState) -> Classificatio
     return classify_value_pair(_value_of(pair.old), _value_of(pair.new), same_last_write=state.same_last_write)
 
 
-def _is_own(pair: EntryPair[RegistryRow], category: DiffCategory, programs: Collection[str]) -> bool:
+def _is_own(pair: EntryPair[RegistryRow], category: DiffCategory, *, root: str, programs: Collection[str]) -> bool:
     """Tell whether a change is one Windows makes when a program runs: a value that is new or was written again."""
     if not programs or pair.new is None or category not in {DiffCategory.ADDED, DiffCategory.MODIFIED}:
         return False
     sides = [pair.new] if pair.old is None else [pair.old, pair.new]
-    return all(is_own_trace(_value_of(row), key_path=row.path, programs=programs) for row in sides)
+    return all(is_own_trace(_value_of(row), root=root, key_path=row.path, programs=programs) for row in sides)
 
 
 def registry_changes(
-    old: Iterable[RegistryRow], new: Iterable[RegistryRow], *, own_programs: Collection[str] = ()
+    old: Iterable[RegistryRow], new: Iterable[RegistryRow], *, root: str = "", own_programs: Collection[str] = ()
 ) -> Iterator[RegistryChange]:
     """Compare the registry entries of one root in two snapshots.
 
     Args:
         old: The earlier snapshot's rows, ascending by :func:`row_order`.
         new: The later snapshot's rows, in the same order.
+        root: The label of the hive, which decides what Windows can note there about a program.
         own_programs: Full paths of the programs that took the snapshots; what Windows notes about them is ``self``.
-            Pass them only for the ``SYSTEM`` hive of one running Windows.
+            Pass them only for the running registry of one machine.
 
     Yields:
         Every difference, a key before its values and these before the keys below it. Memory grows with
@@ -184,7 +185,7 @@ def registry_changes(
             continue
         classification = _classified(pair, state)
         if classification is not None:
-            if _is_own(pair, classification.category, own_programs):
+            if _is_own(pair, classification.category, root=root, programs=own_programs):
                 classification = replace(classification, category=DiffCategory.SELF)
             yield RegistryChange(pair.match_key, pair.old, pair.new, classification)
 
