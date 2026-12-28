@@ -1,6 +1,6 @@
 [project]
 name = "sysdelta"
-version = "0.1.0"
+version = "3.0.0"
 description = "Snapshot files and the Windows registry, diff two snapshots, and attribute changes to processes"
 readme = "README.md"
 requires-python = ">=3.15"
@@ -158,8 +158,8 @@ nuitka-args = [
     "--product-name=sysdelta",
     "--company-name=bitranox",
     "--file-description=sysdelta - snapshot and compare files and the Windows registry",
-    "--product-version=0.1.0",
-    "--file-version=0.1.0",
+    "--product-version=3.0.0",
+    "--file-version=3.0.0",
 ]
 
 [tool.ruff]

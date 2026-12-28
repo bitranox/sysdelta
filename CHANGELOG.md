@@ -5,6 +5,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-28
+
 ### Added
 
 - A Windows program that needs no Python: `sysdelta.exe` and its libraries in one folder, packed as
@@ -282,10 +284,9 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   behaviour kept as the plan says (temp areas below a root other than the filesystem root are
   not volatile; the `hidden:` line counts hidden groups whatever `--include` shows; one
   directory snapped with and without `--ignore-case` under default labels is two unpaired
-  roots), known behaviour without a warning of its own (an owner or group name that cannot be
+  roots) and known behaviour without a warning of its own (an owner or group name that cannot be
   looked up in one snapshot makes every file of that owner or group a `metadata` row; on Windows the
-  times of a FAT or exFAT disk may move by an hour across a daylight saving change), and the
-  two questions still open, the two exit codes below.
+  times of a FAT or exFAT disk may move by an hour across a daylight saving change).
 - `diff` pairs the entries whose paths differ only in case by their exact names first, on a root
   that ignores case (Windows, macOS, or `--ignore-case`). A file created or deleted beside a case
   variant is now the one reported: with `a` present, a new `A` is `added` and nothing else. It was

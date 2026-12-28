@@ -40,7 +40,7 @@ name = "sysdelta"
 #: Human-readable summary shown in CLI help output.
 title = "Snapshot files and the Windows registry, diff two snapshots, and attribute changes to processes"
 #: Current release version pulled from ``pyproject.toml`` by automation.
-version = "0.1.0"
+version = "3.0.0"
 #: Repository homepage presented to users.
 homepage = "https://github.com/bitranox/sysdelta"
 #: Author attribution surfaced in CLI output.
