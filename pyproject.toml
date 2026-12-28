@@ -155,6 +155,8 @@ nuitka-args = [
     # Without it Nuitka ends the program when a user passes -m or -c, before our own usage error.
     "--no-deployment-flag=self-execution",
     "--windows-icon-from-ico=assets/sysdelta.ico",
+    "--include-data-files=LICENSE=LICENSE.txt",
+    "--include-data-files=assets/THIRD-PARTY-LICENSES.txt=THIRD-PARTY-LICENSES.txt",
     "--product-name=sysdelta",
     "--company-name=bitranox",
     "--file-description=sysdelta - snapshot and compare files and the Windows registry",

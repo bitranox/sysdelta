@@ -120,4 +120,5 @@ it.
 ## License
 
 [MIT](https://github.com/bitranox/sysdelta/blob/master/LICENSE). The Windows program also contains
-Python and the Python packages it uses, under their own licences.
+Python and the Python packages it uses, under their own licences; their texts are in
+`THIRD-PARTY-LICENSES.txt` in the zip.

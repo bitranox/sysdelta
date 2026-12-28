@@ -100,6 +100,12 @@ that bmk reaches over SSH.
 The icon `assets/sysdelta.ico` is drawn by `assets/make_icon.py`. After a change to the drawing run
 `python assets/make_icon.py` and commit both files.
 
+The zip also carries `LICENSE.txt` and `THIRD-PARTY-LICENSES.txt`, the licence texts of Python, of
+Nuitka's compiled-in parts and of every package the program uses. `assets/make_licenses.py` collects
+the second one from the locked Windows wheels and from python.org. After a change to the
+dependencies, and before a release, run `python assets/make_licenses.py` and commit the file. A test
+fails when a package of `uv.lock` has no text there; it cannot see a text that changed.
+
 ## Codecov
 
 - `make test` writes `coverage.xml`. CI uploads it with `codecov/codecov-action`; `make codecov`

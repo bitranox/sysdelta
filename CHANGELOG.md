@@ -11,7 +11,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 - A Windows program that needs no Python: `sysdelta.exe` and its libraries in one folder, packed as
   `sysdelta-<version>-windows-x86_64.zip`, with an icon and with its name and version in the file
-  details. INSTALL.md says how to check the download and start it.
+  details. INSTALL.md says how to check the download and start it. The zip carries the licence texts of
+  Python and of the packages it contains in `THIRD-PARTY-LICENSES.txt`.
 - `sysdelta snap` records the entries of one or more directory trees (`--path DIR` or
   `--path LABEL=DIR`, repeatable) or of the whole system (`--system`) into one `.sdsnap` SQLite
   file (`-o`): metadata of every entry and, for regular files, a content hash
