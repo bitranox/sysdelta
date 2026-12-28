@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import os
-import re
 import stat
 import subprocess
 import time
@@ -293,16 +292,15 @@ def test_a_file_this_user_cannot_open_stops_no_run(home: Path) -> None:
     locked = cache_folder(home) / "locked"
     locked.mkdir()
     (locked / "file").write_bytes(b"x")
-    allow_only(locked, SYSTEM)
-    # Checked while this user still owns the folder: later nobody but the system may read its rights.
-    rights = _sddl(locked)
-    assert re.findall(r"\([^)]*\)", rights) == ["(A;OICI;FA;;;SY)"], rights
+    # In this order: once only the system has rights, giving the folder another owner takes a privilege that is switched
+    # on in some sessions and not in others.
     set_owner(locked, SYSTEM)
+    allow_only(locked, SYSTEM)
 
     with without_elevation():
         assert not is_elevated()
         with pytest.raises(PermissionError):
-            pytest.fail(f"this user listed {[entry.name for entry in locked.iterdir()]} in a folder of {rights}")
+            pytest.fail(f"this user listed {[entry.name for entry in locked.iterdir()]}")
         _enter_and_leave(home)
 
 
