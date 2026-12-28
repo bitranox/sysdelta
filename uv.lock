@@ -664,14 +664,14 @@ wheels = [
 
 [[package]]
 name = "lib-cli-exit-tools"
-version = "2.5.0"
+version = "2.5.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "rich-click" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/d4/96/1ac27f85dbfc453a74bc38b60f7f730c18421fcfe5ec43ef37b6c503b1a8/lib_cli_exit_tools-2.5.0.tar.gz", hash = "sha256:601429330d328ab5af282f7676db897084d41b7e1a554877da4ed0c8258b1b42", size = 246422, upload-time = "2026-11-16T22:40:55.308Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e4/2c/1368be74bd42b407d4328e8615312a6ac19c729fed1941bb27a237408f4f/lib_cli_exit_tools-2.5.1.tar.gz", hash = "sha256:84682bd751050798dd9fae86a0fa28bbbf8173880cb171be403ab9c3d14868a6", size = 253831, upload-time = "2026-12-28T12:25:11.392Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a7/af/041308d5f17a0afabe8e1a182a30bd317332d69e1b873867b4e3da7fdc1e/lib_cli_exit_tools-2.5.0-py3-none-any.whl", hash = "sha256:fbdc9a32cdc4f8c8fa2a74d953bb144b93606f087606cb8dd06b08e92e6dc1e5", size = 41161, upload-time = "2026-11-16T22:40:54.146Z" },
+    { url = "https://files.pythonhosted.org/packages/d6/4e/3c3f6883fa5918556de6e067a5b96119eae108cca0f14673f2f5f65b4a77/lib_cli_exit_tools-2.5.1-py3-none-any.whl", hash = "sha256:04bd4c7ccbd6828e4b4998500cea19831bdca51f2a28ce514dc574357a42fd91", size = 41329, upload-time = "2026-12-28T12:25:10.118Z" },
 ]
 
 [[package]]
@@ -1396,7 +1396,7 @@ requires-dist = [
     { name = "igittigitt", specifier = ">=2.8.2" },
     { name = "import-linter", marker = "extra == 'dev'", specifier = ">=2.18" },
     { name = "jaraco-context", marker = "extra == 'dev'", specifier = ">=6.1.2" },
-    { name = "lib-cli-exit-tools", specifier = ">=2.5.0" },
+    { name = "lib-cli-exit-tools", specifier = ">=2.5.1" },
     { name = "lib-layered-config", specifier = ">=9.2.1" },
     { name = "lib-log-rich", specifier = ">=8.3.1" },
     { name = "lib-registry", specifier = ">=3.6.0" },
