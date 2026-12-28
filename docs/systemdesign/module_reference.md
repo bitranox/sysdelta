@@ -92,7 +92,7 @@ moves or removes a module, a CLI option or a public name.
   - `main.py`  -  Entry point
   - `input_path.py`  -  `input_path`: a file `diff` or `procmon` reads, made absolute; one that is not a file is a usage error
   - `change_text.py`  -  How `show` and `procmon` write a change and what a program did to it, every text safe for a terminal
-  - `clean_stop.py`  -  `clean_stop`: turns SIGTERM, SIGHUP and Ctrl-Break into an exception while `procmon` works, so that its private file is deleted
+  - `stop_signals.py`  -  Ctrl-C, SIGTERM, SIGHUP and Ctrl-Break become an exception, so clean-up runs before the end
   - `procmon_report.py`  -  The human report of `procmon`, written while the result is read, and the counts it shares with `--json`
   - `output_path.py`  -  `output_path`: the `-o/--output` value of `snap`, `diff`, `export` and `procmon` made absolute; an empty value is a usage error
   - `running_programs.py`  -  The real paths of the Python programs this process consists of (Windows only)
@@ -139,6 +139,8 @@ moves or removes a module, a CLI option or a public name.
 - `tests/pml_writer.py`  -  Writes small Process Monitor logs, as PML and as CSV, from one description of the events
 - `tests/procmon_bench.py`  -  Matches made-up logs with a made-up diff and reads the result back in a few words per change
 - `tests/procmon_that_waits.py`  -  Runs the real `procmon` and waits in it, for a test to stop it
+- `tests/stopping.py`  -  Starts a run that waits at a named point and stops it by a signal
+- `tests/writer_that_waits.py`  -  Runs a real command and waits when its unfinished file is there or gets its name
 - `tests/procmon_ready_result.py`  -  Runs the real `procmon` on a result that is written already, to measure the report alone
 - `tests/procmon_result.py`  -  Writes a `.sdproc` file with exactly the rows a test names
 - `tests/registry_factory.py`  -  Builds snapshots with registry roots through the production writer
@@ -151,6 +153,8 @@ moves or removes a module, a CLI option or a public name.
 - `tests/test_application_models.py`  -  Checks the application data classes make on the values they are built with
 - `tests/test_behaviors.py`  -  Domain function tests
 - `tests/test_cache_effectiveness.py`  -  Configuration loading returns consistent (cached) results
+- `tests/test_cli_abort.py`  -  How a run ends on a signal or when the reader of its output leaves
+- `tests/test_cli_broken_pipe.py`  -  `show`, `procmon`, `info` and `--help` for a reader that leaves end quietly with 141
 - `tests/test_cli_config.py`  -  `config`, `config-deploy`, `config-generate-examples` commands
 - `tests/test_cli_config_errors.py`  -  A configuration that cannot be loaded: who reports it, and who still runs
 - `tests/test_cli_console_level.py`  -  At the bundled console level `snap`, `diff`, `show` and `export` write only `Warning:` and `Error:` lines on stderr; INFO brings their log lines back; a refused logging setting keeps the bundled level
@@ -171,6 +175,7 @@ moves or removes a module, a CLI option or a public name.
 - `tests/test_cli_snapshot_integrity.py`  -  A damaged `.sdsnap` (an entry of a root with no `roots` row, a malformed entry row) is one `StoreFormatError` in `show`, `export` and `diff`
 - `tests/test_cli_undecodable_paths.py`  -  A path holding an undecodable byte is shown in its stored (`safe_text`) form in the human lines and the `--json` envelope
 - `tests/test_cli_validation.py`  -  Profile name validation
+- `tests/test_cli_writer_stopped.py`  -  `snap`, `diff` and `export` told to stop leave no unfinished file
 - `tests/test_config_layer_isolation.py`  -  The suite never reads the app, host or user configuration layer of the machine it runs on
 - `tests/test_config_overrides.py`  -  `--set` parsing tests
 - `tests/test_coverage_database.py`  -  A pytest run leaves every coverage database it did not create alone
@@ -276,17 +281,26 @@ POSIX-conventional exit codes defined in `adapters/cli/exit_codes.py`:
 | 110  | `TIMEOUT`           | Operation timed out                                                                                      |
 | 129  | `SIGNAL_HUP`        | Hangup (SIGHUP): the terminal was closed or the connection to it was lost                                |
 | 130  | `SIGNAL_INT`        | Interrupted (SIGINT/Ctrl+C)                                                                              |
-| 141  | `BROKEN_PIPE`       | Output pipe closed                                                                                       |
+| 141  | `BROKEN_PIPE`       | The reader of the output went away before all of it was written                                          |
 | 143  | `SIGNAL_TERM`       | Terminated (SIGTERM)                                                                                     |
+| 149  | `SIGNAL_BREAK`      | Terminated (Ctrl-Break, Windows only)                                                                    |
 
 `procmon` ends with 0 (reported, changes without an explanation included), 1 (a file that cannot be
 read or written, a refused log) or 2 (a usage error, PML and CSV logs in one call, a log given
-twice, a `--user` the diff does not hold). While it reads the logs and writes the report it takes
-SIGTERM (exit code 143), SIGHUP (129) and on Windows Ctrl-Break (149, which has no name in the table),
-deletes its unfinished and private files and then ends (`clean_stop.py`). Started with SIGHUP ignored,
-as `nohup` does, it goes on after a hangup. SIGKILL and Windows' TerminateProcess end it with the files
-left behind. No other command handles these signals, so the partial file of a `snap`, `diff` or `export`
-stopped that way stays.
+twice, a `--user` the diff does not hold).
+
+**Stopped by a signal.** Every command takes Ctrl-C (130), SIGTERM (143), SIGHUP (129) and on Windows
+Ctrl-Break (149), deletes its unfinished and private files, writes one line about the signal to stderr
+and ends with that code (`stop_signals.py`). After the first signal only a further Ctrl-C breaks off
+the clean-up. A signal that was ignored at the start stays ignored, so a command started with `nohup`
+goes on after a hangup. SIGKILL and Windows' TerminateProcess leave no time for a clean-up, so the
+files stay. A file a worker thread of `snap` is reading when the signal arrives is given up after the
+chunk in progress (`read_chunk_bytes`), so the stop takes effect after at most one more chunk per
+worker, whatever the size of the file.
+
+**A reader that goes away.** When nobody reads stdout any more (`sysdelta show FILE | head -1`), the
+command ends with 141 and writes no error. This also holds for output that fits in the stream buffer,
+where only the last flush finds out.
 
 The snapshot commands `snap`, `diff`, `show` and `export` use four of these:
 
@@ -301,22 +315,6 @@ Entries `snap` could not read do not change its exit code: each is stored with t
 class name in its `error` column, counted per root, and reported by one `entry_errors` warning.
 A directory whose listing fails part way keeps the entries read before the failure, and its own
 row carries the error.
-
-No command ends with 130 or 141 today, although the table names them for an interrupt and a
-closed output pipe; both cases are open questions waiting for a fix in the CLI template or
-`lib_cli_exit_tools` (see "Open questions (not decided)" below):
-
-- Ctrl+C (SIGINT) ends a command with exit code 1, and stderr holds an empty line and
-  `Abort: ` (click turns the interrupt into its `Abort` error before the exit-code mapping of
-  `lib_cli_exit_tools` sees it). The partial output file is removed, also when the interrupt
-  arrives during the final rename. A file a worker thread is reading when Ctrl+C arrives is
-  given up after the chunk in progress (`read_chunk_bytes`), so the interrupt takes effect
-  after at most one more chunk per worker, whatever the size of the file.
-- A command whose stdout reader goes away before all output was written ends with exit code
-  120: `sysdelta show FILE | head -1` prints `Error: [Errno 32] Broken pipe` and "Exception
-  ignored while flushing sys.stdout", and a command whose whole output fits in the stream buffer
-  (`sysdelta info` with its stdout already closed) prints only the second message. A failure
-  such as `OutputExistsError` keeps its own exit code 1 when its stdout reader is gone too.
 
 ### The `--json` envelope
 
@@ -339,7 +337,7 @@ recorded entries it could not read, the old one before the new one), and `log_ot
 `log_user_unknown`, `log_root_unseen` and last `leftover_partials` (from `procmon`, in that order). Without
 `--json`, each warning is one `Warning: <message>` line on stderr and a failure is one
 `Error: <message>` line on stderr; at the bundled console log level (WARNING) nothing else
-reaches stderr, except after Ctrl+C or a stdout reader that went away (see "Exit Codes").
+reaches stderr, except the line about a signal that stopped the command (see "Exit Codes").
 Every path these commands print, in the envelope and in the human lines (an `output`, a root
 label, a warning or an error message), is in the stored (`safe_text`) form, the form `show`
 gives: an undecodable byte of a POSIX name reads as the six characters of its escape
@@ -439,7 +437,7 @@ The demo runs lib_log_rich's own demo runtime: it does not read the configuratio
 `snap`, `diff`, `procmon` (with `-o`) and `export` make every path they receive absolute (`os.path.abspath`, no symlink
 followed), write to a partial file of their own, `<output>.<random hex>.partial`, created
 exclusively in the output's directory, and rename it onto the output only when complete; on a
-failure before the content is complete (Ctrl+C included) only that partial file is removed and
+failure before the content is complete (a stop by a signal included) only that partial file is removed and
 an earlier output stays as it was. When only the final rename fails or is refused, the complete
 partial file is kept and the error names its path (in the `safe_text` form), so the finished
 work can be renamed onto the output by hand; the exit code is the one the error has anyway
@@ -780,7 +778,7 @@ terminal and not with `--json`; the log gets it in any case.
 `processes_total` and `rows` (`PROCMON_COLUMNS`). The totals per program, here and in the report, leave out reads and
 failed attempts: a program that did nothing else is not among them.
 
-**Exit codes:** 0, 1, 2, 129, 143, 149
+**Exit codes:** 0, 1, 2, and those of a signal or a gone reader ("Exit Codes" above)
 
 ### show
 
@@ -1275,7 +1273,7 @@ exists, or that the test replacing it is named below.
   message with `; the finished <snapshot|diff|export> is kept as <path> (rename it yourself, or
   delete it)` (owner decisions, 2026-12-22: Q12 first part, keep the complete partial; and for
   the output that appeared during the run, "Keep it here too"). A
-  failure before the content is complete, or a Ctrl+C during the rename, still removes it, and a
+  failure before the content is complete, or a signal during the rename, still removes it, and a
   partial file that vanished before the rename is not named. Why: a long run's work was lost at
   its last step, and only the rename failed. Seen: the error names a file that stays beside the
   output until the user renames or deletes it, and the next `snap` of that output warns of it as
@@ -1422,19 +1420,6 @@ a departure.
   `App\a\b`, and the working store takes `App\a` for its key. The change of the value itself is
   explained, the `metadata` row of the key `App` is not. That row is `noise` and hidden by default.
 
-### Open questions (not decided)
-
-These are known, left as they are, and wait for the work named with each:
-
-- **The exit code of Ctrl+C** ("Exit Codes" above). The exit path in `adapters/cli/main.py`
-  is the CLI template's. Waits for a fix in the CLI template, `bitranox_template_py_cli`, that
-  maps an `Abort` caused by a `KeyboardInterrupt` to the interrupt code, which is then taken
-  into sysdelta (owner decision, 2026-12-22, Q7: template first).
-- **A stdout reader that goes away** ("Exit Codes" above). The helpers a fix needs already live
-  inside `lib_cli_exit_tools`. Waits for the fix in `lib_cli_exit_tools` or the CLI template,
-  taken into sysdelta together with the Ctrl+C fix (owner decision, 2026-12-22, Q18: shared
-  code first).
-
 ---
 
 ## Profile Validation
@@ -1526,4 +1511,4 @@ and `export`: they need no external resource, and tests run them on `tmp_path`.
 
 ---
 
-**Last Updated:** 2026-12-26 (`procmon`, its result file and its exit codes; departures from the P1 plan, behaviour kept as the plan says, known behaviour, open questions, exit codes of Ctrl+C and a closed stdout)
+**Last Updated:** 2026-12-28 (stops by a signal and a gone reader; `procmon`, its result file and its exit codes; departures from the P1 plan, behaviour kept as the plan says, known behaviour)

@@ -41,8 +41,7 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   memory map is marked `possible`. A hard link explains the new name and the changed number of names
   of the linked file, not its content. `-o FILE` keeps the result in one `.sdproc` SQLite file; without it
   the result lies in a private file of the user's cache folder and is deleted at the end, also when
-  the run is stopped by Ctrl-C, SIGTERM (exit 143), Ctrl-Break (exit 149) or a closed terminal on
-  Linux and macOS (SIGHUP, exit 129; a run started with `nohup` goes on). Report and result hold the
+  the run is stopped by a signal. Report and result hold the
   command lines of the programs, which can hold passwords. Options: `--all-events` (reads and
   failed attempts too, marked `[read]` and `[failed]` and left out of the totals), `--user SID`
   (whose registry the log calls `HKCU`), `--include`, `--force`, `--json`. On a terminal a line
@@ -85,7 +84,7 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   or `diff` with exit 78.
 - `snap`, `diff` and `export` write to a partial file of their own (`<output>.<random hex>.partial`,
   created exclusively in the output's directory), rename it into place when complete and delete
-  it on any failure before it is complete, Ctrl-C included (a failing delete never hides the
+  it on any failure before it is complete, a stop by a signal included (a failing delete never hides the
   original error), so two
   runs on one output never share a file; the file is created with mode 0600 on POSIX, and refuse an output that is a directory or not a
   regular file (even with `--force`); `diff` and `export` also refuse an output that is one of
@@ -166,7 +165,7 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   code (1) are unchanged. The kept file is not removed by any later run; the next `snap` of the
   same output names it in its `leftover_partials` warning, records it as a row when a scanned
   root holds it, and a later `diff` shows that row as `self`. A failure before the content is
-  complete, or Ctrl-C during the rename, still removes the partial file.
+  complete, or a signal during the rename, still removes the partial file.
 - A store on a UNC path (`\\server\share\x.sdsnap`, `\\localhost\C$\...`) can be written and
   read: `snap`, `diff`, `show` and `export` failed on it with `StoreAccessError` ("invalid uri
   authority", or "unable to open database file" for `localhost`), because the `file:` URI
@@ -177,7 +176,7 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   `hash_state` `skipped_size` and no text, against the option's help and the documentation.
   Its content is now read to the end (at most `--keep-text-under` bytes) to keep the text; the
   hash is still not computed.
-- Ctrl-C during `snap` no longer waits for every file a worker is reading to be read to its end
+- A stop of `snap` no longer waits for every file a worker is reading to be read to its end
   (minutes on a large file): the reader checks the run's stop after every chunk
   (`read_chunk_bytes`) and gives the file up, so the run stops and removes its partial file
   after at most one more chunk per worker (the exit code of an interrupted command is under
@@ -301,15 +300,16 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   whose folder differs in case, unless the same comparison shows that folder as renamed and the
   folder's own file ids do not show another folder: with `D` and `d` both present, or with `D` deleted
   and `d` made anew, an unrelated `d/x` that appears while `D/x` goes is `modified`, not `silent`.
-- Snapshots are schema 3 and diffs schema 2; no older file is read. The message says to take the
+- Snapshots are schema 4 and diffs schema 3; no older file is read. The message says to take the
   snapshot, or make the comparison, again; for a file a newer sysdelta wrote it says to upgrade.
 - A name that a changing directory lists twice is one row of the snapshot, the later one unless
   only the earlier one could be read, and the entries and errors `snap` prints are the counts the
   snapshot holds.
-- Ctrl+C (SIGINT) ends a command with exit code 1 and `Abort:` on stderr, not 130, and removes
-  the partial output file. A command whose stdout reader goes away early
-  (`sysdelta show FILE | head -1`) prints `Error: [Errno 32] Broken pipe` and ends with exit
-  code 120. Both wait for a fix in the CLI template or `lib_cli_exit_tools`.
+- A command that is told to stop deletes its unfinished and private files, says so in one line and
+  ends with the signal's exit code: 130 for Ctrl-C, 143 for SIGTERM, 129 for a closed terminal
+  (SIGHUP), 149 for Ctrl-Break on Windows. Of further signals only Ctrl-C breaks off the clean-up. A
+  signal that was ignored at the start stays ignored, so a command started with `nohup` goes on.
+- A command whose reader goes away early (`sysdelta show FILE | head -1`) ends quietly with 141.
 - `get_config.cache_clear()` is a method of the loader object rather than an attribute attached
   to a function, and the command tree, the commands and the in-memory adapters are imported at
   module top: no inline type or lint suppression is needed for them.

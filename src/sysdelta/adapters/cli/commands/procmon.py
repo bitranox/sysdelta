@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Final
 
 import lib_log_rich.runtime
 import rich_click as click
+from lib_cli_exit_tools.application.runner import is_gone_reader_error
 
 from sysdelta import __init__conf__
 from sysdelta.application.models import ProcmonRequest, RowQuery
@@ -22,7 +23,6 @@ from sysdelta.domain.errors import LogSelectionError, SysdeltaError
 from sysdelta.domain.paths import safe_text
 
 from .. import safe_console
-from ..clean_stop import clean_stop
 from ..constants import CLICK_CONTEXT_SETTINGS
 from ..context import get_cli_context
 from ..envelope import display_text, emit_failure, emit_rows, emit_success
@@ -56,12 +56,14 @@ class _Reporting:
         as_json: Whether stdout takes one JSON document.
         include: The hidden groups of changes to report.
         keeps_file: Whether the user named the result file.
+        writing: Whether the report is being written, so that an error can come from its reader.
         begun: Whether the JSON document has begun, so that nothing else may follow it on stdout.
     """
 
     as_json: bool
     include: frozenset[IncludeGroup]
     keeps_file: bool
+    writing: bool = False
     begun: bool = False
 
 
@@ -112,10 +114,11 @@ def _explain(
     """Write the result to *output*, or to a private file that is gone afterwards, and report it."""
     # A log of millions of events takes minutes; a script that reads stderr wants no such lines.
     progress = partial(_tell_progress, show=not reporting.as_json and safe_console.err_is_terminal())
-    with clean_stop(), services.scratch_output() if output is None else nullcontext(output) as path:
+    with services.scratch_output() if output is None else nullcontext(output) as path:
         result = services.explain_changes(request(output=path), progress=progress)
         # Closed before the private file is deleted: Windows deletes no open file.
         with closing(services.open_procmon_result(result.output)) as view:
+            reporting.writing = True
             _report(view, result, reporting)
 
 
@@ -205,6 +208,8 @@ def cli_procmon(
         except LogSelectionError as exc:
             raise click.UsageError(display_text(str(exc))) from exc
         except (SysdeltaError, OSError) as exc:
+            if reporting.writing and isinstance(exc, OSError) and is_gone_reader_error(exc):
+                raise  # Nobody reads on: main() ends that quietly, it is no failure.
             # INFO: the Error: line reports the failure; a WARN record would repeat it at the default level.
             logger.info("Procmon failed", extra={"error_type": type(exc).__name__})
             emit_failure(_COMMAND, exc, (), as_json=as_json and not reporting.begun)

@@ -12,6 +12,8 @@ import time
 from functools import partial
 from typing import TYPE_CHECKING, Any, NoReturn
 
+from stopping import READY
+
 from sysdelta.adapters.cli.main import main
 from sysdelta.composition import AppServices, build_production
 
@@ -20,8 +22,6 @@ if TYPE_CHECKING:
 
     from sysdelta.application.models import ProcmonRequest, ProcmonResult
     from sysdelta.application.ports import Progress
-
-READY = "waiting"
 
 
 def _wait(_told: object) -> NoReturn:

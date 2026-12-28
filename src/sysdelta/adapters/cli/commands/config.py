@@ -371,8 +371,6 @@ def _execute_deploy(
             file_mode=file_mode,
             permission_overrides=overrides,
         )
-        _log_deployment(deployed_paths, targets=targets, force=force, profile=profile)
-        _report_deployment_result(deployed_paths, profile, set_permissions, force=force)
     except DeployPermissionsError as exc:
         _refuse_permission_settings(exc)
     except PermissionError as exc:
@@ -388,6 +386,10 @@ def _execute_deploy(
         logger.error("Failed to deploy configuration", extra={"error": str(exc), "error_type": type(exc).__name__})
         safe_console.echo(f"\nError: Failed to deploy configuration: {exc}", err=True)
         get_current_context().exit(ExitCode.GENERAL_ERROR)
+    else:
+        # Outside the try on purpose: a reader that leaves while the result is printed is no failed deploy.
+        _log_deployment(deployed_paths, targets=targets, force=force, profile=profile)
+        _report_deployment_result(deployed_paths, profile, set_permissions, force=force)
 
 
 _LAYERED_CONFIG_SECTION: Final[str] = "lib_layered_config"
@@ -548,16 +550,17 @@ def cli_config_generate_examples(ctx: click.Context, destination: str, force: bo
                 app=__init__conf__.LAYEREDCONF_APP,
                 force=force,
             )
-            if paths:
-                safe_console.echo(f"\nGenerated {len(paths)} example file(s):")
-                for p in paths:
-                    safe_console.echo(f"  {p}")
-            else:
-                safe_console.echo("\nNo files generated (all already exist). Use --force to overwrite.")
         except Exception as exc:
             logger.error("Failed to generate examples", extra={"error": str(exc)})
             safe_console.echo(f"\nError: {exc}", err=True)
             ctx.exit(ExitCode.GENERAL_ERROR)
+        # Outside the try on purpose: a reader that leaves while the result is printed is no failure to generate.
+        if paths:
+            safe_console.echo(f"\nGenerated {len(paths)} example file(s):")
+            for p in paths:
+                safe_console.echo(f"  {p}")
+        else:
+            safe_console.echo("\nNo files generated (all already exist). Use --force to overwrite.")
 
 
 __all__ = ["cli_config", "cli_config_deploy", "cli_config_generate_examples"]

@@ -5,9 +5,9 @@ command carries a meaningful, grep-friendly integer instead of a bare ``1``.
 Commands exit through click's ``Exit`` (what ``ctx.exit()`` raises), never a bare
 ``SystemExit``; ``adapters/cli/main.py`` turns it into the process exit code.
 
-Signal codes (129, 130, 141, 143) are informational constants only. The one command that ends
-with a signal's code, ``procmon``, takes 143 from ``lib_cli_exit_tools`` and 129, which that
-library does not have, from here (``adapters/cli/clean_stop.py``).
+No command exits with a signal code (129, 130, 141, 143, 149) itself: ``adapters/cli/main.py``
+runs the commands through ``lib_cli_exit_tools``, which turns a signal, or a reader that closed
+the output pipe, into that code.
 
 Contents:
     * :class:`ExitCode` - IntEnum of all exit codes used by this application.
@@ -28,7 +28,7 @@ class ExitCode(IntEnum):
     * 22: EINVAL
     * 78: EX_CONFIG (sysexits.h)
     * 110: ETIMEDOUT
-    * 128+N: signal N (informational only)
+    * 128+N: ended by signal N (149 is Ctrl-Break on Windows)
 
     Example:
         >>> ExitCode.SUCCESS
@@ -48,6 +48,7 @@ class ExitCode(IntEnum):
     SIGNAL_INT = 130
     BROKEN_PIPE = 141
     SIGNAL_TERM = 143
+    SIGNAL_BREAK = 149
 
 
 __all__ = ["ExitCode"]
