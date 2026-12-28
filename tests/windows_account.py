@@ -48,6 +48,23 @@ def set_owner(path: Path, sid: str) -> None:
     run_tool("icacls", str(path), "/setowner", f"*{sid}")
 
 
+def allow_only(folder: Path, sid: str) -> None:
+    """Replace the whole access list of *folder*: *sid* may do everything, and nobody else anything.
+
+    ``icacls /inheritance:r`` is not enough: it removes inherited entries only, and Windows can give a new folder the
+    entries of the folder above it as its own.
+    """
+    run_tool(
+        "powershell",
+        "-NoProfile",
+        "-Command",
+        "$ErrorActionPreference = 'Stop'; "
+        "$rights = New-Object System.Security.AccessControl.DirectorySecurity; "
+        f"$rights.SetSecurityDescriptorSddlForm('D:P(A;OICI;FA;;;{sid})', 'Access'); "
+        f"(Get-Item -LiteralPath '{folder}').SetAccessControl($rights)",
+    )
+
+
 def make_junction(path: Path, target: Path) -> None:
     run_tool("cmd", "/c", "mklink", "/J", str(path), str(target))
 

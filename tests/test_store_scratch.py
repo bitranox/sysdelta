@@ -17,6 +17,7 @@ from windows_account import (
     AUTHENTICATED_USERS,
     SYSTEM,
     USERS,
+    allow_only,
     is_elevated,
     make_junction,
     need_elevation,
@@ -278,7 +279,7 @@ def test_a_folder_only_administrators_may_open_is_refused_without_elevation(home
     folder = cache_folder(home)
     folder.mkdir()
     set_owner(folder, ADMINISTRATORS)
-    run_tool("icacls", str(folder), "/inheritance:r", "/grant", f"*{ADMINISTRATORS}:(OI)(CI)F")
+    allow_only(folder, ADMINISTRATORS)
 
     with without_elevation(), pytest.raises(StoreAccessError, match="-o FILE"):
         _enter_and_leave(home)
@@ -292,8 +293,7 @@ def test_a_file_this_user_cannot_open_stops_no_run(home: Path) -> None:
     locked = cache_folder(home) / "locked"
     locked.mkdir()
     (locked / "file").write_bytes(b"x")
-    # In this order: a change of the owner turns inherited rights into the folder's own, which would then stay.
-    run_tool("icacls", str(locked), "/inheritance:r", "/grant", f"*{SYSTEM}:(OI)(CI)F")
+    allow_only(locked, SYSTEM)
     # Checked while this user still owns the folder: later nobody but the system may read its rights.
     rights = _sddl(locked)
     assert re.findall(r"\([^)]*\)", rights) == ["(A;OICI;FA;;;SY)"], rights
