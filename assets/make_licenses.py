@@ -8,14 +8,21 @@ dependencies changed. It needs uv and the internet.
 The packages come from ``uv.lock``, but their texts from the Windows wheels, not from the
 environment this runs in: colorama is only installed on Windows. No version is written into the
 file, because the lock moves with every dependency update while the texts hardly ever change.
+
+Nothing that is downloaded is run: the packages are wheels checked against the hashes in
+``uv.lock``, and Nuitka, which is published as source only, is read from its archive, because
+installing it would run its build script.
 """
 
 from __future__ import annotations
 
+import hashlib
 import io
+import json
 import platform
 import subprocess
 import sys
+import tarfile
 import tempfile
 import urllib.request
 import zipfile
@@ -52,7 +59,7 @@ def _uv(*arguments: str) -> str:
 
 
 def _download(url: str) -> bytes:
-    """Fetch one file from the Python project."""
+    """Fetch one file from the Python project or from PyPI."""
     with urllib.request.urlopen(url, timeout=60) as response:  # noqa: S310 - only the https addresses below
         return response.read()
 
@@ -63,10 +70,9 @@ def _install(target: Path, *arguments: str) -> None:
     _uv("pip", "install", "--no-config", "--no-deps", *windows, "--target", str(target), *arguments)
 
 
-def _texts(paths: list[Path]) -> str:
-    """Join licence files, each once and with LF line ends."""
-    texts = [path.read_text(encoding="utf-8").strip() for path in paths]
-    return "\n\n".join(dict.fromkeys(texts))
+def _joined(texts: list[str]) -> str:
+    """Join licence texts, each once and with LF line ends."""
+    return "\n\n".join(dict.fromkeys(text.replace("\r\n", "\n").strip() for text in texts))
 
 
 def _package_sections(folder: Path) -> dict[str, str]:
@@ -89,18 +95,31 @@ def _package_sections(folder: Path) -> dict[str, str]:
         if not files:
             message = f"{name} ships no licence file; add its text by hand"
             raise SystemExit(message)
-        sections[name.lower().replace("_", "-").replace(".", "-")] = _texts(files)
+        sections[name.lower().replace("_", "-").replace(".", "-")] = _joined(
+            [path.read_text(encoding="utf-8") for path in files]
+        )
     return sections
 
 
-def _nuitka_section(folder: Path) -> str:
-    """The licence of the C code Nuitka compiles into every program."""
-    target = folder / "nuitka"
-    _uv("pip", "install", "--no-config", "--no-deps", "--target", str(target), "nuitka")
-    (info,) = target.glob("nuitka-*.dist-info")
-    copies = target / "nuitka" / "build" / "inline_copy"
-    own = [info / "licenses" / "NOTICE.txt", info / "licenses" / "LICENSE-RUNTIME.txt"]
-    return _texts([*own, *(copies / name / "LICENSE" for name in _NUITKA_COPIES)])
+def _nuitka_section() -> str:
+    """The licence of the C code Nuitka compiles into every program, from its newest release."""
+    release = json.loads(_download("https://pypi.org/pypi/nuitka/json"))
+    (source,) = [file for file in release["urls"] if file["packagetype"] == "sdist"]
+    archive = _download(source["url"])
+    if hashlib.sha256(archive).hexdigest() != source["digests"]["sha256"]:
+        message = "the Nuitka archive does not have the checksum PyPI names"
+        raise SystemExit(message)
+    copies = [f"nuitka/build/inline_copy/{name}/LICENSE" for name in _NUITKA_COPIES]
+    texts: list[str] = []
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as package:
+        top = package.getnames()[0].split("/")[0]
+        for name in ["NOTICE.txt", "LICENSE-RUNTIME.txt", *copies]:
+            member = package.extractfile(f"{top}/{name}")
+            if member is None:
+                message = f"{name} in the Nuitka archive is no file"
+                raise SystemExit(message)
+            texts.append(member.read().decode("utf-8"))
+    return _joined(texts)
 
 
 def _python_section() -> str:
@@ -124,9 +143,8 @@ def _python_section() -> str:
 def main() -> None:
     """Write the file anew."""
     with tempfile.TemporaryDirectory() as name:
-        folder = Path(name)
-        packages = _package_sections(folder)
-        sections = {"Python": _python_section(), "Nuitka runtime": _nuitka_section(folder)}
+        packages = _package_sections(Path(name))
+    sections = {"Python": _python_section(), "Nuitka runtime": _nuitka_section()}
     sections |= dict(sorted(packages.items()))
     rule = "=" * 80
     body = "\n\n".join(f"{rule}\n{title}\n{rule}\n\n{text}\n" for title, text in sections.items())
